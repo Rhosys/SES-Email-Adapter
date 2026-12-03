@@ -4,7 +4,7 @@ import { dynamo, ACCOUNTS_TABLE } from "./shared.js";
 import { dbError, notFoundError, ok, err } from "../errors.js";
 import type { Result, DbError, NotFoundError } from "../errors.js";
 import { generateId } from "../utils/id.js";
-import type { Account, View, Label, Rule, RuleStatus, Domain, Alias, AliasSender, SenderPolicy, AccountFilteringConfig, UnknownSenderPolicy, ForwardingTarget, EmailTemplate, WsConnection, IUserConfiguration } from "../types/index.js";
+import type { Account, View, Label, Rule, RuleStatus, Domain, DnsRecord, Alias, AliasSender, SenderPolicy, AccountFilteringConfig, UnknownSenderPolicy, ForwardingTarget, EmailTemplate, WsConnection, IUserConfiguration } from "../types/index.js";
 import { USER_CONFIGURATION_DEFAULTS, DEFAULT_AMBIGUOUS_DATE_FORMAT } from "../types/index.js";
 import { DEFAULT_TIMEZONE } from "../api/timezone-allowlist.js";
 import { SYSTEM_RULES } from "../processor/system-rules.js";
@@ -993,7 +993,7 @@ export class AccountDatabase {
   async updateDomainHealth(accountId: string, domainName: string, health: {
     receivingHealthy: boolean;
     senderHealthy: boolean;
-    failingRecords: string[];
+    records: DnsRecord[];
     lastCheckedAt: string;
     lastHealthyAt?: string;
   }): Promise<Result<void, DbError>> {
@@ -1001,12 +1001,14 @@ export class AccountDatabase {
       await dynamo.send(new UpdateCommand({
         TableName: ACCOUNTS_TABLE,
         Key: { pk: pk(accountId), sk: `DOMAIN#${domainName}` },
-        UpdateExpression: "SET receivingHealthy = :rh, senderHealthy = :sh, failingRecords = :fr, lastCheckedAt = :lc, updatedAt = :ua" +
-          (health.lastHealthyAt ? ", lastHealthyAt = :lha" : ""),
+        // failingRecords is the retired name-only predecessor of records; drop it as rows are rechecked.
+        UpdateExpression: "SET receivingHealthy = :rh, senderHealthy = :sh, records = :rec, lastCheckedAt = :lc, updatedAt = :ua" +
+          (health.lastHealthyAt ? ", lastHealthyAt = :lha" : "") +
+          " REMOVE failingRecords",
         ExpressionAttributeValues: {
           ":rh": health.receivingHealthy,
           ":sh": health.senderHealthy,
-          ":fr": health.failingRecords,
+          ":rec": health.records,
           ":lc": health.lastCheckedAt,
           ":ua": health.lastCheckedAt,
           ...(health.lastHealthyAt ? { ":lha": health.lastHealthyAt } : {}),

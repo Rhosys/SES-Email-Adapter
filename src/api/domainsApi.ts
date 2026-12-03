@@ -41,18 +41,12 @@ function toApiDomainWithRecords(domain: DbDomain, records: DnsRecord[]): Api.Dom
 const DKIM_SELECTOR = "mail";
 const MAIL_DOMAIN = process.env["MAIL_DOMAIN"] ?? "platform.email.rhosys.cloud";
 
-// Always returns all 4 DNS records for a domain regardless of setup tier.
-// The status field on each record reflects the last health check result.
+/** The records persisted by the last DNS check, or the records the customer still needs to add when never checked. */
 function buildDnsRecords(domain: DbDomain): DnsRecord[] {
-  const d = domain.domain;
-  const failing = new Set(domain.failingRecords ?? []);
-  const checked = domain.lastCheckedAt !== undefined;
+  return domain.records ?? expectedDnsRecords(domain.domain);
+}
 
-  function recordStatus(name: string): DnsRecord["status"] {
-    if (!checked) return "pending";
-    return failing.has(name) ? "failing" : "verified";
-  }
-
+function expectedDnsRecords(d: string): DnsRecord[] {
   const mxName = d;
   const dkimName = `${DKIM_SELECTOR}._domainkey.${d}`;
   const spfName = `bounce.${d}`;
@@ -63,25 +57,25 @@ function buildDnsRecords(domain: DbDomain): DnsRecord[] {
       name: mxName,
       type: "MX",
       value: `10 mx.${MAIL_DOMAIN}`,
-      status: recordStatus(mxName),
+      status: "pending",
     },
     {
       name: dkimName,
       type: "CNAME",
       value: `${DKIM_SELECTOR}._domainkey.${MAIL_DOMAIN}`,
-      status: recordStatus(dkimName),
+      status: "pending",
     },
     {
       name: spfName,
       type: "CNAME",
       value: `bounce.${MAIL_DOMAIN}`,
-      status: recordStatus(spfName),
+      status: "pending",
     },
     {
       name: dmarcName,
       type: "CNAME",
       value: `_dmarc.${MAIL_DOMAIN}`,
-      status: recordStatus(dmarcName),
+      status: "pending",
     },
   ];
 }
@@ -188,15 +182,14 @@ export class DomainsApi {
       if (!domain) return err(c, 404, "Domain not found", "DOMAIN_NOT_FOUND");
       const records = await checkDomain(domain);
       const now = DateTime.utc().toISO()!;
-      const failingRecords = records.filter((r) => r.status === "failing").map((r) => r.name);
       const receivingHealthy = records.find((r) => r.type === "MX")?.status === "verified";
       const senderHealthy = records.filter((r) => r.type !== "MX").every((r) => r.status === "verified");
       const healthResult = await accountDb.updateDomainHealth(accountId, domain.domain, {
         receivingHealthy,
         senderHealthy,
-        failingRecords,
+        records,
         lastCheckedAt: now,
-        ...(failingRecords.length === 0 ? { lastHealthyAt: now } : {}),
+        ...(records.every((r) => r.status === "verified") ? { lastHealthyAt: now } : {}),
       });
       if (healthResult.isErr()) { logger.error("Failed to update domain health.", { code: "api.domains.verify.update_health_failed", accountId, error: healthResult.error }); return err(c, 500, "Internal Server Error"); }
 

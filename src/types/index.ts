@@ -990,7 +990,7 @@ export interface Domain {
   // Health state populated by the weekly DNS check job
   receivingHealthy?: boolean;
   senderHealthy?: boolean;
-  failingRecords?: string[];  // DNS record names that failed at last check
+  records?: DnsRecord[];
   lastCheckedAt?: string;
   lastHealthyAt?: string;
   createdAt: string;

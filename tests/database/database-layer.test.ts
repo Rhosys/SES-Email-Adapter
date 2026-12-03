@@ -257,7 +257,7 @@ describe("AccountDatabase", () => {
       expect(revived.receivingSetupComplete).toBe(false);
       expect(revived.senderSetupComplete).toBe(false);
       expect(revived.lastCheckedAt).toBeUndefined();
-      expect(revived.failingRecords).toBeUndefined();
+      expect(revived.records).toBeUndefined();
     });
   });
 

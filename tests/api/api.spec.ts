@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { Thread, Signal, View, Label, Rule, Domain, Account, Alias, ForwardingTarget, EmailTemplate, InboundEmailSignalData } from "../../src/types/index.js";
+import type { Thread, Signal, View, Label, Rule, Domain, DnsRecord, Account, Alias, ForwardingTarget, EmailTemplate, InboundEmailSignalData } from "../../src/types/index.js";
 import { createApp } from "../../src/api/app.js";
 import { makeAppDeps } from "../helpers/app-deps.js";
 import type { AuthService, AccessService, AccountUser, IForwardingService } from "../../src/api/app.js";
@@ -1111,28 +1111,31 @@ describe("API", () => {
       expect(body.records.every((r) => r.status === "pending")).toBe(true);
     });
 
-    it("returns status=verified for all records after a clean health check", async () => {
+    it("returns each record exactly as the last health check stored it, including pending and failing", async () => {
+      const stored: DnsRecord[] = [
+        { name: "example.com", type: "MX", value: "10 mx.platform.email.rhosys.cloud", currentValue: "10 mx.platform.email.rhosys.cloud", status: "verified" },
+        { name: "mail._domainkey.example.com", type: "CNAME", value: "mail._domainkey.platform.email.rhosys.cloud", currentValue: "wrong.example.net", status: "failing" },
+        { name: "bounce.example.com", type: "CNAME", value: "bounce.platform.email.rhosys.cloud", status: "pending" },
+        { name: "_dmarc.example.com", type: "CNAME", value: "_dmarc.platform.email.rhosys.cloud", currentValue: "v=DMARC1; p=none", status: "verified" },
+      ];
       vi.mocked(accountDb.getDomain).mockResolvedValueOnce(
-        ok(makeDomain({ lastCheckedAt: "2024-01-15T00:00:00Z", failingRecords: [] })),
+        ok(makeDomain({ lastCheckedAt: "2024-01-15T00:00:00Z", records: stored })),
       );
       const res = await req(app, "GET", `${A}/domains/example.com`);
-      const body = await res.json() as { records: Array<{ status: string }> };
-      expect(body.records.every((r) => r.status === "verified")).toBe(true);
+      const body = await res.json() as { records: DnsRecord[] };
+      expect(body.records).toEqual(stored);
     });
 
-    it("shows failing status only for the records listed in failingRecords", async () => {
+    it("never reports a record the customer has not added as verified after a check", async () => {
       vi.mocked(accountDb.getDomain).mockResolvedValueOnce(
         ok(makeDomain({
           lastCheckedAt: "2024-01-15T00:00:00Z",
-          failingRecords: ["_dmarc.example.com"],
+          records: [{ name: "_dmarc.example.com", type: "CNAME", value: "_dmarc.platform.email.rhosys.cloud", status: "pending" }],
         })),
       );
       const res = await req(app, "GET", `${A}/domains/example.com`);
-      const body = await res.json() as { records: Array<{ name: string; status: string }> };
-      const dmarc = body.records.find((r) => r.name === "_dmarc.example.com")!;
-      const others = body.records.filter((r) => r.name !== "_dmarc.example.com");
-      expect(dmarc.status).toBe("failing");
-      expect(others.every((r) => r.status === "verified")).toBe(true);
+      const body = await res.json() as { records: DnsRecord[] };
+      expect(body.records.find((r) => r.name === "_dmarc.example.com")!.status).toBe("pending");
     });
 
     it("records include correct name patterns for the registered domain", async () => {

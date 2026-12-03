@@ -44,15 +44,15 @@ export class DomainHealthJob {
       for (const domain of domains) {
         const records = await checkDomain(domain);
         const now = DateTime.utc().toISO()!;
-        const failingRecords = records.filter((r) => r.status === "failing").map((r) => r.name);
         const receivingHealthy = records.find((r) => r.type === "MX")?.status === "verified";
         const senderHealthy = records.filter((r) => r.type !== "MX").every((r) => r.status === "verified");
-        const allHealthy = failingRecords.length === 0;
+        const allHealthy = records.every((r) => r.status === "verified");
+        const failingRecords = records.filter((r) => r.status === "failing").map((r) => r.name);
 
         const updateResult = await this.db.updateDomainHealth(accountId, domain.domain, {
           receivingHealthy,
           senderHealthy,
-          failingRecords,
+          records,
           lastCheckedAt: now,
           ...(allHealthy ? { lastHealthyAt: now } : {}),
         });
@@ -66,7 +66,7 @@ export class DomainHealthJob {
           continue;
         }
 
-        if (!allHealthy) {
+        if (failingRecords.length > 0) {
           this.logger.track(`[Action Required] Domain has failing DNS records. Account owner needs to be notified. domain=${domain.domain}, accountId=${accountId}`, {
             code: "domain_health.dns_alert_needed",
             accountId,
