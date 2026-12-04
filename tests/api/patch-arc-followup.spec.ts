@@ -231,7 +231,7 @@ describe("PATCH /accounts/:accountId/threads/:id — followupAt handling", () =>
       astValidator: { validateAstBatch: vi.fn().mockResolvedValue({ success: true, purpose: "validate_ast_batch", results: [] }) } as never,
       billingHandler: new BillingHandler(),
       emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-001" })), sendRaw: vi.fn() } as unknown as EmailService,
-      domainIdentityService: { register: vi.fn().mockResolvedValue(ok(undefined)), deregister: vi.fn().mockResolvedValue(ok(undefined)) },
+      domainIdentityService: { ensure: vi.fn().mockResolvedValue(ok({ repairs: [] })), deregister: vi.fn().mockResolvedValue(ok(undefined)) },
       calendarForwarder: { forwardInvite: vi.fn().mockResolvedValue(ok(undefined)), sendReply: vi.fn().mockResolvedValue(ok({ messageId: "stub" })) } as unknown as CalendarForwarder,
       postApprovalCalendarDeps: { accountDb: {} as never, emailService: {} as never, serviceDomain: "test.example.com" } as unknown as PostApprovalCalendarHandlerDeps,
       schedulerClient: schedulerClient as unknown as SchedulerClient,

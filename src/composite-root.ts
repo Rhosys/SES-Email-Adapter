@@ -48,6 +48,7 @@ import { EventBridgeSchedulerClient } from "./scheduler/scheduler-client.js";
 import { SchedulerClient as AwsSchedulerClient } from "@aws-sdk/client-scheduler";
 import { EmailService } from "./email/email-service.js";
 import { SesDomainIdentityService } from "./email/domain-identity-service.js";
+import { DnsDomainVerifier } from "./dns/domain-verifier.js";
 import { ForwardingService } from "./forwarding/forwarding-service.js";
 import { EmailSignalStore } from "./database/email-signal-store.js";
 import { DigestDispatcher } from "./digest/digest-dispatcher.js";
@@ -169,6 +170,7 @@ export class CompositeRoot {
     const domainIdentityService = new SesDomainIdentityService(
       sesv2, "mail", DKIM_PRIVATE_KEY, MAIL_DOMAIN, SES_CONFIG_SET_ARN,
     );
+    const domainVerifier = new DnsDomainVerifier(accountDb, domainIdentityService, logger);
 
     // -----------------------------------------------------------------------
     // External Mail Exchanges (EMX)
@@ -309,7 +311,7 @@ export class CompositeRoot {
       logger,
     );
 
-    const domainHealthJob = new DomainHealthJob(accountDb, threadDb, logger);
+    const domainHealthJob = new DomainHealthJob(accountDb, threadDb, domainVerifier, logger);
 
     const healthcheckValidator = new HealthcheckValidator({
       threadDb,
@@ -452,6 +454,7 @@ export class CompositeRoot {
       billingHandler: new BillingHandler(),
       emailService,
       domainIdentityService,
+      domainVerifier,
       calendarForwarder,
       postApprovalCalendarDeps,
       schedulerClient,

@@ -983,13 +983,10 @@ export interface Domain {
   // Absent or "active" == live; "deleted" == soft-deleted (hidden from reads, still
   // blocks other accounts from claiming it, and can be revived by the same account).
   status?: "active" | "deleted";
-  // All 4 DNS records (MX, DKIM, SPF, DMARC) verified — domain can receive and send
+  /** Derived on read from `records`: the MX record is verified, so mail for this domain reaches us. */
   receivingSetupComplete: boolean;
-  // DKIM + SPF + DMARC CNAMEs verified — domain can sign outbound mail
+  /** Derived on read from `records`: DKIM, bounce and DMARC are verified, so we may send as this domain. */
   senderSetupComplete: boolean;
-  // Health state populated by the weekly DNS check job
-  receivingHealthy?: boolean;
-  senderHealthy?: boolean;
   records?: DnsRecord[];
   lastCheckedAt?: string;
   lastHealthyAt?: string;

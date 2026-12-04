@@ -179,8 +179,8 @@ describe("checkDomain record status", () => {
     });
   });
 
-  describe("a record the customer has not added yet is pending, never failing", () => {
-    it.each(["ENODATA", "ENOTFOUND"])("leaves DKIM pending when the lookup answers %s", async (code) => {
+  describe("a record that does not exist is failing, with no current value to show", () => {
+    it.each(["ENODATA", "ENOTFOUND"])("fails DKIM when the lookup answers %s", async (code) => {
       serveZone(goodZone(domain, { cname: {
         [`mail._domainkey.${domain}`]: dnsError(code),
         [`bounce.${domain}`]: `bounce.${PLATFORM}`,
@@ -190,28 +190,78 @@ describe("checkDomain record status", () => {
       const records = await checkDomain(makeDomain(domain));
       const dkim = records.find((r) => r.name === `mail._domainkey.${domain}`);
 
-      expect(dkim!.status).toBe("pending");
+      expect(dkim!.status).toBe("failing");
       expect(dkim!.currentValue).toBeUndefined();
     });
 
-    it("leaves MX pending when the domain has no MX records at all", async () => {
+    it("fails MX when the domain has no MX records at all", async () => {
       serveZone(goodZone(domain, { mx: dnsError("ENODATA") }));
 
       const records = await checkDomain(makeDomain(domain));
 
-      expect(records.find((r) => r.type === "MX")!.status).toBe("pending");
+      expect(records.find((r) => r.type === "MX")!.status).toBe("failing");
     });
 
-    it("leaves every record pending for a domain that has no DNS at all", async () => {
+    it("fails every record for a domain that has no DNS at all", async () => {
       serveZone({ mx: dnsError("ENOTFOUND"), cname: {}, txt: {} });
 
       const records = await checkDomain(makeDomain(domain));
 
-      expect(records.map((r) => r.status)).toEqual(["pending", "pending", "pending", "pending"]);
+      expect(records.map((r) => r.status)).toEqual(["failing", "failing", "failing", "failing"]);
+    });
+
+    it("fails a record that was verified last time but has since been removed", async () => {
+      serveZone(goodZone(domain, { cname: {
+        [`mail._domainkey.${domain}`]: dnsError("ENODATA"),
+        [`bounce.${domain}`]: `bounce.${PLATFORM}`,
+        [`_dmarc.${domain}`]: `_dmarc.${PLATFORM}`,
+      } }));
+      const previouslyVerified = { name: `mail._domainkey.${domain}`, type: "CNAME" as const, value: `mail._domainkey.${PLATFORM}`, currentValue: `mail._domainkey.${PLATFORM}`, status: "verified" as const };
+
+      const records = await checkDomain({ ...makeDomain(domain), records: [previouslyVerified] });
+
+      expect(statusOf(records, `mail._domainkey.${domain}`)).toBe("failing");
     });
   });
 
-  describe("a lookup that could not be answered is pending, not a verdict on the customer's DNS", () => {
+  describe("a lookup that could not be answered keeps the last stored status for that record", () => {
+    it("keeps a previously verified DKIM record verified when the resolver times out", async () => {
+      serveZone(goodZone(domain, { cname: {
+        [`mail._domainkey.${domain}`]: dnsError("ETIMEOUT"),
+        [`bounce.${domain}`]: `bounce.${PLATFORM}`,
+        [`_dmarc.${domain}`]: `_dmarc.${PLATFORM}`,
+      } }));
+      const previouslyVerified = { name: `mail._domainkey.${domain}`, type: "CNAME" as const, value: `mail._domainkey.${PLATFORM}`, currentValue: `mail._domainkey.${PLATFORM}`, status: "verified" as const };
+
+      const records = await checkDomain({ ...makeDomain(domain), records: [previouslyVerified] });
+
+      expect(records.find((r) => r.name === `mail._domainkey.${domain}`)).toEqual(previouslyVerified);
+    });
+
+    it("keeps a previously failing MX record failing, with its stored current value, when the resolver fails", async () => {
+      serveZone(goodZone(domain, { mx: dnsError("ESERVFAIL") }));
+      const previouslyFailing = { name: domain, type: "MX" as const, value: `10 mx.${PLATFORM}`, currentValue: "10 mail.other.example", status: "failing" as const };
+
+      const records = await checkDomain({ ...makeDomain(domain), records: [previouslyFailing] });
+
+      expect(records.find((r) => r.type === "MX")).toEqual(previouslyFailing);
+    });
+
+    it("keeps a previously verified DMARC record verified when both its lookups go unanswered", async () => {
+      serveZone(goodZone(domain, { cname: {
+        [`mail._domainkey.${domain}`]: `mail._domainkey.${PLATFORM}`,
+        [`bounce.${domain}`]: `bounce.${PLATFORM}`,
+        [`_dmarc.${domain}`]: dnsError("ETIMEOUT"),
+      }, txt: { [`_dmarc.${domain}`]: dnsError("ETIMEOUT") } }));
+      const previouslyVerified = { name: `_dmarc.${domain}`, type: "CNAME" as const, value: `_dmarc.${PLATFORM}`, currentValue: "v=DMARC1; p=none", status: "verified" as const };
+
+      const records = await checkDomain({ ...makeDomain(domain), records: [previouslyVerified] });
+
+      expect(statusOf(records, `_dmarc.${domain}`)).toBe("verified");
+    });
+  });
+
+  describe("a lookup that could not be answered for a never-checked record is pending", () => {
     it.each(["ESERVFAIL", "ETIMEOUT", "ECONNREFUSED", "EAI_AGAIN"])("leaves DKIM pending on %s", async (code) => {
       serveZone(goodZone(domain, { cname: {
         [`mail._domainkey.${domain}`]: dnsError(code),
@@ -266,12 +316,12 @@ describe("checkDomain record status", () => {
       expect(statusOf(records, dmarcName)).toBe("verified");
     });
 
-    it("leaves DMARC pending when neither a CNAME nor a TXT exists", async () => {
+    it("fails DMARC when neither a CNAME nor a TXT exists", async () => {
       serveZone({ mx: GOOD_MX, cname: cnameZoneWithoutDmarc() });
 
       const records = await checkDomain(makeDomain(domain));
 
-      expect(statusOf(records, dmarcName)).toBe("pending");
+      expect(statusOf(records, dmarcName)).toBe("failing");
     });
 
     it("leaves DMARC pending when the lookups error and nothing was found", async () => {

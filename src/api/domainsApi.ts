@@ -1,6 +1,5 @@
 import { z } from "@hono/zod-openapi";
 import type { OpenAPIHono } from "@hono/zod-openapi";
-import { DateTime } from "luxon";
 import { zParse } from "./validate.js";
 import { CreateDomainRequest } from "./requests.js";
 import {
@@ -8,7 +7,7 @@ import {
   ListDomainsResponse,
 } from "./schemas.js";
 import type * as Api from "./schemas.js";
-import { checkDomain } from "../dns/dns-checker.js";
+import type { DomainVerifier } from "../dns/domain-verifier.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import type { AuditDatabase } from "../database/audit-database.js";
 import type { DomainIdentityService } from "../email/domain-identity-service.js";
@@ -89,11 +88,12 @@ export class DomainsApi {
     private readonly accountDb: AccountDatabase,
     private readonly auditDb: AuditDatabase,
     private readonly domainIdentityService: DomainIdentityService,
+    private readonly domainVerifier: DomainVerifier,
     private readonly logger: Logger,
   ) {}
 
   register(app: OpenAPIHono<AppEnv>, { authz, err, route }: RouteHelpers): void {
-    const { accountDb, auditDb, domainIdentityService, logger } = this;
+    const { accountDb, auditDb, domainIdentityService, domainVerifier, logger } = this;
 
     app.openapi(route({
       method: "get",
@@ -133,8 +133,9 @@ export class DomainsApi {
         return err(c, 409, "Domain already registered by another account", "DOMAIN_EXISTS");
       }
 
-      // Register domain with SES first (idempotent — AlreadyExistsException is ok)
-      const sesResult = await domainIdentityService.register(body.domain, accountId);
+      // SES first so a retried POST converges the SES setup before the domain becomes visible.
+      // DNS has not been checked yet, so this never re-triggers DKIM verification.
+      const sesResult = await domainIdentityService.ensure(body.domain, accountId, false);
       if (sesResult.isErr()) {
         logger.error("Failed to register domain SES identity", { code: "domain.ses_identity_failed", accountId, domain: body.domain, error: sesResult.error });
         return err(c, 500, "Internal Server Error");
@@ -180,34 +181,11 @@ export class DomainsApi {
       if (domainResult.isErr()) { logger.error("Failed to get domain for verification.", { code: "api.domains.verify.get_failed", accountId, error: domainResult.error }); return err(c, 500, "Internal Server Error"); }
       const domain = domainResult.value;
       if (!domain) return err(c, 404, "Domain not found", "DOMAIN_NOT_FOUND");
-      const records = await checkDomain(domain);
-      const now = DateTime.utc().toISO()!;
-      const receivingHealthy = records.find((r) => r.type === "MX")?.status === "verified";
-      const senderHealthy = records.filter((r) => r.type !== "MX").every((r) => r.status === "verified");
-      const healthResult = await accountDb.updateDomainHealth(accountId, domain.domain, {
-        receivingHealthy,
-        senderHealthy,
-        records,
-        lastCheckedAt: now,
-        ...(records.every((r) => r.status === "verified") ? { lastHealthyAt: now } : {}),
-      });
-      if (healthResult.isErr()) { logger.error("Failed to update domain health.", { code: "api.domains.verify.update_health_failed", accountId, error: healthResult.error }); return err(c, 500, "Internal Server Error"); }
-
-      // Update setup flags to reflect current DNS state
-      const receivingChanged = (receivingHealthy ?? false) !== domain.receivingSetupComplete;
-      const senderChanged = senderHealthy !== domain.senderSetupComplete;
-      if (receivingChanged || senderChanged) {
-        const setupResult = await accountDb.updateDomainSetup(accountId, domain.domain, {
-          receivingSetupComplete: receivingHealthy ?? false,
-          senderSetupComplete: senderHealthy,
-        });
-        if (setupResult.isErr()) { logger.error("Failed to update domain setup flags.", { code: "api.domains.verify.update_setup_failed", accountId, error: setupResult.error }); return err(c, 500, "Internal Server Error"); }
-      }
-
-      const updatedResult = await accountDb.getDomain(accountId, domain.domain);
-      if (updatedResult.isErr()) { logger.error("Failed to get domain after health update.", { code: "api.domains.verify.get_updated_failed", accountId, error: updatedResult.error }); return err(c, 500, "Internal Server Error"); }
-      logger.info("Domain verified", { code: "api.domains.verified", accountId, domain: domain.domain, receivingHealthy, senderHealthy });
-      return c.json(toApiDomainWithRecords(updatedResult.value!, records), 200);
+      const verifiedResult = await domainVerifier.verify(domain);
+      if (verifiedResult.isErr()) { logger.error("Failed to store domain verification result.", { code: "api.domains.verify.update_health_failed", accountId, domain, error: verifiedResult.error }); return err(c, 500, "Internal Server Error"); }
+      const verified = verifiedResult.value;
+      logger.info("Domain verified", { code: "api.domains.verified", accountId, domain: verified.domain, receivingSetupComplete: verified.receivingSetupComplete, senderSetupComplete: verified.senderSetupComplete });
+      return c.json(toApiDomainWithRecords(verified, buildDnsRecords(verified)), 200);
     });
 
     app.openapi(route({

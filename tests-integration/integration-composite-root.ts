@@ -208,7 +208,7 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
       astValidator: { validateAstBatch: async () => ({ success: true, purpose: 'validate_ast_batch', results: [] }) } as never,
       billingHandler: new BillingHandler(),
       emailService,
-      domainIdentityService: { register: async () => ok(undefined), deregister: async () => ok(undefined) },
+      domainIdentityService: { ensure: async () => ok({ repairs: [] }), deregister: async () => ok(undefined) },
       calendarForwarder,
       postApprovalCalendarDeps: { accountDb: {} as never, emailService: {} as never, serviceDomain: MAIL_DOMAIN } as unknown as PostApprovalCalendarHandlerDeps,
       schedulerClient: { scheduleMessage: async () => ok(undefined), deleteSchedule: async () => ok(undefined) } as never,

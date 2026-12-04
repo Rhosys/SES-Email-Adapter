@@ -122,6 +122,7 @@ resource "aws_iam_role_policy" "lambda_permissions" {
           "ses:GetEmailIdentity",
           "ses:GetAccount",
           "ses:PutEmailIdentityMailFromAttributes",
+          "ses:PutEmailIdentityConfigurationSetAttributes",
           "ses:TagResource",
         ]
         Resource = "*"
@@ -133,6 +134,7 @@ resource "aws_iam_role_policy" "lambda_permissions" {
           "ses:CreateTenant",
           "ses:DeleteTenant",
           "ses:GetTenant",
+          "ses:ListTenantResources",
           "ses:CreateTenantResourceAssociation",
           "ses:DeleteTenantResourceAssociation",
         ]
