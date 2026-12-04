@@ -3,6 +3,7 @@ import {
   CreateEmailIdentityCommand,
   DeleteEmailIdentityCommand,
   GetEmailIdentityCommand,
+  GetAccountCommand,
   PutEmailIdentityConfigurationSetAttributesCommand,
   PutEmailIdentityMailFromAttributesCommand,
   GetTenantCommand,
@@ -23,6 +24,13 @@ export type SesRepair =
   | "tenant_created"
   | "identity_associated"
   | "configuration_set_associated";
+
+export interface SesSendability {
+  verified: boolean;
+  dkimEnabled: boolean;
+  accountSendingEnabled: boolean;
+  detail?: string;
+}
 
 export interface DomainIdentityService {
   /**
@@ -100,6 +108,33 @@ export class SesDomainIdentityService implements DomainIdentityService {
     } catch (e: unknown) {
       return err(dbError(e));
     }
+  }
+
+  /** SES's own verdict on whether mail can go out as this domain right now; backs the platform healthcheck. */
+  async canSendFrom(domain: string): Promise<SesSendability> {
+    const identity = await this.sesv2.send(new GetEmailIdentityCommand({ EmailIdentity: domain }));
+    const account = await this.sesv2.send(new GetAccountCommand({}));
+
+    const verified = identity.VerifiedForSendingStatus === true;
+    const dkimEnabled = identity.DkimAttributes?.Status === "SUCCESS";
+    const accountSendingEnabled = account.SendingEnabled === true;
+
+    const problems: string[] = [];
+    if (!verified) {
+      problems.push(`identity "${domain}" is not verified for sending in SES`);
+    }
+    if (!dkimEnabled) {
+      const status = typeof identity.DkimAttributes?.Status === "string" ? identity.DkimAttributes.Status : "unknown";
+      problems.push(`DKIM signing status for "${domain}" is "${status}" — expected "SUCCESS"`);
+    }
+    if (!accountSendingEnabled) {
+      problems.push("account-level sending is disabled in SES");
+    }
+
+    if (problems.length > 0) {
+      return { verified, dkimEnabled, accountSendingEnabled, detail: problems.join("; ") };
+    }
+    return { verified, dkimEnabled, accountSendingEnabled };
   }
 
   async deregister(domain: string): Promise<Result<void, DbError>> {

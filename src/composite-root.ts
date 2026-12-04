@@ -30,7 +30,6 @@ import { SesFeedbackProcessor } from "./notifier/ses-feedback-processor.js";
 import { DomainHealthJob } from "./jobs/domain-health-job.js";
 import { HealthcheckJob } from "./jobs/healthcheck-job.js";
 import { HealthcheckValidator } from "./jobs/healthcheck-validator.js";
-import { SesIdentityChecker } from "./email/ses-identity-checker.js";
 import { checkDomain } from "./dns/dns-checker.js";
 import { AuthressAuthService } from "./api/authress-auth.js";
 import { AuthressAccessService } from "./api/authress-access.js";
@@ -316,7 +315,7 @@ export class CompositeRoot {
     const healthcheckValidator = new HealthcheckValidator({
       threadDb,
       searchDatabase,
-      sesChecker: new SesIdentityChecker(sesv2),
+      domainIdentityService,
       dnsChecker: { checkDomain },
       mailDomain: MAIL_DOMAIN,
       emailBucket: S3_BUCKET,

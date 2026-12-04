@@ -7,7 +7,7 @@ import { S3Client, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { CloudWatchLogsClient, StartQueryCommand, GetQueryResultsCommand } from "@aws-sdk/client-cloudwatch-logs";
 import type { ThreadDatabase } from "../database/thread-database.js";
 import type { ThreadMatcher } from "../database/thread-matcher.js";
-import type { SesIdentityChecker } from "../email/ses-identity-checker.js";
+import type { SesSendability } from "../email/domain-identity-service.js";
 
 // ---------------------------------------------------------------------------
 // Healthcheck validation
@@ -79,7 +79,7 @@ export interface ValidationChecks {
 export interface HealthcheckValidatorDeps {
   threadDb: ThreadDatabase;
   searchDatabase: ThreadMatcher;
-  sesChecker: SesIdentityChecker;
+  domainIdentityService: { canSendFrom(domain: string): Promise<SesSendability> };
   dnsChecker: { checkDomain(domain: Domain): Promise<DnsRecord[]> };
   mailDomain: string;
   emailBucket: string;
@@ -586,7 +586,7 @@ export class HealthcheckValidator {
   private async checkSesIdentity(): Promise<HealthCheckItem[]> {
     const domain = this.deps.mailDomain;
     try {
-      const result = await this.deps.sesChecker.canSendFrom(domain);
+      const result = await this.deps.domainIdentityService.canSendFrom(domain);
       const checks: HealthCheckItem[] = [
         {
           id: "ses-identity-verified",
