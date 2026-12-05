@@ -14,6 +14,8 @@ import {
   ListTenantResourcesCommand,
   CreateTenantResourceAssociationCommand,
   DeleteTenantResourceAssociationCommand,
+  GetReputationEntityCommand,
+  UpdateReputationEntityPolicyCommand,
 } from "@aws-sdk/client-sesv2";
 import type { GetEmailIdentityCommandOutput } from "@aws-sdk/client-sesv2";
 import { SesDomainIdentityService } from "../../src/email/domain-identity-service.js";
@@ -42,13 +44,17 @@ function healthyIdentity(overrides: Partial<GetEmailIdentityCommandOutput> = {})
   };
 }
 
+const TENANT_ARN = "arn:aws:ses:eu-central-1:111122223333:tenant/acc-1/tn-123";
+const STRICT_POLICY_ARN = "arn:aws:ses:eu-central-1:aws:reputation-policy/strict";
+
 function serveHealthySetup(identity: GetEmailIdentityCommandOutput = healthyIdentity()): void {
   sesMock.on(GetEmailIdentityCommand).resolves(identity);
-  sesMock.on(GetTenantCommand).resolves({});
+  sesMock.on(GetTenantCommand).resolves({ Tenant: { TenantName: ACCOUNT, TenantArn: TENANT_ARN } });
+  sesMock.on(GetReputationEntityCommand).resolves({ ReputationEntity: { ReputationManagementPolicy: STRICT_POLICY_ARN } });
   sesMock.on(ListTenantResourcesCommand).resolves({ TenantResources: [{ ResourceArn: IDENTITY_ARN }, { ResourceArn: CONFIG_SET_ARN }] });
 }
 
-const READS = new Set(["GetEmailIdentityCommand", "GetTenantCommand", "ListTenantResourcesCommand"]);
+const READS = new Set(["GetEmailIdentityCommand", "GetTenantCommand", "GetReputationEntityCommand", "ListTenantResourcesCommand"]);
 
 function writesMade(): string[] {
   return sesMock.calls().map((c) => c.args[0].constructor.name).filter((name) => !READS.has(name));
@@ -76,14 +82,15 @@ describe("SesDomainIdentityService.ensure", () => {
       sesMock.on(GetEmailIdentityCommand)
         .rejectsOnce(sesError("NotFoundException"))
         .resolves(healthyIdentity({ MailFromAttributes: undefined, DkimAttributes: { SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: "PENDING", SigningEnabled: true } }));
-      sesMock.on(GetTenantCommand).rejects(sesError("NotFoundException"));
+      sesMock.on(GetTenantCommand).rejectsOnce(sesError("NotFoundException")).resolves({ Tenant: { TenantName: ACCOUNT, TenantArn: TENANT_ARN } });
+      sesMock.on(GetReputationEntityCommand).resolves({ ReputationEntity: { ReputationManagementPolicy: "arn:aws:ses:eu-central-1:aws:reputation-policy/standard" } });
       sesMock.on(ListTenantResourcesCommand).resolves({ TenantResources: [] });
     });
 
     it("creates the identity signing with our key and configuration set, then the rest of the setup", async () => {
       const result = await service.ensure(DOMAIN, ACCOUNT, DNS_MISSING);
 
-      expect(result._unsafeUnwrap().repairs).toEqual(["identity_created", "mail_from", "tenant_created", "identity_associated", "configuration_set_associated"]);
+      expect(result._unsafeUnwrap().repairs).toEqual(["identity_created", "mail_from", "tenant_created", "reputation_policy", "identity_associated", "configuration_set_associated"]);
       expect(sesMock.commandCalls(CreateEmailIdentityCommand)[0]!.args[0].input).toMatchObject({
         EmailIdentity: DOMAIN,
         ConfigurationSetName: "email-catcher-sending",
@@ -127,7 +134,7 @@ describe("SesDomainIdentityService.ensure", () => {
 
   it("finishes the remaining setup when the identity exists but an earlier attempt stopped partway", async () => {
     serveHealthySetup(healthyIdentity({ MailFromAttributes: undefined }));
-    sesMock.on(GetTenantCommand).rejects(sesError("NotFoundException"));
+    sesMock.on(GetTenantCommand).rejectsOnce(sesError("NotFoundException")).resolves({ Tenant: { TenantName: ACCOUNT, TenantArn: TENANT_ARN } });
     sesMock.on(ListTenantResourcesCommand).resolves({ TenantResources: [] });
 
     const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
@@ -153,6 +160,49 @@ describe("SesDomainIdentityService.ensure", () => {
 
     expect(result._unsafeUnwrap().repairs).toEqual(["configuration_set_associated"]);
     expect(sesMock.commandCalls(CreateTenantResourceAssociationCommand).map((c) => c.args[0].input)).toEqual([{ TenantName: ACCOUNT, ResourceArn: CONFIG_SET_ARN }]);
+  });
+
+  describe("tenant reputation policy", () => {
+    it.each(["standard", "none"])("moves a tenant on the %s policy to strict", async (policy) => {
+      serveHealthySetup();
+      sesMock.on(GetReputationEntityCommand).resolves({ ReputationEntity: { ReputationManagementPolicy: `arn:aws:ses:eu-central-1:aws:reputation-policy/${policy}` } });
+
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
+
+      expect(result._unsafeUnwrap().repairs).toEqual(["reputation_policy"]);
+      expect(sesMock.commandCalls(UpdateReputationEntityPolicyCommand)[0]!.args[0].input).toEqual({
+        ReputationEntityType: "RESOURCE",
+        ReputationEntityReference: TENANT_ARN,
+        ReputationEntityPolicy: STRICT_POLICY_ARN,
+      });
+    });
+
+    it("reads the policy of the account's tenant by its ARN", async () => {
+      serveHealthySetup();
+
+      await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
+
+      expect(sesMock.commandCalls(GetReputationEntityCommand)[0]!.args[0].input).toEqual({ ReputationEntityType: "RESOURCE", ReputationEntityReference: TENANT_ARN });
+    });
+
+    it("leaves a tenant already on strict alone", async () => {
+      serveHealthySetup();
+
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
+
+      expect(result._unsafeUnwrap().repairs).toEqual([]);
+      expect(sesMock.commandCalls(UpdateReputationEntityPolicyCommand)).toHaveLength(0);
+    });
+
+    it("checks the tenant SES reports when creating it says it already exists", async () => {
+      serveHealthySetup();
+      sesMock.on(GetTenantCommand).rejectsOnce(sesError("NotFoundException")).resolves({ Tenant: { TenantName: ACCOUNT, TenantArn: TENANT_ARN } });
+      sesMock.on(CreateTenantCommand).rejects(sesError("AlreadyExistsException"));
+
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
+
+      expect(result._unsafeUnwrap().repairs).toEqual([]);
+    });
   });
 
   it("reads every page of the tenant's resources before deciding an association is missing", async () => {

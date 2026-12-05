@@ -139,6 +139,8 @@ resource "aws_iam_role_policy" "lambda_permissions" {
           "ses:ListTenantResources",
           "ses:CreateTenantResourceAssociation",
           "ses:DeleteTenantResourceAssociation",
+          "ses:GetReputationEntity",
+          "ses:UpdateReputationEntityPolicy",
         ]
         Resource = "*"
       },

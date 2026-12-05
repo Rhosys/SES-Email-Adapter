@@ -13,6 +13,8 @@ import {
   ListTenantResourcesCommand,
   CreateTenantResourceAssociationCommand,
   DeleteTenantResourceAssociationCommand,
+  GetReputationEntityCommand,
+  UpdateReputationEntityPolicyCommand,
 } from "@aws-sdk/client-sesv2";
 import type { GetEmailIdentityCommandOutput, Tag } from "@aws-sdk/client-sesv2";
 import { DateTime } from "luxon";
@@ -29,6 +31,7 @@ export type SesRepair =
   | "mail_from"
   | "mail_from_verification_restarted"
   | "tenant_created"
+  | "reputation_policy"
   | "identity_associated"
   | "configuration_set_associated";
 
@@ -115,7 +118,9 @@ export class SesDomainIdentityService implements DomainIdentityService {
 
       // One tenant per account (name = accountId) isolates each customer's sending reputation.
       // SES rejects a tenant send unless both the identity and the configuration set are associated with it.
-      if (await this.createTenantIfMissing(accountId)) repairs.push("tenant_created");
+      const tenantArn = await this.findOrCreateTenant(accountId, repairs);
+      // Strict pauses a tenant on any reputation finding, so one customer's bad sending stops before it harms the account.
+      if (await this.ensureStrictReputationPolicy(tenantArn)) repairs.push("reputation_policy");
       const associated = await this.listTenantResourceArns(accountId);
       if (!associated.has(this.identityArn(domain))) {
         await this.associate(accountId, this.identityArn(domain));
@@ -232,20 +237,46 @@ export class SesDomainIdentityService implements DomainIdentityService {
     }
   }
 
-  private async createTenantIfMissing(tenantName: string): Promise<boolean> {
-    try {
-      await this.sesv2.send(new GetTenantCommand({ TenantName: tenantName }));
-      return false;
-    } catch (e: unknown) {
-      if (!isNotFound(e)) throw e;
-    }
+  private async findOrCreateTenant(tenantName: string, repairs: SesRepair[]): Promise<string> {
+    const existing = await this.getTenantArn(tenantName);
+    if (existing) return existing;
     try {
       await this.sesv2.send(new CreateTenantCommand({ TenantName: tenantName, Tags: [{ Key: "AccountId", Value: tenantName }, this.createdTimeTag()] }));
-      return true;
+      repairs.push("tenant_created");
     } catch (e: unknown) {
-      if (isAlreadyExists(e)) return false;
+      // It exists after all; it is checked below like any other tenant.
+      if (!isAlreadyExists(e)) throw e;
+    }
+    const tenantArn = await this.getTenantArn(tenantName);
+    if (!tenantArn) throw new Error(`SES tenant "${tenantName}" was not found after creating it`);
+    return tenantArn;
+  }
+
+  private async getTenantArn(tenantName: string): Promise<string | null> {
+    try {
+      const res = await this.sesv2.send(new GetTenantCommand({ TenantName: tenantName }));
+      return res.Tenant?.TenantArn ?? null;
+    } catch (e: unknown) {
+      if (isNotFound(e)) return null;
       throw e;
     }
+  }
+
+  /** SES-managed policy ARN format: arn:aws:ses:{region}:aws:reputation-policy/{none|standard|strict} */
+  private get strictReputationPolicyArn(): string {
+    const [, , , region] = this.configurationSetArn.split(":");
+    return `arn:aws:ses:${region}:aws:reputation-policy/strict`;
+  }
+
+  private async ensureStrictReputationPolicy(tenantArn: string): Promise<boolean> {
+    const entity = await this.sesv2.send(new GetReputationEntityCommand({ ReputationEntityType: "RESOURCE", ReputationEntityReference: tenantArn }));
+    if (entity.ReputationEntity?.ReputationManagementPolicy === this.strictReputationPolicyArn) return false;
+    await this.sesv2.send(new UpdateReputationEntityPolicyCommand({
+      ReputationEntityType: "RESOURCE",
+      ReputationEntityReference: tenantArn,
+      ReputationEntityPolicy: this.strictReputationPolicyArn,
+    }));
+    return true;
   }
 
   private async listTenantResourceArns(tenantName: string): Promise<Set<string>> {
