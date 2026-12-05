@@ -70,13 +70,23 @@ describe("DnsDomainVerifier.verify", () => {
     ["verified", true],
     ["failing", false],
     ["pending", false],
-  ] as const)("tells the SES ensure step the DKIM record is verified=%s only when DNS shows it", async (dkimStatus, expected) => {
+  ] as const)("tells the SES ensure step the DKIM record is verified only when DNS shows it (%s)", async (dkimStatus, expected) => {
     mockCheckDomain.mockResolvedValue(records(dkimStatus));
     const verifier = new DnsDomainVerifier(accountDb, identity, logger);
 
     await verifier.verify(makeDomain());
 
-    expect(identity.ensure).toHaveBeenCalledWith("customer.example", "acc-1", expected);
+    expect(identity.ensure).toHaveBeenCalledWith("customer.example", "acc-1", { dkimRecordVerified: expected, bounceRecordVerified: true });
+  });
+
+  it("tells the SES ensure step the bounce record is not verified when DNS does not show it", async () => {
+    const withBounceMissing = records("verified").map((r) => (r.name === "bounce.customer.example" ? { ...r, status: "failing" as const } : r));
+    mockCheckDomain.mockResolvedValue(withBounceMissing);
+    const verifier = new DnsDomainVerifier(accountDb, identity, logger);
+
+    await verifier.verify(makeDomain());
+
+    expect(identity.ensure).toHaveBeenCalledWith("customer.example", "acc-1", { dkimRecordVerified: true, bounceRecordVerified: false });
   });
 
   it("checks DNS before touching SES", async () => {
@@ -100,7 +110,7 @@ describe("DnsDomainVerifier.verify", () => {
     expect(accountDb.updateDomainHealth).toHaveBeenCalled();
   });
 
-  it("still stores the DNS result and logs an error when the SES ensure step fails", async () => {
+  it("still stores the DNS result as verified and logs an error when the SES ensure step fails, since the records exist", async () => {
     mockCheckDomain.mockResolvedValue(records("verified"));
     identity.ensure.mockResolvedValue(err(dbError(new Error("ses throttled"))));
     const verifier = new DnsDomainVerifier(accountDb, identity, logger);

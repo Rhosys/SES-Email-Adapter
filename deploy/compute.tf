@@ -123,6 +123,8 @@ resource "aws_iam_role_policy" "lambda_permissions" {
           "ses:GetAccount",
           "ses:PutEmailIdentityMailFromAttributes",
           "ses:PutEmailIdentityConfigurationSetAttributes",
+          "ses:PutEmailIdentityDkimSigningAttributes",
+          "ses:PutEmailIdentityDkimAttributes",
           "ses:TagResource",
         ]
         Resource = "*"

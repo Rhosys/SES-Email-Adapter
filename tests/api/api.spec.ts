@@ -323,11 +323,13 @@ describe("API", () => {
   let draftSendDispatcher: DraftSendDispatcher;
   let astValidator: UserCodeExecutorClient;
   let domainVerifier: { verify: ReturnType<typeof vi.fn> };
+  let domainIdentityService: { ensure: ReturnType<typeof vi.fn>; deregister: ReturnType<typeof vi.fn> };
   let app: ReturnType<typeof createApp>;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    domainVerifier = { verify: vi.fn() };
+    domainVerifier = { verify: vi.fn().mockImplementation((domain: Domain) => Promise.resolve(ok(domain))) };
+    domainIdentityService = { ensure: vi.fn().mockResolvedValue(ok({ repairs: [] })), deregister: vi.fn().mockResolvedValue(ok(undefined)) };
     threadDb = makeThreadDb();
     accountDb = makeAccountDb();
     auditDb = makeAuditDb();
@@ -340,7 +342,7 @@ describe("API", () => {
       validateAst: vi.fn().mockResolvedValue(ok(undefined)),
       validateAstBatch: vi.fn().mockResolvedValue(ok(undefined)),
     };
-    app = createApp(makeAppDeps({ threadDb: threadDb as unknown as ThreadDatabase, accountDb: accountDb as unknown as AccountDatabase, auditDb: auditDb as unknown as AuditDatabase, auth, access, logger: createMockLogger(), forwardingService, jobDispatcher: { dispatchReindex: vi.fn(), dispatchSegment: vi.fn() } as never, draftSendDispatcher, accountCreationStarter: { start: vi.fn() }, contentCdnBaseUrl: "https://cdn.test", astValidator, billingHandler: new BillingHandler(), emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn() } as unknown as EmailService, domainIdentityService: { ensure: vi.fn().mockResolvedValue(ok({ repairs: [] })), deregister: vi.fn().mockResolvedValue(ok(undefined)) }, domainVerifier, calendarForwarder: { forwardInvite: vi.fn().mockResolvedValue(ok(undefined)), sendReply: vi.fn().mockResolvedValue(ok({ messageId: "stub" })) } as unknown as CalendarForwarder, postApprovalCalendarDeps: { accountDb: {} as never, emailService: {} as never, serviceDomain: "platform.email.rhosys.cloud" } as unknown as PostApprovalCalendarHandlerDeps, schedulerClient: { scheduleMessage: vi.fn().mockResolvedValue(ok(undefined)), deleteSchedule: vi.fn().mockResolvedValue(ok(undefined)) } as never }));
+    app = createApp(makeAppDeps({ threadDb: threadDb as unknown as ThreadDatabase, accountDb: accountDb as unknown as AccountDatabase, auditDb: auditDb as unknown as AuditDatabase, auth, access, logger: createMockLogger(), forwardingService, jobDispatcher: { dispatchReindex: vi.fn(), dispatchSegment: vi.fn() } as never, draftSendDispatcher, accountCreationStarter: { start: vi.fn() }, contentCdnBaseUrl: "https://cdn.test", astValidator, billingHandler: new BillingHandler(), emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn() } as unknown as EmailService, domainIdentityService, domainVerifier, calendarForwarder: { forwardInvite: vi.fn().mockResolvedValue(ok(undefined)), sendReply: vi.fn().mockResolvedValue(ok({ messageId: "stub" })) } as unknown as CalendarForwarder, postApprovalCalendarDeps: { accountDb: {} as never, emailService: {} as never, serviceDomain: "platform.email.rhosys.cloud" } as unknown as PostApprovalCalendarHandlerDeps, schedulerClient: { scheduleMessage: vi.fn().mockResolvedValue(ok(undefined)), deleteSchedule: vi.fn().mockResolvedValue(ok(undefined)) } as never }));
   });
 
   // -------------------------------------------------------------------------
@@ -1081,6 +1083,49 @@ describe("API", () => {
       expect(accountDb.createDomain).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "example.com");
     });
 
+    it("runs the same verification as Re-check DNS on the stored domain and returns its records", async () => {
+      const created = makeDomain({ domain: "example.com" });
+      const records: DnsRecord[] = [{ name: "example.com", type: "MX", value: "10 mx.platform.email.rhosys.cloud", currentValue: "10 mx.platform.email.rhosys.cloud", status: "verified" }];
+      vi.mocked(accountDb.createDomain).mockResolvedValueOnce(ok(created));
+      domainVerifier.verify.mockResolvedValueOnce(ok({ ...created, records, receivingSetupComplete: true, senderSetupComplete: false }));
+
+      const res = await req(app, "POST", `${A}/domains`, { body: { domain: "example.com" } });
+
+      expect(domainVerifier.verify).toHaveBeenCalledWith(created);
+      const body = await res.json() as { receivingSetupComplete: boolean; records: DnsRecord[] };
+      expect(body.receivingSetupComplete).toBe(true);
+      expect(body.records).toEqual(records);
+    });
+
+    it("re-adding a domain the account already has verifies the existing row again", async () => {
+      const existing = makeDomain({ domain: "example.com", receivingSetupComplete: true, senderSetupComplete: true });
+      vi.mocked(accountDb.resolveAccountForDomain).mockResolvedValueOnce(ok(TEST_ACCOUNT_ID));
+      vi.mocked(accountDb.createDomain).mockResolvedValueOnce(ok(existing));
+
+      const res = await req(app, "POST", `${A}/domains`, { body: { domain: "example.com" } });
+
+      expect(res.status).toBe(201);
+      expect(domainVerifier.verify).toHaveBeenCalledWith(existing);
+    });
+
+    it("returns 500 when the verification result cannot be stored", async () => {
+      vi.mocked(accountDb.createDomain).mockResolvedValueOnce(ok(makeDomain()));
+      domainVerifier.verify.mockResolvedValueOnce(err(dbError(new Error("ddb down"))));
+
+      const res = await req(app, "POST", `${A}/domains`, { body: { domain: "example.com" } });
+
+      expect(res.status).toBe(500);
+    });
+
+    it("does not verify a domain another account owns", async () => {
+      vi.mocked(accountDb.resolveAccountForDomain).mockResolvedValueOnce(ok("someone-else"));
+
+      const res = await req(app, "POST", `${A}/domains`, { body: { domain: "example.com" } });
+
+      expect(res.status).toBe(409);
+      expect(domainVerifier.verify).not.toHaveBeenCalled();
+    });
+
     it("returns 400 when domain is missing", async () => {
       const res = await req(app, "POST", `${A}/domains`, { body: {} });
       expect(res.status).toBe(400);
@@ -1201,6 +1246,28 @@ describe("API", () => {
       const res = await req(app, "DELETE", `${A}/domains/example.com`);
       expect(res.status).toBe(204);
       expect(accountDb.deleteDomain).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "example.com");
+    });
+
+    it("removes the domain from SES before soft-deleting the row", async () => {
+      const order: string[] = [];
+      vi.mocked(accountDb.getDomain).mockResolvedValueOnce(ok(makeDomain({ domain: "example.com" })));
+      domainIdentityService.deregister.mockImplementationOnce(async () => { order.push("ses"); return ok(undefined); });
+      vi.mocked(accountDb.deleteDomain).mockImplementationOnce(async () => { order.push("db"); return ok(undefined); });
+
+      await req(app, "DELETE", `${A}/domains/example.com`);
+
+      expect(domainIdentityService.deregister).toHaveBeenCalledWith("example.com", TEST_ACCOUNT_ID);
+      expect(order).toEqual(["ses", "db"]);
+    });
+
+    it("keeps the domain and returns 500 when it cannot be removed from SES", async () => {
+      vi.mocked(accountDb.getDomain).mockResolvedValueOnce(ok(makeDomain()));
+      domainIdentityService.deregister.mockResolvedValueOnce(err(dbError(new Error("ses throttled"))));
+
+      const res = await req(app, "DELETE", `${A}/domains/example.com`);
+
+      expect(res.status).toBe(500);
+      expect(accountDb.deleteDomain).not.toHaveBeenCalled();
     });
 
     it("cascades to delete every alias on the domain and audits both deletions", async () => {

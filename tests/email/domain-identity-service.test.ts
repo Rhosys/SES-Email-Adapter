@@ -6,11 +6,14 @@ import {
   DeleteEmailIdentityCommand,
   GetEmailIdentityCommand,
   PutEmailIdentityConfigurationSetAttributesCommand,
+  PutEmailIdentityDkimAttributesCommand,
+  PutEmailIdentityDkimSigningAttributesCommand,
   PutEmailIdentityMailFromAttributesCommand,
   GetTenantCommand,
   CreateTenantCommand,
   ListTenantResourcesCommand,
   CreateTenantResourceAssociationCommand,
+  DeleteTenantResourceAssociationCommand,
 } from "@aws-sdk/client-sesv2";
 import type { GetEmailIdentityCommandOutput } from "@aws-sdk/client-sesv2";
 import { SesDomainIdentityService } from "../../src/email/domain-identity-service.js";
@@ -21,6 +24,9 @@ const DOMAIN = "customer.example";
 const ACCOUNT = "acc-1";
 const CONFIG_SET_ARN = "arn:aws:ses:eu-central-1:111122223333:configuration-set/email-catcher-sending";
 const IDENTITY_ARN = `arn:aws:ses:eu-central-1:111122223333:identity/${DOMAIN}`;
+const DNS_READY = { dkimRecordVerified: true, bounceRecordVerified: true };
+const DNS_MISSING = { dkimRecordVerified: false, bounceRecordVerified: false };
+const ISO_8601_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 function sesError(name: string): Error {
   return Object.assign(new Error(name), { name });
@@ -30,7 +36,7 @@ function healthyIdentity(overrides: Partial<GetEmailIdentityCommandOutput> = {})
   return {
     $metadata: {},
     ConfigurationSetName: "email-catcher-sending",
-    DkimAttributes: { SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: "SUCCESS" },
+    DkimAttributes: { SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: "SUCCESS", SigningEnabled: true },
     MailFromAttributes: { MailFromDomain: `bounce.${DOMAIN}`, MailFromDomainStatus: "SUCCESS", BehaviorOnMxFailure: "USE_DEFAULT_VALUE" },
     ...overrides,
   };
@@ -40,17 +46,12 @@ function serveHealthySetup(identity: GetEmailIdentityCommandOutput = healthyIden
   sesMock.on(GetEmailIdentityCommand).resolves(identity);
   sesMock.on(GetTenantCommand).resolves({});
   sesMock.on(ListTenantResourcesCommand).resolves({ TenantResources: [{ ResourceArn: IDENTITY_ARN }, { ResourceArn: CONFIG_SET_ARN }] });
-  sesMock.on(CreateEmailIdentityCommand).resolves({});
-  sesMock.on(DeleteEmailIdentityCommand).resolves({});
-  sesMock.on(PutEmailIdentityConfigurationSetAttributesCommand).resolves({});
-  sesMock.on(PutEmailIdentityMailFromAttributesCommand).resolves({});
-  sesMock.on(CreateTenantCommand).resolves({});
-  sesMock.on(CreateTenantResourceAssociationCommand).resolves({});
 }
 
+const READS = new Set(["GetEmailIdentityCommand", "GetTenantCommand", "ListTenantResourcesCommand"]);
+
 function writesMade(): string[] {
-  const reads = new Set(["GetEmailIdentityCommand", "GetTenantCommand", "ListTenantResourcesCommand"]);
-  return sesMock.calls().map((c) => c.args[0].constructor.name).filter((name) => !reads.has(name));
+  return sesMock.calls().map((c) => c.args[0].constructor.name).filter((name) => !READS.has(name));
 }
 
 const service = new SesDomainIdentityService(new SESv2Client({}), "mail", "PRIVATE-KEY", "platform.email.rhosys.cloud", CONFIG_SET_ARN);
@@ -63,28 +64,65 @@ describe("SesDomainIdentityService.ensure", () => {
   it("makes no changes when every piece of the SES setup is already correct", async () => {
     serveHealthySetup();
 
-    const result = await service.ensure(DOMAIN, ACCOUNT, true);
+    const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
 
     expect(result._unsafeUnwrap()).toEqual({ repairs: [] });
     expect(writesMade()).toEqual([]);
   });
 
-  it("creates the full setup for a domain SES has never seen", async () => {
+  describe("a domain SES has never seen", () => {
+    beforeEach(() => {
+      serveHealthySetup();
+      sesMock.on(GetEmailIdentityCommand)
+        .rejectsOnce(sesError("NotFoundException"))
+        .resolves(healthyIdentity({ MailFromAttributes: undefined, DkimAttributes: { SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: "PENDING", SigningEnabled: true } }));
+      sesMock.on(GetTenantCommand).rejects(sesError("NotFoundException"));
+      sesMock.on(ListTenantResourcesCommand).resolves({ TenantResources: [] });
+    });
+
+    it("creates the identity signing with our key and configuration set, then the rest of the setup", async () => {
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_MISSING);
+
+      expect(result._unsafeUnwrap().repairs).toEqual(["identity_created", "mail_from", "tenant_created", "identity_associated", "configuration_set_associated"]);
+      expect(sesMock.commandCalls(CreateEmailIdentityCommand)[0]!.args[0].input).toMatchObject({
+        EmailIdentity: DOMAIN,
+        ConfigurationSetName: "email-catcher-sending",
+        DkimSigningAttributes: { DomainSigningSelector: "mail", DomainSigningPrivateKey: "PRIVATE-KEY" },
+      });
+      expect(sesMock.commandCalls(CreateTenantResourceAssociationCommand).map((c) => c.args[0].input)).toEqual([
+        { TenantName: ACCOUNT, ResourceArn: IDENTITY_ARN },
+        { TenantName: ACCOUNT, ResourceArn: CONFIG_SET_ARN },
+      ]);
+    });
+
+    it("tags the identity and the tenant with the account and an ISO8601 CreatedTime", async () => {
+      await service.ensure(DOMAIN, ACCOUNT, DNS_MISSING);
+
+      for (const tags of [sesMock.commandCalls(CreateEmailIdentityCommand)[0]!.args[0].input.Tags, sesMock.commandCalls(CreateTenantCommand)[0]!.args[0].input.Tags]) {
+        expect(tags).toContainEqual({ Key: "AccountId", Value: ACCOUNT });
+        expect(tags?.find((t) => t.Key === "CreatedTime")?.Value).toMatch(ISO_8601_UTC);
+      }
+    });
+  });
+
+  it("checks the identity SES reports when creating it says it already exists, without recreating it", async () => {
+    serveHealthySetup();
+    sesMock.on(GetEmailIdentityCommand).rejectsOnce(sesError("NotFoundException")).resolves(healthyIdentity({ ConfigurationSetName: "something-else" }));
+    sesMock.on(CreateEmailIdentityCommand).rejects(sesError("AlreadyExistsException"));
+
+    const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
+
+    expect(result._unsafeUnwrap().repairs).toEqual(["configuration_set"]);
+    expect(sesMock.commandCalls(DeleteEmailIdentityCommand)).toHaveLength(0);
+  });
+
+  it("fails when the identity still cannot be found after creating it", async () => {
     serveHealthySetup();
     sesMock.on(GetEmailIdentityCommand).rejects(sesError("NotFoundException"));
-    sesMock.on(GetTenantCommand).rejects(sesError("NotFoundException"));
-    sesMock.on(ListTenantResourcesCommand).resolves({ TenantResources: [] });
 
-    const result = await service.ensure(DOMAIN, ACCOUNT, false);
+    const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
 
-    expect(result._unsafeUnwrap().repairs).toEqual(["identity_created", "mail_from", "tenant_created", "identity_associated", "configuration_set_associated"]);
-    const create = sesMock.commandCalls(CreateEmailIdentityCommand)[0]!.args[0].input;
-    expect(create).toMatchObject({
-      EmailIdentity: DOMAIN,
-      ConfigurationSetName: "email-catcher-sending",
-      DkimSigningAttributes: { DomainSigningSelector: "mail", DomainSigningPrivateKey: "PRIVATE-KEY" },
-    });
-    expect(sesMock.commandCalls(CreateTenantCommand)[0]!.args[0].input.TenantName).toBe(ACCOUNT);
+    expect(result.isErr()).toBe(true);
   });
 
   it("finishes the remaining setup when the identity exists but an earlier attempt stopped partway", async () => {
@@ -92,7 +130,7 @@ describe("SesDomainIdentityService.ensure", () => {
     sesMock.on(GetTenantCommand).rejects(sesError("NotFoundException"));
     sesMock.on(ListTenantResourcesCommand).resolves({ TenantResources: [] });
 
-    const result = await service.ensure(DOMAIN, ACCOUNT, false);
+    const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
 
     expect(result._unsafeUnwrap().repairs).toEqual(["mail_from", "tenant_created", "identity_associated", "configuration_set_associated"]);
     expect(sesMock.commandCalls(CreateEmailIdentityCommand)).toHaveLength(0);
@@ -101,29 +139,20 @@ describe("SesDomainIdentityService.ensure", () => {
   it("points the identity back at our configuration set when it has drifted", async () => {
     serveHealthySetup(healthyIdentity({ ConfigurationSetName: "something-else" }));
 
-    const result = await service.ensure(DOMAIN, ACCOUNT, true);
+    const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
 
     expect(result._unsafeUnwrap().repairs).toEqual(["configuration_set"]);
     expect(sesMock.commandCalls(PutEmailIdentityConfigurationSetAttributesCommand)[0]!.args[0].input).toEqual({ EmailIdentity: DOMAIN, ConfigurationSetName: "email-catcher-sending" });
   });
 
-  it("restores the bounce MAIL FROM when it has drifted", async () => {
-    serveHealthySetup(healthyIdentity({ MailFromAttributes: { MailFromDomain: "mail.other.example", MailFromDomainStatus: "SUCCESS", BehaviorOnMxFailure: "USE_DEFAULT_VALUE" } }));
-
-    const result = await service.ensure(DOMAIN, ACCOUNT, true);
-
-    expect(result._unsafeUnwrap().repairs).toEqual(["mail_from"]);
-    expect(sesMock.commandCalls(PutEmailIdentityMailFromAttributesCommand)[0]!.args[0].input).toEqual({ EmailIdentity: DOMAIN, MailFromDomain: `bounce.${DOMAIN}` });
-  });
-
-  it("re-associates only the resource missing from the account's tenant", async () => {
+  it("associates only the resource missing from the account's tenant, including our configuration set", async () => {
     serveHealthySetup();
-    sesMock.on(ListTenantResourcesCommand).resolves({ TenantResources: [{ ResourceArn: CONFIG_SET_ARN }] });
+    sesMock.on(ListTenantResourcesCommand).resolves({ TenantResources: [{ ResourceArn: IDENTITY_ARN }] });
 
-    const result = await service.ensure(DOMAIN, ACCOUNT, true);
+    const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
 
-    expect(result._unsafeUnwrap().repairs).toEqual(["identity_associated"]);
-    expect(sesMock.commandCalls(CreateTenantResourceAssociationCommand).map((c) => c.args[0].input.ResourceArn)).toEqual([IDENTITY_ARN]);
+    expect(result._unsafeUnwrap().repairs).toEqual(["configuration_set_associated"]);
+    expect(sesMock.commandCalls(CreateTenantResourceAssociationCommand).map((c) => c.args[0].input)).toEqual([{ TenantName: ACCOUNT, ResourceArn: CONFIG_SET_ARN }]);
   });
 
   it("reads every page of the tenant's resources before deciding an association is missing", async () => {
@@ -131,56 +160,146 @@ describe("SesDomainIdentityService.ensure", () => {
     sesMock.on(ListTenantResourcesCommand, { TenantName: ACCOUNT }).resolvesOnce({ TenantResources: [{ ResourceArn: CONFIG_SET_ARN }], NextToken: "page-2" });
     sesMock.on(ListTenantResourcesCommand, { TenantName: ACCOUNT, NextToken: "page-2" }).resolves({ TenantResources: [{ ResourceArn: IDENTITY_ARN }] });
 
-    const result = await service.ensure(DOMAIN, ACCOUNT, true);
+    const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
 
     expect(result._unsafeUnwrap().repairs).toEqual([]);
   });
 
-  describe("SES gave up verifying DKIM", () => {
-    it.each(["FAILED", "NOT_STARTED"])("recreates the identity when SES reports %s and the customer's DKIM record now resolves", async (status) => {
-      serveHealthySetup(healthyIdentity({ DkimAttributes: { SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: status as "FAILED" } }));
+  describe("DKIM", () => {
+    function withDkim(dkim: NonNullable<GetEmailIdentityCommandOutput["DkimAttributes"]>): void {
+      serveHealthySetup(healthyIdentity({ DkimAttributes: dkim }));
+    }
 
-      const result = await service.ensure(DOMAIN, ACCOUNT, true);
+    it("puts our BYODKIM key back in place when the identity signs with anything else", async () => {
+      withDkim({ SigningAttributesOrigin: "AWS_SES", Tokens: ["abc", "def", "ghi"], Status: "PENDING", SigningEnabled: true });
 
-      expect(result._unsafeUnwrap().repairs).toEqual(["identity_recreated", "mail_from", "identity_associated"]);
-      expect(writesMade().slice(0, 2)).toEqual(["DeleteEmailIdentityCommand", "CreateEmailIdentityCommand"]);
-    });
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_MISSING);
 
-    it("leaves the identity alone while the customer's DKIM record is still missing, since SES would fail again", async () => {
-      serveHealthySetup(healthyIdentity({ DkimAttributes: { SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: "FAILED" } }));
-
-      const result = await service.ensure(DOMAIN, ACCOUNT, false);
-
-      expect(result._unsafeUnwrap().repairs).toEqual([]);
+      expect(result._unsafeUnwrap().repairs).toEqual(["dkim_signing_key"]);
+      expect(sesMock.commandCalls(PutEmailIdentityDkimSigningAttributesCommand).map((c) => c.args[0].input)).toEqual([
+        { EmailIdentity: DOMAIN, SigningAttributesOrigin: "EXTERNAL", SigningAttributes: { DomainSigningSelector: "mail", DomainSigningPrivateKey: "PRIVATE-KEY" } },
+      ]);
       expect(sesMock.commandCalls(DeleteEmailIdentityCommand)).toHaveLength(0);
     });
 
-    it.each(["PENDING", "TEMPORARY_FAILURE"])("leaves the identity alone while SES is still checking (%s)", async (status) => {
-      serveHealthySetup(healthyIdentity({ DkimAttributes: { SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: status as "PENDING" } }));
+    it.each(["FAILED", "NOT_STARTED"] as const)("restarts verification by clearing and re-applying our key when SES reports %s and the customer's DKIM record resolves", async (status) => {
+      withDkim({ SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: status, SigningEnabled: true });
 
-      const result = await service.ensure(DOMAIN, ACCOUNT, true);
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
+
+      expect(result._unsafeUnwrap().repairs).toEqual(["dkim_verification_restarted"]);
+      expect(sesMock.commandCalls(PutEmailIdentityDkimSigningAttributesCommand).map((c) => c.args[0].input.SigningAttributesOrigin)).toEqual(["AWS_SES", "EXTERNAL"]);
+      expect(sesMock.commandCalls(DeleteEmailIdentityCommand)).toHaveLength(0);
+    });
+
+    it("does not restart verification while the customer's DKIM record is still missing, since SES would only fail again", async () => {
+      withDkim({ SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: "FAILED", SigningEnabled: true });
+
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_MISSING);
 
       expect(result._unsafeUnwrap().repairs).toEqual([]);
-      expect(sesMock.commandCalls(DeleteEmailIdentityCommand)).toHaveLength(0);
+    });
+
+    it.each(["PENDING", "TEMPORARY_FAILURE"] as const)("leaves DKIM alone while SES is still checking (%s)", async (status) => {
+      withDkim({ SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: status, SigningEnabled: true });
+
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
+
+      expect(result._unsafeUnwrap().repairs).toEqual([]);
+    });
+
+    it("turns DKIM signing back on when it was switched off", async () => {
+      withDkim({ SigningAttributesOrigin: "EXTERNAL", Tokens: ["mail"], Status: "SUCCESS", SigningEnabled: false });
+
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
+
+      expect(result._unsafeUnwrap().repairs).toEqual(["dkim_signing_enabled"]);
+      expect(sesMock.commandCalls(PutEmailIdentityDkimAttributesCommand)[0]!.args[0].input).toEqual({ EmailIdentity: DOMAIN, SigningEnabled: true });
     });
   });
 
-  it("recreates an identity that is not signing with our DKIM key, because customer CNAMEs only point at ours", async () => {
-    serveHealthySetup(healthyIdentity({ DkimAttributes: { SigningAttributesOrigin: "AWS_SES", Tokens: ["abc", "def", "ghi"], Status: "PENDING" } }));
+  describe("MAIL FROM", () => {
+    function withMailFrom(mailFrom: GetEmailIdentityCommandOutput["MailFromAttributes"]): void {
+      serveHealthySetup(healthyIdentity({ MailFromAttributes: mailFrom }));
+    }
 
-    const result = await service.ensure(DOMAIN, ACCOUNT, false);
+    it("sets the bounce MAIL FROM when it points anywhere else", async () => {
+      withMailFrom({ MailFromDomain: "mail.other.example", MailFromDomainStatus: "SUCCESS", BehaviorOnMxFailure: "USE_DEFAULT_VALUE" });
 
-    expect(result._unsafeUnwrap().repairs[0]).toBe("identity_recreated");
-    expect(sesMock.commandCalls(CreateEmailIdentityCommand)).toHaveLength(1);
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
+
+      expect(result._unsafeUnwrap().repairs).toEqual(["mail_from"]);
+      expect(sesMock.commandCalls(PutEmailIdentityMailFromAttributesCommand).map((c) => c.args[0].input)).toEqual([{ EmailIdentity: DOMAIN, MailFromDomain: `bounce.${DOMAIN}` }]);
+    });
+
+    it("restarts verification by clearing and setting it again when SES gave up and the customer's bounce record resolves", async () => {
+      withMailFrom({ MailFromDomain: `bounce.${DOMAIN}`, MailFromDomainStatus: "FAILED", BehaviorOnMxFailure: "USE_DEFAULT_VALUE" });
+
+      const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
+
+      expect(result._unsafeUnwrap().repairs).toEqual(["mail_from_verification_restarted"]);
+      expect(sesMock.commandCalls(PutEmailIdentityMailFromAttributesCommand).map((c) => c.args[0].input)).toEqual([
+        { EmailIdentity: DOMAIN },
+        { EmailIdentity: DOMAIN, MailFromDomain: `bounce.${DOMAIN}` },
+      ]);
+    });
+
+    it("does not restart verification while the customer's bounce record is still missing", async () => {
+      withMailFrom({ MailFromDomain: `bounce.${DOMAIN}`, MailFromDomainStatus: "FAILED", BehaviorOnMxFailure: "USE_DEFAULT_VALUE" });
+
+      const result = await service.ensure(DOMAIN, ACCOUNT, { dkimRecordVerified: true, bounceRecordVerified: false });
+
+      expect(result._unsafeUnwrap().repairs).toEqual([]);
+    });
   });
 
   it("returns an error when SES cannot be read, without attempting any change", async () => {
     serveHealthySetup();
     sesMock.on(GetEmailIdentityCommand).rejects(sesError("TooManyRequestsException"));
 
-    const result = await service.ensure(DOMAIN, ACCOUNT, true);
+    const result = await service.ensure(DOMAIN, ACCOUNT, DNS_READY);
 
     expect(result.isErr()).toBe(true);
     expect(writesMade()).toEqual([]);
+  });
+});
+
+describe("SesDomainIdentityService.deregister", () => {
+  it("removes the identity from the account's tenant before deleting it, because SES refuses otherwise", async () => {
+    sesMock.on(DeleteTenantResourceAssociationCommand).resolves({});
+    sesMock.on(DeleteEmailIdentityCommand).resolves({});
+
+    const result = await service.deregister(DOMAIN, ACCOUNT);
+
+    expect(result.isOk()).toBe(true);
+    expect(writesMade()).toEqual(["DeleteTenantResourceAssociationCommand", "DeleteEmailIdentityCommand"]);
+    expect(sesMock.commandCalls(DeleteTenantResourceAssociationCommand)[0]!.args[0].input).toEqual({ TenantName: ACCOUNT, ResourceArn: IDENTITY_ARN });
+  });
+
+  it("keeps the account's tenant and configuration set association for its other domains", async () => {
+    sesMock.on(DeleteTenantResourceAssociationCommand).resolves({});
+    sesMock.on(DeleteEmailIdentityCommand).resolves({});
+
+    await service.deregister(DOMAIN, ACCOUNT);
+
+    expect(sesMock.commandCalls(DeleteTenantResourceAssociationCommand).map((c) => c.args[0].input.ResourceArn)).not.toContain(CONFIG_SET_ARN);
+  });
+
+  it("succeeds when the association and the identity are already gone", async () => {
+    sesMock.on(DeleteTenantResourceAssociationCommand).rejects(sesError("NotFoundException"));
+    sesMock.on(DeleteEmailIdentityCommand).rejects(sesError("NotFoundException"));
+
+    const result = await service.deregister(DOMAIN, ACCOUNT);
+
+    expect(result.isOk()).toBe(true);
+  });
+
+  it("does not delete the identity when removing its tenant association fails", async () => {
+    sesMock.on(DeleteTenantResourceAssociationCommand).rejects(sesError("TooManyRequestsException"));
+
+    const result = await service.deregister(DOMAIN, ACCOUNT);
+
+    expect(result.isErr()).toBe(true);
+    expect(sesMock.commandCalls(DeleteEmailIdentityCommand)).toHaveLength(0);
   });
 });

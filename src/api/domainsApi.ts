@@ -3,7 +3,7 @@ import type { OpenAPIHono } from "@hono/zod-openapi";
 import { zParse } from "./validate.js";
 import { CreateDomainRequest } from "./requests.js";
 import {
-  Domain as DomainSchema, DomainWithRecords as DomainWithRecordsSchema,
+  DomainWithRecords as DomainWithRecordsSchema,
   ListDomainsResponse,
 } from "./schemas.js";
 import type * as Api from "./schemas.js";
@@ -115,7 +115,7 @@ export class DomainsApi {
       tags: ["Domains"],
       request: { params: z.object({ accountId: z.string() }) },
       middleware: [authz("domains:write", c => `accounts/${c.req.param("accountId")!}/domains`)] as const,
-      responses: { 201: { content: { "application/json": { schema: DomainSchema } }, description: "Domain created" } },
+      responses: { 201: { content: { "application/json": { schema: DomainWithRecordsSchema } }, description: "Domain created and verified" } },
     }), async (c) => {
       const accountId = c.req.param("accountId")!;
       logger.info("Creating domain", { code: "api.domains.create", accountId });
@@ -133,20 +133,17 @@ export class DomainsApi {
         return err(c, 409, "Domain already registered by another account", "DOMAIN_EXISTS");
       }
 
-      // SES first so a retried POST converges the SES setup before the domain becomes visible.
-      // DNS has not been checked yet, so this never re-triggers DKIM verification.
-      const sesResult = await domainIdentityService.ensure(body.domain, accountId, false);
-      if (sesResult.isErr()) {
-        logger.error("Failed to register domain SES identity", { code: "domain.ses_identity_failed", accountId, domain: body.domain, error: sesResult.error });
-        return err(c, 500, "Internal Server Error");
-      }
-
-      // DB write last — once this succeeds, the domain "exists" for all readers
+      // The row goes first because adding a domain runs the same verification as Re-check DNS, and that
+      // stores its result on the row. A row with no checked records can neither send nor receive.
       const domainResult = await accountDb.createDomain(accountId, body.domain);
       if (domainResult.isErr()) { logger.error("Failed to create domain in database.", { code: "api.domains.create_failed", accountId, error: domainResult.error }); return err(c, 500, "Internal Server Error"); }
 
-      logger.info("Domain created", { code: "api.domains.created", accountId, domain: body.domain });
-      return c.json(toApiDomain(domainResult.value), 201);
+      const verifiedResult = await domainVerifier.verify(domainResult.value);
+      if (verifiedResult.isErr()) { logger.error("Failed to store verification result for new domain.", { code: "api.domains.create.verify_failed", accountId, domain: domainResult.value, error: verifiedResult.error }); return err(c, 500, "Internal Server Error"); }
+      const verified = verifiedResult.value;
+
+      logger.info("Domain created", { code: "api.domains.created", accountId, domain: verified.domain, receivingSetupComplete: verified.receivingSetupComplete, senderSetupComplete: verified.senderSetupComplete });
+      return c.json(toApiDomainWithRecords(verified, buildDnsRecords(verified)), 201);
     });
 
     app.openapi(route({
@@ -228,6 +225,9 @@ export class DomainsApi {
           logger.warn("Audit write failed for cascaded alias deletion, proceeding", { code: "api.audit.alias_cascade_delete_failed", accountId, address: alias.aliasAddress, error: aliasAuditResult.error });
         }
       }
+
+      const sesResult = await domainIdentityService.deregister(domain.domain, accountId);
+      if (sesResult.isErr()) { logger.error("Failed to remove domain from SES.", { code: "api.domains.delete.ses_deregister_failed", accountId, domain, error: sesResult.error }); return err(c, 500, "Internal Server Error"); }
 
       const deleteResult = await accountDb.deleteDomain(accountId, domain.domain);
       if (deleteResult.isErr()) { logger.error("Failed to delete domain.", { code: "api.domains.delete_failed", accountId, error: deleteResult.error }); return err(c, 500, "Internal Server Error"); }

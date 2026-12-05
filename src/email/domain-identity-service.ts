@@ -5,25 +5,38 @@ import {
   GetEmailIdentityCommand,
   GetAccountCommand,
   PutEmailIdentityConfigurationSetAttributesCommand,
+  PutEmailIdentityDkimAttributesCommand,
+  PutEmailIdentityDkimSigningAttributesCommand,
   PutEmailIdentityMailFromAttributesCommand,
   GetTenantCommand,
   CreateTenantCommand,
   ListTenantResourcesCommand,
   CreateTenantResourceAssociationCommand,
+  DeleteTenantResourceAssociationCommand,
 } from "@aws-sdk/client-sesv2";
-import type { GetEmailIdentityCommandOutput } from "@aws-sdk/client-sesv2";
+import type { GetEmailIdentityCommandOutput, Tag } from "@aws-sdk/client-sesv2";
+import { DateTime } from "luxon";
 import { ok, err, dbError } from "../errors.js";
 import type { DbError, Result } from "../errors.js";
 
 /** Each piece of our SES setup for a customer domain that ensure() can find wrong and put right. */
 export type SesRepair =
   | "identity_created"
-  | "identity_recreated"
+  | "dkim_signing_key"
+  | "dkim_verification_restarted"
+  | "dkim_signing_enabled"
   | "configuration_set"
   | "mail_from"
+  | "mail_from_verification_restarted"
   | "tenant_created"
   | "identity_associated"
   | "configuration_set_associated";
+
+/** Which of the customer's DNS records the latest check verified; SES verification is only restarted once the record it looks for is in place. */
+export interface CustomerDnsReadiness {
+  dkimRecordVerified: boolean;
+  bounceRecordVerified: boolean;
+}
 
 export interface SesSendability {
   verified: boolean;
@@ -37,12 +50,13 @@ export interface DomainIdentityService {
    * Brings a customer domain's SES setup in line with what sending requires and reports what had to be repaired.
    * Safe to call repeatedly: every step reads first and writes only on drift.
    */
-  ensure(domain: string, accountId: string, dkimRecordVerified: boolean): Promise<Result<{ repairs: SesRepair[] }, DbError>>;
-  deregister(domain: string): Promise<Result<void, DbError>>;
+  ensure(domain: string, accountId: string, dns: CustomerDnsReadiness): Promise<Result<{ repairs: SesRepair[] }, DbError>>;
+  /** Removes the domain from SES. The account's tenant is kept because other domains of the account may still send through it. */
+  deregister(domain: string, accountId: string): Promise<Result<void, DbError>>;
 }
 
-/** SES gave up looking for the DKIM record; only a new identity makes it look again. */
-const ABANDONED_DKIM_STATUSES = new Set(["FAILED", "NOT_STARTED"]);
+/** SES stopped looking for the DNS record (it only looks for 72 hours); only restarting the setup makes it look again. */
+const ABANDONED_VERIFICATION_STATUSES = new Set(["FAILED", "NOT_STARTED"]);
 
 function isNotFound(e: unknown): boolean {
   return e instanceof Error && e.name === "NotFoundException";
@@ -61,42 +75,50 @@ export class SesDomainIdentityService implements DomainIdentityService {
     private readonly configurationSetArn: string,
   ) {}
 
-  async ensure(domain: string, accountId: string, dkimRecordVerified: boolean): Promise<Result<{ repairs: SesRepair[] }, DbError>> {
+  async ensure(domain: string, accountId: string, dns: CustomerDnsReadiness): Promise<Result<{ repairs: SesRepair[] }, DbError>> {
     const repairs: SesRepair[] = [];
     try {
-      // Format: arn:aws:ses:{region}:{accountId}:configuration-set/{name}
-      const arnParts = this.configurationSetArn.split(":");
-      const identityArn = `arn:aws:ses:${arnParts[3]}:${arnParts[4]}:identity/${domain}`;
-      const configSetName = this.configurationSetArn.split("/").pop()!;
+      const identity = await this.findOrCreateIdentity(domain, accountId, repairs);
 
-      let identity = await this.getIdentity(domain);
-      if (identity && this.needsRecreate(identity, dkimRecordVerified)) {
-        await this.sesv2.send(new DeleteEmailIdentityCommand({ EmailIdentity: domain }));
-        identity = null;
-        repairs.push("identity_recreated");
+      const dkim = identity.DkimAttributes;
+      const signsWithOurKey = dkim?.SigningAttributesOrigin === "EXTERNAL" && (dkim.Tokens ?? []).includes(this.dkimSelector);
+      if (!signsWithOurKey) {
+        await this.applyOurDkimKey(domain);
+        repairs.push("dkim_signing_key");
+      } else if (dns.dkimRecordVerified && ABANDONED_VERIFICATION_STATUSES.has(dkim?.Status ?? "")) {
+        // Clearing back to Easy DKIM and re-applying our key is the BYODKIM equivalent of restarting setup.
+        await this.sesv2.send(new PutEmailIdentityDkimSigningAttributesCommand({ EmailIdentity: domain, SigningAttributesOrigin: "AWS_SES" }));
+        await this.applyOurDkimKey(domain);
+        repairs.push("dkim_verification_restarted");
+      }
+      if (dkim?.SigningEnabled === false) {
+        await this.sesv2.send(new PutEmailIdentityDkimAttributesCommand({ EmailIdentity: domain, SigningEnabled: true }));
+        repairs.push("dkim_signing_enabled");
       }
 
-      if (!identity) {
-        await this.createIdentity(domain, accountId, configSetName);
-        if (!repairs.includes("identity_recreated")) repairs.push("identity_created");
-      } else if (identity.ConfigurationSetName !== configSetName) {
-        await this.sesv2.send(new PutEmailIdentityConfigurationSetAttributesCommand({ EmailIdentity: domain, ConfigurationSetName: configSetName }));
+      if (identity.ConfigurationSetName !== this.configurationSetName) {
+        await this.sesv2.send(new PutEmailIdentityConfigurationSetAttributesCommand({ EmailIdentity: domain, ConfigurationSetName: this.configurationSetName }));
         repairs.push("configuration_set");
       }
 
       // Custom MAIL FROM is what makes SPF align via the customer's bounce CNAME
       const mailFromDomain = `bounce.${domain}`;
-      if (identity?.MailFromAttributes?.MailFromDomain !== mailFromDomain) {
+      const mailFrom = identity.MailFromAttributes;
+      if (mailFrom?.MailFromDomain !== mailFromDomain) {
         await this.sesv2.send(new PutEmailIdentityMailFromAttributesCommand({ EmailIdentity: domain, MailFromDomain: mailFromDomain }));
         repairs.push("mail_from");
+      } else if (dns.bounceRecordVerified && ABANDONED_VERIFICATION_STATUSES.has(mailFrom.MailFromDomainStatus ?? "")) {
+        await this.sesv2.send(new PutEmailIdentityMailFromAttributesCommand({ EmailIdentity: domain }));
+        await this.sesv2.send(new PutEmailIdentityMailFromAttributesCommand({ EmailIdentity: domain, MailFromDomain: mailFromDomain }));
+        repairs.push("mail_from_verification_restarted");
       }
 
-      // One tenant per account (name = accountId) isolates each customer's sending reputation
+      // One tenant per account (name = accountId) isolates each customer's sending reputation.
+      // SES rejects a tenant send unless both the identity and the configuration set are associated with it.
       if (await this.createTenantIfMissing(accountId)) repairs.push("tenant_created");
-
       const associated = await this.listTenantResourceArns(accountId);
-      if (!associated.has(identityArn) || !identity) {
-        await this.associate(accountId, identityArn);
+      if (!associated.has(this.identityArn(domain))) {
+        await this.associate(accountId, this.identityArn(domain));
         repairs.push("identity_associated");
       }
       if (!associated.has(this.configurationSetArn)) {
@@ -137,25 +159,68 @@ export class SesDomainIdentityService implements DomainIdentityService {
     return { verified, dkimEnabled, accountSendingEnabled };
   }
 
-  async deregister(domain: string): Promise<Result<void, DbError>> {
+  async deregister(domain: string, accountId: string): Promise<Result<void, DbError>> {
     try {
-      await this.sesv2.send(new DeleteEmailIdentityCommand({ EmailIdentity: domain }));
-
-      // The tenant is per-account and may still hold other domains, so it is kept. SES drops the
-      // identity's tenant association itself when the identity is deleted.
+      // SES refuses to delete an identity that is still associated with a tenant
+      try {
+        await this.sesv2.send(new DeleteTenantResourceAssociationCommand({ TenantName: accountId, ResourceArn: this.identityArn(domain) }));
+      } catch (e: unknown) {
+        if (!isNotFound(e)) throw e;
+      }
+      try {
+        await this.sesv2.send(new DeleteEmailIdentityCommand({ EmailIdentity: domain }));
+      } catch (e: unknown) {
+        if (!isNotFound(e)) throw e;
+      }
       return ok(undefined);
     } catch (e: unknown) {
-      if (isNotFound(e)) return ok(undefined);
       return err(dbError(e));
     }
   }
 
-  private needsRecreate(identity: GetEmailIdentityCommandOutput, dkimRecordVerified: boolean): boolean {
-    const dkim = identity.DkimAttributes;
-    const signsWithOurKey = dkim?.SigningAttributesOrigin === "EXTERNAL" && (dkim.Tokens ?? []).includes(this.dkimSelector);
-    if (!signsWithOurKey) return true;
-    // Re-verifying before the customer's DKIM CNAME resolves would only fail again 72 hours later.
-    return dkimRecordVerified && ABANDONED_DKIM_STATUSES.has(dkim?.Status ?? "");
+  private get configurationSetName(): string {
+    return this.configurationSetArn.split("/").pop()!;
+  }
+
+  /** Configuration set ARN format: arn:aws:ses:{region}:{awsAccountId}:configuration-set/{name} */
+  private identityArn(domain: string): string {
+    const [, , , region, awsAccountId] = this.configurationSetArn.split(":");
+    return `arn:aws:ses:${region}:${awsAccountId}:identity/${domain}`;
+  }
+
+  private createdTimeTag(): Tag {
+    return { Key: "CreatedTime", Value: DateTime.utc().toISO()! };
+  }
+
+  private async findOrCreateIdentity(domain: string, accountId: string, repairs: SesRepair[]): Promise<GetEmailIdentityCommandOutput> {
+    const existing = await this.getIdentity(domain);
+    if (existing) return existing;
+    try {
+      await this.sesv2.send(new CreateEmailIdentityCommand({
+        EmailIdentity: domain,
+        ConfigurationSetName: this.configurationSetName,
+        Tags: [{ Key: "AccountId", Value: accountId }, this.createdTimeTag()],
+        DkimSigningAttributes: {
+          DomainSigningSelector: this.dkimSelector,
+          DomainSigningPrivateKey: this.dkimPrivateKey,
+        },
+      }));
+      repairs.push("identity_created");
+    } catch (e: unknown) {
+      // It exists after all; whatever state it is in gets checked below like any other identity.
+      if (!isAlreadyExists(e)) throw e;
+    }
+    const identity = await this.getIdentity(domain);
+    if (!identity) throw new Error(`SES identity "${domain}" was not found after creating it`);
+    return identity;
+  }
+
+  private async applyOurDkimKey(domain: string): Promise<void> {
+    await this.sesv2.send(new PutEmailIdentityDkimSigningAttributesCommand({
+      EmailIdentity: domain,
+      SigningAttributesOrigin: "EXTERNAL",
+      SigningAttributes: { DomainSigningSelector: this.dkimSelector, DomainSigningPrivateKey: this.dkimPrivateKey },
+    }));
   }
 
   private async getIdentity(domain: string): Promise<GetEmailIdentityCommandOutput | null> {
@@ -167,23 +232,6 @@ export class SesDomainIdentityService implements DomainIdentityService {
     }
   }
 
-  private async createIdentity(domain: string, accountId: string, configSetName: string): Promise<void> {
-    try {
-      await this.sesv2.send(new CreateEmailIdentityCommand({
-        EmailIdentity: domain,
-        ConfigurationSetName: configSetName,
-        Tags: [{ Key: "AccountId", Value: accountId }],
-        DkimSigningAttributes: {
-          DomainSigningSelector: this.dkimSelector,
-          DomainSigningPrivateKey: this.dkimPrivateKey,
-        },
-      }));
-    } catch (e: unknown) {
-      // A concurrent ensure for the same domain created it between our read and write
-      if (!isAlreadyExists(e)) throw e;
-    }
-  }
-
   private async createTenantIfMissing(tenantName: string): Promise<boolean> {
     try {
       await this.sesv2.send(new GetTenantCommand({ TenantName: tenantName }));
@@ -192,7 +240,7 @@ export class SesDomainIdentityService implements DomainIdentityService {
       if (!isNotFound(e)) throw e;
     }
     try {
-      await this.sesv2.send(new CreateTenantCommand({ TenantName: tenantName, Tags: [{ Key: "AccountId", Value: tenantName }] }));
+      await this.sesv2.send(new CreateTenantCommand({ TenantName: tenantName, Tags: [{ Key: "AccountId", Value: tenantName }, this.createdTimeTag()] }));
       return true;
     } catch (e: unknown) {
       if (isAlreadyExists(e)) return false;

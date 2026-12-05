@@ -29,10 +29,14 @@ export class DnsDomainVerifier implements DomainVerifier {
   async verify(domain: Domain): Promise<Result<Domain, DbError>> {
     const records = await checkDomain(domain);
 
-    // Platform domains are provisioned by Terraform; recreating their identities from here would fight it.
+    // Platform domains are provisioned by Terraform; repairing their identities from here would fight it.
+    // The DNS result is stored whatever SES says: the records are verified if they exist.
     if (!isSystemAccount(domain.accountId)) {
-      const dkimRecordVerified = records.some((r) => r.name.startsWith("mail._domainkey.") && r.status === "verified");
-      const ensureResult = await this.domainIdentityService.ensure(domain.domain, domain.accountId, dkimRecordVerified);
+      const isVerified = (name: string) => records.some((r) => r.name === name && r.status === "verified");
+      const ensureResult = await this.domainIdentityService.ensure(domain.domain, domain.accountId, {
+        dkimRecordVerified: isVerified(`mail._domainkey.${domain.domain}`),
+        bounceRecordVerified: isVerified(`bounce.${domain.domain}`),
+      });
       if (ensureResult.isErr()) {
         this.logger.error("Failed to ensure SES setup for domain — sends from it may fail until the next check repairs it", {
           code: "domain_verifier.ses_ensure_failed", domain, records, error: ensureResult.error,
