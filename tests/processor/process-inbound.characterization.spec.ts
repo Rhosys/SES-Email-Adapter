@@ -1276,7 +1276,7 @@ describe("processInbound — thread matching", () => {
     const h = makeHarness();
     h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-sim" })));
     await run(h);
-    expect(h.threadMatcher.findMatch).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, [0.1, 0.2]);
+    expect(h.threadMatcher.findMatch).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, [0.1, 0.2], undefined);
     expect(h.threadDb.updateThread).toHaveBeenCalledWith(ACCOUNT_ID, "thr-sim", "active", TIMESTAMP, expect.anything());
   });
 

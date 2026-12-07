@@ -525,6 +525,8 @@ interface EmailSignalDataBase {
 export interface InboundEmailSignalData extends EmailSignalDataBase {
   workflow: Workflow;
   workflowData: WorkflowData;
+  /** Classifier-extracted organization really behind the email (not the delivering platform). Feeds the thread-matching veto. */
+  senderOrganizationName?: string;
   htmlBody?: string;
   /** Set to true when htmlBody was truncated before storage. Full content recoverable from S3 via s3Key. */
   htmlBodyTruncated?: boolean;

@@ -134,6 +134,37 @@ describe("SignalClassifier", () => {
   });
 
   // -------------------------------------------------------------------------
+  // senderOrganizationName
+  // -------------------------------------------------------------------------
+
+  describe("senderOrganizationName", () => {
+    const base = {
+      workflow: "auth",
+      workflowData: { workflow: "auth", authType: "verification", service: "GitHub" },
+      tags: [],
+      summary: "GitHub code",
+      labels: [],
+    };
+
+    it("returns the trimmed organization name", async () => {
+      mockClassifyResponse({ ...base, senderOrganizationName: "  Zürich weekends and hiking " });
+      const output = (await classifier.classify(githubOtpEmail))._unsafeUnwrap();
+      expect(output.senderOrganizationName).toBe("Zürich weekends and hiking");
+    });
+
+    it.each([
+      ["missing", undefined],
+      ["empty", "   "],
+      ["sentinel", "<UNSPECIFIED>"],
+      ["non-string", 42],
+    ])("omits the field when %s", async (_label, value) => {
+      mockClassifyResponse({ ...base, ...(value !== undefined ? { senderOrganizationName: value } : {}) });
+      const output = (await classifier.classify(githubOtpEmail))._unsafeUnwrap();
+      expect(output).not.toHaveProperty("senderOrganizationName");
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // classify — invoice
   // -------------------------------------------------------------------------
 

@@ -17,6 +17,7 @@ import type { DbError, Result } from "../errors.js";
 import type { ThreadMatcherPort } from "../processor/incoming-email-processor.js";
 import type { Thread } from "../types/index.js";
 import { retentionTtl } from "../retention.js";
+import { isSameSenderOrganization } from "../sender-organization.js";
 import type { RetentionDuration } from "../retention.js";
 import type { AwsDataApiPgDatabase } from "drizzle-orm/aws-data-api/pg";
 import type { Logger } from "../logger.js";
@@ -44,6 +45,7 @@ export interface MultiClusterAuroraWriter {
     recipientAddress: string;
     embedding: number[];
     signalId: string;
+    senderOrganization?: string;
     retentionDuration?: RetentionDuration;
     createdAt?: string;
   }): Promise<Result<void, DbError>>;
@@ -53,6 +55,7 @@ export interface MultiClusterAuroraWriter {
     accountId: string;
     recipientAddress: string;
     embedding: number[];
+    senderOrganization?: string;
   }): Promise<Result<{ threadId: string } | null, DbError>>;
 }
 
@@ -61,6 +64,9 @@ export interface MultiClusterAuroraWriter {
 // ---------------------------------------------------------------------------
 
 const THREAD_MATCH_THRESHOLD = 0.5;
+// Nearest candidates fetched per match so a vetoed nearest row (different sender organization)
+// does not hide a valid next-nearest one.
+const MATCH_CANDIDATE_LIMIT = 5;
 const SEARCH_THRESHOLD = 0.75;
 const MAX_ATTEMPTS = 3;
 const BASE_DELAY_MS = 1000;
@@ -220,20 +226,45 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
   // ThreadMatcherPort — processor reads (uses primary cluster, returns full Thread)
   // ---------------------------------------------------------------------------
 
-  async findMatch(accountId: string, recipientAddress: string, embedding: number[]): Promise<Result<Thread | null, DbError>>;
-  async findMatch(opts: { registryId: string; accountId: string; recipientAddress: string; embedding: number[] }): Promise<Result<{ threadId: string } | null, DbError>>;
+  async findMatch(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, DbError>>;
+  async findMatch(opts: { registryId: string; accountId: string; recipientAddress: string; embedding: number[]; senderOrganization?: string }): Promise<Result<{ threadId: string } | null, DbError>>;
   async findMatch(
-    accountIdOrOpts: string | { registryId: string; accountId: string; recipientAddress: string; embedding: number[] },
+    accountIdOrOpts: string | { registryId: string; accountId: string; recipientAddress: string; embedding: number[]; senderOrganization?: string },
     recipientAddress?: string,
     embedding?: number[],
+    senderOrganization?: string,
   ): Promise<Result<Thread | null, DbError> | Result<{ threadId: string } | null, DbError>> {
     if (typeof accountIdOrOpts === "string") {
-      return this.findMatchForThreadMatcher(accountIdOrOpts, recipientAddress!, embedding!);
+      return this.findMatchForThreadMatcher(accountIdOrOpts, recipientAddress!, embedding!, senderOrganization);
     }
     return this.findMatchForCluster(accountIdOrOpts);
   }
 
-  private async findMatchForThreadMatcher(accountId: string, recipientAddress: string, embedding: number[]): Promise<Result<Thread | null, DbError>> {
+  /**
+   * Picks the nearest candidate whose sender organization does not veto the match. The veto fails
+   * open — it only rejects when both sides carry an organization and they clearly differ — so
+   * candidates without one (older rows, personal email) still match on similarity alone.
+   */
+  private selectNonVetoedCandidate(
+    candidates: Array<{ threadId: string; senderOrganization: string | null }>,
+    senderOrganization: string | undefined,
+    context: { accountId: string; recipientAddress: string },
+  ): string | null {
+    for (const candidate of candidates) {
+      if (isSameSenderOrganization(candidate.senderOrganization, senderOrganization)) return candidate.threadId;
+      this.logger.info("Similarity candidate vetoed — sender organization differs.", {
+        code: "thread_matcher.sender_organization_veto",
+        accountId: context.accountId,
+        recipientAddress: context.recipientAddress,
+        candidateThreadId: candidate.threadId,
+        candidateSenderOrganization: candidate.senderOrganization,
+        senderOrganization,
+      });
+    }
+    return null;
+  }
+
+  private async findMatchForThreadMatcher(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, DbError>> {
     const cluster = getPrimaryThreadMatcherRegistry();
     const db = getDbForCluster(cluster);
 
@@ -243,8 +274,8 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
         // accountId is an internal value from DDB (not user input), safe to interpolate.
         await tx.execute(sql.raw(`SET LOCAL app.current_account_id = '${accountId.replace(/'/g, "''")}'`));
 
-        const result = await tx
-          .select({ threadId: threadEmbeddings.threadId })
+        return tx
+          .select({ threadId: threadEmbeddings.threadId, senderOrganization: threadEmbeddings.senderOrganization })
           .from(threadEmbeddings)
           .where(and(
             eq(threadEmbeddings.accountId, accountId),
@@ -252,13 +283,11 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
             sql`${threadEmbeddings.embedding} <=> ${toVector(embedding)} < ${THREAD_MATCH_THRESHOLD}`,
           ))
           .orderBy(sql`${threadEmbeddings.embedding} <=> ${toVector(embedding)}`)
-          .limit(1);
-
-        return result[0]?.threadId ?? null;
+          .limit(MATCH_CANDIDATE_LIMIT);
       });
     }, this.logger, "findMatch");
     if (threadIdResult.isErr()) return err(threadIdResult.error);
-    const threadId = threadIdResult.value;
+    const threadId = this.selectNonVetoedCandidate(threadIdResult.value, senderOrganization, { accountId, recipientAddress });
 
     if (!threadId) return ok(null);
 
@@ -299,6 +328,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
     accountId: string;
     recipientAddress: string;
     embedding: number[];
+    senderOrganization?: string;
   }): Promise<Result<{ threadId: string } | null, DbError>> {
     const cluster = getRegistryById(opts.registryId);
     if (!cluster) return err(dbError(`Cluster "${opts.registryId}" not found in CLUSTER_REGISTRY`));
@@ -308,8 +338,8 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
       return db.transaction(async (tx) => {
         await tx.execute(sql.raw(`SET LOCAL app.current_account_id = '${opts.accountId.replace(/'/g, "''")}'`));
 
-        const rows = await tx
-          .select({ threadId: threadEmbeddings.threadId })
+        return tx
+          .select({ threadId: threadEmbeddings.threadId, senderOrganization: threadEmbeddings.senderOrganization })
           .from(threadEmbeddings)
           .where(and(
             eq(threadEmbeddings.accountId, opts.accountId),
@@ -317,15 +347,12 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
             sql`${threadEmbeddings.embedding} <=> ${toVector(opts.embedding)} < ${THREAD_MATCH_THRESHOLD}`,
           ))
           .orderBy(sql`${threadEmbeddings.embedding} <=> ${toVector(opts.embedding)}`)
-          .limit(1);
-
-        const threadId = rows[0]?.threadId;
-        if (!threadId) return null;
-        return { threadId };
+          .limit(MATCH_CANDIDATE_LIMIT);
       });
     }, this.logger, "findMatchForCluster");
     if (result.isErr()) return err(result.error);
-    return ok(result.value);
+    const threadId = this.selectNonVetoedCandidate(result.value, opts.senderOrganization, opts);
+    return ok(threadId ? { threadId } : null);
   }
 
   // ---------------------------------------------------------------------------
@@ -385,9 +412,9 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
   // ---------------------------------------------------------------------------
 
   async upsertEmbedding(threadId: string, embedding: number[], accountId: string, recipientAddress: string, signalId: string): Promise<Result<void, DbError>>;
-  async upsertEmbedding(opts: { registryId: string; threadId: string; accountId: string; recipientAddress: string; embedding: number[]; signalId: string; retentionDuration?: RetentionDuration; createdAt?: string }): Promise<Result<void, DbError>>;
+  async upsertEmbedding(opts: { registryId: string; threadId: string; accountId: string; recipientAddress: string; embedding: number[]; signalId: string; senderOrganization?: string; retentionDuration?: RetentionDuration; createdAt?: string }): Promise<Result<void, DbError>>;
   async upsertEmbedding(
-    threadIdOrOpts: string | { registryId: string; threadId: string; accountId: string; recipientAddress: string; embedding: number[]; signalId: string; retentionDuration?: RetentionDuration; createdAt?: string },
+    threadIdOrOpts: string | { registryId: string; threadId: string; accountId: string; recipientAddress: string; embedding: number[]; signalId: string; senderOrganization?: string; retentionDuration?: RetentionDuration; createdAt?: string },
     embedding?: number[],
     accountId?: string,
     recipientAddress?: string,
@@ -414,6 +441,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
     recipientAddress: string;
     embedding: number[];
     signalId: string;
+    senderOrganization?: string;
     retentionDuration?: RetentionDuration;
     createdAt?: string;
   }): Promise<Result<void, DbError>> {
@@ -441,6 +469,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
             threadId: opts.threadId,
             accountId: opts.accountId,
             recipientAddress: opts.recipientAddress,
+            senderOrganization: opts.senderOrganization ?? null,
             embedding: toVector(opts.embedding),
             updatedAt: sql`now()`,
             expiresAt,
@@ -448,6 +477,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
           .onConflictDoUpdate({
             target: [threadEmbeddings.signalId, threadEmbeddings.threadId, threadEmbeddings.accountId, threadEmbeddings.recipientAddress],
             set: {
+              senderOrganization: opts.senderOrganization ?? null,
               embedding: toVector(opts.embedding),
               updatedAt: sql`now()`,
               expiresAt,
