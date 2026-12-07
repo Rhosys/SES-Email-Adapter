@@ -251,8 +251,10 @@ export class SignalClassifier {
     for (const [field, value] of Object.entries(workflowData)) {
       if (!isUrlFieldName(field) || typeof value !== "string") continue;
       if (!isValidUrl(value) && !LINK_REF_PATTERN.test(value)) {
-        this.logger.track("Classifier returned non-URL value for URL field — nullified.", { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
         workflowData[field] = null;
+        // mailto: links are intentionally unsupported — nullify silently, nothing to report.
+        if (/^mailto:/i.test(value.trim())) continue;
+        this.logger.track("Classifier returned non-URL value for URL field — nullified.", { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
       }
     }
 
