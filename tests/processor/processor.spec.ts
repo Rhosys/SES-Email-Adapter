@@ -1039,6 +1039,22 @@ describe("IncomingEmailProcessor", () => {
         TEST_ACCOUNT_ID,
         "inbox@work.com",
         expect.any(Array),
+        undefined,
+      );
+    });
+
+    it("passes the classifier's sender organization to similarity search for the veto", async () => {
+      vi.mocked(classifier.classify as ReturnType<typeof vi.fn>).mockResolvedValueOnce(ok({
+        ...validClassification,
+        senderOrganizationName: "Zürich weekends and hiking",
+      }));
+      await processor.processInbound(makeMessage({ primaryRecipient: "inbox@work.com" }), 1);
+
+      expect(threadMatcher.findMatch).toHaveBeenCalledWith(
+        TEST_ACCOUNT_ID,
+        "inbox@work.com",
+        expect.any(Array),
+        "Zürich weekends and hiking",
       );
     });
 

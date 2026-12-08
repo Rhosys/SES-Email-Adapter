@@ -11,6 +11,9 @@ export const threadEmbeddings = pgTable("thread_embeddings", {
   threadId: text("thread_id").notNull(),
   accountId: text("account_id").notNull(),
   recipientAddress: text("recipient_address").notNull(),
+  // Classifier-extracted organization really behind the signal (not the delivering platform).
+  // Used to veto similarity matches across organizations; NULL means no veto.
+  senderOrganization: text("sender_organization"),
   embedding: vector("embedding", { dimensions: 1024 }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp("expires_at", { withTimezone: true }),

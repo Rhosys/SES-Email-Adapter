@@ -51,6 +51,13 @@ export interface ClassificationOutput {
   summary: string;
   labels: string[];
   actions: SignalAction[];
+  /**
+   * Who is really behind the email (the hosting group, publication, store, company) — never the
+   * platform that delivered it. Drives thread-matching identity: it leads the embed text in place
+   * of the sender domain and vetoes similarity matches between different organizations sending
+   * through the same platform (e.g. two Meetup groups). Absent for person-to-person email.
+   */
+  senderOrganizationName?: string;
   language?: string;
   locale?: string;
 }
@@ -63,6 +70,7 @@ interface RawClassificationResponse {
   summary: string;
   labels: string[];
   actions?: unknown[];
+  senderOrganizationName?: unknown;
   language?: string;
   locale?: string;
 }
@@ -90,6 +98,8 @@ interface BedrockResponseWithTrace {
   "amazon-bedrock-guardrailAction"?: string;
   "amazon-bedrock-trace"?: GuardrailTrace;
 }
+
+const MAX_SENDER_ORGANIZATION_NAME_LENGTH = 200;
 
 /** Used when the model output cannot be parsed (guardrail block, truncation) — never a hard failure for the pipeline. */
 const UNSPECIFIED_FALLBACK: ClassificationOutput = { workflow: "unspecified", workflowData: { workflow: "unspecified" }, tags: [], summary: "", labels: [], actions: [] };
@@ -342,6 +352,9 @@ export class SignalClassifier {
 
     const language = typeof raw.language === "string" && raw.language.trim() ? raw.language.trim() : undefined;
     const locale = typeof raw.locale === "string" && raw.locale.trim() ? raw.locale.trim() : undefined;
+    const senderOrganizationName = typeof raw.senderOrganizationName === "string" && raw.senderOrganizationName.trim() && !isUnspecifiedSentinel(raw.senderOrganizationName)
+      ? raw.senderOrganizationName.trim().slice(0, MAX_SENDER_ORGANIZATION_NAME_LENGTH)
+      : undefined;
 
     return ok({
       workflow: raw.workflow as Workflow,
@@ -350,6 +363,7 @@ export class SignalClassifier {
       summary: raw.summary,
       labels,
       actions: validActions,
+      ...(senderOrganizationName ? { senderOrganizationName } : {}),
       ...(language ? { language } : {}),
       ...(locale ? { locale } : {}),
     });

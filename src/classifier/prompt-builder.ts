@@ -116,6 +116,7 @@ Return ONLY valid JSON matching this structure:
   "tags": ["<zero or more from the tag vocabulary below>"],
   "summary": "<one sentence, under 150 characters>",
   "labels": ["<label from the provided list>"],
+  "senderOrganizationName": "<name of the organization really behind the email, or omit>",
   "language": "<ISO 639-1 language code, e.g. en, de, fr, ja>",
   "locale": "<BCP 47 locale tag, e.g. en-US, de-CH, fr-FR>"
 }`);
@@ -169,6 +170,20 @@ Only include tags when the attribute is clearly present. Return an empty array f
 
 Return a single sentence under 150 characters. When the email requires user action, the summary should reflect the action (e.g. "Verify your email for Stripe" not "Email from Stripe"). Write the summary in the same language as the email body.`);
 
+  // Sender organization
+  sections.push(`## Sender Organization
+
+"senderOrganizationName" is the name of the group, organization, publication, store or company that is really behind this email — not the platform that delivered it. Event platforms, ticketing and RSVP services, newsletter and mailing services, and e-commerce or payment platforms send on behalf of many different organizations; name the organization they are sending for, not the platform. If the email comes directly from an organization's own system, name that organization.
+
+- A Meetup email "Zürich weekends and hiking scheduled a new event" → "Zürich weekends and hiking" (not "Meetup")
+- An Eventbrite ticket for a conference run by Mindstone → "Mindstone" (not "Eventbrite")
+- A Substack newsletter → the publication's name (not "Substack")
+- An order confirmation from Amazon → "Amazon"
+
+Give only the organization's proper name, exactly as it names itself: never an individual person's name (such as the event host or the person who signed the email), and leave out generic descriptors around the name such as "event", "meetup", "presents", "invites you", "team", or their equivalent in any language. Keep the name in its original language — never translate it. Use the same form every time the same organization appears.
+
+Omit the field for personal email between individuals, or when no organization can be identified with confidence.`);
+
   // Label selection instruction
   sections.push(`## Labels
 
@@ -195,6 +210,7 @@ Output constraints:
 - "tags" must be from the English tag vocabulary above.
 - "labels" must match the provided allowedLabels list exactly as given — these may be in any language.
 - "summary" should be written in the same language as the email body.
+- "senderOrganizationName" keeps the organization's own name in its original language — never translated.
 - "language" — the ISO 639-1 code of the primary language of the email body (e.g. "de", "en", "fr", "ja").
 - "locale" — the BCP 47 locale tag if determinable from regional spelling, currency, or sender domain (e.g. "de-CH", "en-GB", "pt-BR"). If only the language is clear, set locale to the language code (e.g. "de").`);
 

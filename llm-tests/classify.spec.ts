@@ -74,6 +74,45 @@ function assertCommonOutput(result: ReturnType<Awaited<ReturnType<typeof classif
 }
 
 describe("Signal Classifier — LLM integration tests", () => {
+  describe("senderOrganizationName", () => {
+    const meetupHeaders = { "authentication-results": "spf=pass dkim=pass dmarc=pass header.from=email.meetup.com" };
+
+    it("names the Meetup group, not Meetup or the individual host", async () => {
+      const result = await classifier.classify(makeInput({
+        from: "Zürich weekends and hiking <info@email.meetup.com>",
+        subject: "📅 Just scheduled: Mystery Hike",
+        body: "Zürich weekends and hiking invites you to a new event\n\nZürich weekends and hiking scheduled a new event\n\nMystery Hike\nSunday, January 10, 2027 9:00 AM - 11:00 AM\n\nRSVP now\n\nDetails: Hi everyone, Next event coming soon...\n\nHosted by: Laura\n\nLife is happening on Meetup. Discover events.\nYou received this message because you are a registered member of Meetup.",
+        headers: meetupHeaders,
+      }));
+      const output = result._unsafeUnwrap();
+      expect(output.senderOrganizationName?.toLowerCase()).toContain("weekends and hiking");
+      expect(output.senderOrganizationName?.toLowerCase()).not.toContain("meetup");
+      expect(output.senderOrganizationName?.toLowerCase()).not.toContain("laura");
+      assertCommonOutput(output);
+    });
+
+    it("names a different Meetup group from the same sender address", async () => {
+      const result = await classifier.classify(makeInput({
+        from: "DEFCON Switzerland [DC4131] <info@email.meetup.com>",
+        subject: "🎟️ Get ready: You and 25 other DC4131ers are going to \"✨DC4131 - Beer on Tuesday (BoT) Zurich🍻\" tomorrow",
+        body: "TOMORROW\n✨DC4131 - Beer on Tuesday (BoT) Zurich🍻\nDEFCON Switzerland [DC4131]\nTuesday, December 8, 2026 6:30 PM Europe/Zurich\nSchiffbau Bar, Schiffbaustrasse 4, 8005 Zürich\nI'm going\nCome and experience the infamous DC4131 hacker meetup vibe!\nYou received this message because you are a registered member of Meetup.",
+        headers: meetupHeaders,
+      }));
+      const output = result._unsafeUnwrap();
+      expect(output.senderOrganizationName?.toLowerCase()).toContain("defcon");
+      assertCommonOutput(output);
+    });
+
+    it("omits it for personal email between individuals", async () => {
+      const result = await classifier.classify(makeInput({
+        from: "Anna Keller <anna.keller@gmail.com>",
+        subject: "Dinner Saturday?",
+        body: "Hey! Are you free for dinner on Saturday? Let me know. — Anna",
+      }));
+      expect(result._unsafeUnwrap().senderOrganizationName).toBeUndefined();
+    });
+  });
+
   describe("Workflow classification", () => {
     it("auth — OTP email", async () => {
       const input = makeInput({

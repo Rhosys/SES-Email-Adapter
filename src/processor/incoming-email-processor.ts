@@ -84,7 +84,7 @@ export interface SqsDispatcher {
 // ---------------------------------------------------------------------------
 
 export interface ThreadMatcherPort {
-  findMatch(accountId: string, recipientAddress: string, embedding: number[]): Promise<Result<Thread | null, DbError>>;
+  findMatch(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, DbError>>;
   upsertEmbedding(threadId: string, embedding: number[], accountId: string, recipientAddress: string, signalId: string): Promise<Result<void, DbError>>;
   deleteEmbeddingsForThread(accountId: string, threadId: string): Promise<Result<void, DbError>>;
 }
@@ -1445,7 +1445,7 @@ export class IncomingEmailProcessor {
     // Tier 2: Similarity search
     const tier2Promise = (async (): Promise<Thread | null> => {
       this.logger.trackPoint("thread_matcher_similarity_search");
-      const matchResult = await this.threadMatcher.findMatch(accountId, recipientAddress, embedding);
+      const matchResult = await this.threadMatcher.findMatch(accountId, recipientAddress, embedding, classificationOutput.senderOrganizationName);
       if (matchResult.isErr()) {
         this.logger.warn("Similarity search failed — treating as miss.", { code: "processor.thread_matcher.similarity_search_failed", accountId, compositeMailMessageId: msg.compositeMailMessageId, error: matchResult.error, msg, receiveCount, opts });
         return null;
@@ -1882,6 +1882,7 @@ export class IncomingEmailProcessor {
           recipientAddress: signal.data.recipientAddress,
           embedding,
           signalId: signal.id,
+          ...("senderOrganizationName" in signal.data && signal.data.senderOrganizationName != null ? { senderOrganization: signal.data.senderOrganizationName } : {}),
           ...(signal.retentionDuration != null ? { retentionDuration: signal.retentionDuration } : {}),
           createdAt: signal.createdAt,
         });
@@ -2492,6 +2493,7 @@ function buildSignal(opts: {
       tags: classification.tags.slice(0, 50),
       summary: classification.summary,
       s3Key,
+      ...(classification.senderOrganizationName !== undefined ? { senderOrganizationName: classification.senderOrganizationName } : {}),
       ...(parsed.replyTo !== undefined ? { replyTo: parsed.replyTo } : {}),
       ...(htmlBody !== undefined ? { htmlBody } : {}),
       ...(htmlBodyTruncated ? { htmlBodyTruncated: true } : {}),

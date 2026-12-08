@@ -1,0 +1,1 @@
+ALTER TABLE "thread_embeddings" ADD COLUMN "sender_organization" text;

@@ -312,6 +312,27 @@ describe("buildEmbedText (classification output)", () => {
     });
   });
 
+  describe("senderOrganizationName replaces senderDomain", () => {
+    const classification: ClassificationOutput = {
+      workflow: "events",
+      workflowData: { workflow: "events", eventType: "save_the_date", eventName: "Mystery Hike" } as unknown as ClassificationOutput["workflowData"],
+      tags: [],
+      summary: "Save the date for the Mystery Hike",
+      labels: [],
+      actions: [],
+    };
+
+    it("first line is the classifier's sender organization when present", () => {
+      const result = buildEmbedText("meetup.com", { ...classification, senderOrganizationName: "Zürich weekends and hiking" });
+      expect(result.split("\n")[0]).toBe("Zürich weekends and hiking");
+      expect(result).not.toContain("meetup.com");
+    });
+
+    it("falls back to the sender domain when absent", () => {
+      expect(buildEmbedText("meetup.com", classification).split("\n")[0]).toBe("meetup.com");
+    });
+  });
+
   describe("labels line", () => {
     it("comma-joins labels with no spaces when populated", () => {
       const classification: ClassificationOutput = {
