@@ -29,7 +29,7 @@ import type { ProcessingDatabase } from "../database/processing-database.js";
 import type { ResourceDatabase } from "../resource/resource-database.js";
 import { deriveResourceInfo } from "../resource/resource-info.js";
 import type { S3RetentionService } from "../embedding/s3-retention-service.js";
-import { getRetentionForPlan } from "../embedding/retention-tier.js";
+import { getRetentionForPlan, LIFECYCLE_EXPIRY_DAYS } from "../embedding/retention-tier.js";
 import type { BillingPlan } from "../embedding/retention-tier.js";
 import { resolveRetention, retentionToS3Tag } from "./retention.js";
 import type { RetentionDuration } from "./retention.js";
@@ -1932,9 +1932,13 @@ export class IncomingEmailProcessor {
   }
 
   /**
-   * Best-effort S3 retention. Always attempted on every delivery (idempotent).
-   * Errors are logged at warn level and never propagate — S3 retention failure
-   * means the default 5-year lifecycle rule applies instead of the plan-specific policy.
+   * Applies the plan's retention to the raw email in S3. Idempotent, so it runs on every delivery.
+   *
+   * A failure is logged and deliberately not retried or propagated. For the retention-tier tag a
+   * miss only leaves the object on the default 5-year lifecycle instead of shortening it to the
+   * plan's term, so it can only over-retain and never loses data. Copy-to-saved is the exception:
+   * a missed copy leaves the email only under emails/, which expires at LIFECYCLE_EXPIRY_DAYS, so
+   * the log carries everything needed to repair it before then.
    */
   async attemptS3Retention(signal: Signal, billingPlan: BillingPlan, thread: Thread): Promise<void> {
     // The SYSTEM account only ever holds throwaway healthcheck emails, expired by
@@ -1956,7 +1960,12 @@ export class IncomingEmailProcessor {
         retentionApplyResult = err(dbError(e));
       }
       if (retentionApplyResult.isErr()) {
-        this.logger.warn("Failed to apply S3 retention policy to signal object. The S3 tagging or copy operation returned an error. The signal is saved but will use the default 5-year lifecycle rule instead of the plan-specific retention.", { code: "processor.s3_retention_failed", signal, thread, error: retentionApplyResult.error });
+        const failureContext = { code: "processor.s3_retention_failed", signal, thread, billingPlan, retention, error: retentionApplyResult.error };
+        if (retention.copyToSaved) {
+          this.logger.error(`[ACTION REQUIRED] Failed to copy ${signal.data.s3Key} to its durable saved/ location for a ${billingPlan} plan — the raw email exists only under emails/ and will be deleted at ${LIFECYCLE_EXPIRY_DAYS} days unless the copy is repaired: ${retentionApplyResult.error.message}`, failureContext);
+          return;
+        }
+        this.logger.warn("Failed to apply S3 retention policy to signal object. The S3 tagging or copy operation returned an error. The signal is saved but will use the default 5-year lifecycle rule instead of the plan-specific retention.", failureContext);
         return;
       }
 
@@ -1964,7 +1973,7 @@ export class IncomingEmailProcessor {
       // durable saved/ copy that readers resolve by age. No signal write needed.
       this.logger.trackPoint("s3_retention_complete");
     } catch (e) {
-      this.logger.warn("S3 retention threw an unexpected error. The signal will use the default lifecycle rule. Processing continues unaffected.", { code: "processor.s3_retention_unexpected", signal, thread, error: e });
+      this.logger.warn("S3 retention threw an unexpected error. The signal will use the default lifecycle rule. Processing continues unaffected.", { code: "processor.s3_retention_unexpected", signal, thread, billingPlan, error: e });
     }
   }
 

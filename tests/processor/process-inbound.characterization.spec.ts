@@ -1874,6 +1874,22 @@ describe("processInbound — active post-save steps", () => {
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { plan: "Free" as const, label: "a retention-tier tag plan (a miss only over-retains)", level: "warn", expectsCopy: false },
+    { plan: "Paid" as const, label: "a plan with no retention action", level: "warn", expectsCopy: false },
+    { plan: "Premium" as const, label: "a copy-to-saved plan (a miss can lose the email at year 5)", level: "error", expectsCopy: true },
+  ])("logs a failed S3 retention at $level for $label, with the plan and retention config, and continues", async ({ plan, level, expectsCopy }) => {
+    const h = makeHarness();
+    h.accountDb.getAccount.mockResolvedValue(ok(makeAccount({ billingPlan: plan })));
+    h.retentionService.applyPlanRetention.mockRejectedValue(new Error("s3 down"));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const failure = h.logger.calls.find(c => c.context?.["code"] === "processor.s3_retention_failed");
+    expect(failure?.method).toBe(level);
+    expect(failure?.context).toMatchObject({ billingPlan: plan, retention: { copyToSaved: expectsCopy } });
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
   it("upserts the embedding to Aurora for the saved signal and its thread", async () => {
     const h = makeHarness();
     await run(h);
