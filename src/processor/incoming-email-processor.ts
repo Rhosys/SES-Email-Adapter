@@ -1601,8 +1601,6 @@ export class IncomingEmailProcessor {
       outcome.archive = false;
     }
     this.logger.trackPoint("rules_evaluated", { matchedRuleCount: matchedRules.length });
-    // Logged here, straight after rule evaluation, so it only ever fires for a block set by a matched
-    // rule — never for the unknown-sender policy fallback below, which shares the block branch.
     if (outcome.blockDisposition) {
       this.logger.track(`Blocked email — rule matched with block disposition. accountId=${accountId}, alias=${recipientAddress}, subject="${parsed.subject}", sender=${parsed.from.address}`, { code: "processor.rule_block", disposition: outcome.blockDisposition, matchedRules: matchedRules.map(r => r.ruleId), msg, receiveCount, opts });
     }
