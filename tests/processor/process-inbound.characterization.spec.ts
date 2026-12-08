@@ -1627,6 +1627,8 @@ describe("processInbound — unknown-sender fallback", () => {
     expect(signal.data.matchedRules).toEqual([expect.objectContaining({ ruleId: "SR-00", actions: [{ type: sr00Action }], statusChange: status })]);
     expect(signal.data.matchedRules?.[0]?.text).toContain(`alias ${RECIPIENT} policy: ${policy}`);
     expect(h.threadDb.createThread).not.toHaveBeenCalled();
+    // The policy fallback is not a matched rule — the rule-block log must not fire for it.
+    expect(logCodes(h, "track")).not.toContain("processor.rule_block");
   });
 
   it("uses the account default when there is no alias, and labels SR-00 as the account default", async () => {

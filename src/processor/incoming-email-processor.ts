@@ -1601,6 +1601,9 @@ export class IncomingEmailProcessor {
       outcome.archive = false;
     }
     this.logger.trackPoint("rules_evaluated", { matchedRuleCount: matchedRules.length });
+    if (outcome.blockDisposition) {
+      this.logger.track(`Blocked email — rule matched with block disposition. accountId=${accountId}, alias=${recipientAddress}, subject="${parsed.subject}", sender=${parsed.from.address}`, { code: "processor.rule_block", disposition: outcome.blockDisposition, matchedRules: matchedRules.map(r => r.ruleId), msg, receiveCount, opts });
+    }
 
     // Propagate assign_workflow to signal data — the signal should reflect the final workflow after all rules
     const finalWorkflowAction = matchedRules
@@ -1648,9 +1651,6 @@ export class IncomingEmailProcessor {
       const blockSignal = buildSignal({ status: outcome.blockDisposition, ...buildArgs, ...spamRetentionArgs }, this.logger);
       const saveResult = await this.threadDb.saveSignal({ ...blockSignal, data: { ...blockSignal.data, matchedRules } });
       if (saveResult.isErr()) return err(saveResult.error);
-      // `thread` is an in-memory shell here (the block path returns before any thread is persisted),
-      // so it is deliberately omitted from this log — including it implied a thread row exists.
-      this.logger.track(`Blocked email — rule matched with block disposition. accountId=${accountId}, signalId=${blockSignal.id}, alias=${recipientAddress}, subject="${parsed.subject}", sender=${parsed.from.address}`, { code: "processor.rule_block", signal: blockSignal, disposition: outcome.blockDisposition, matchedRules: matchedRules.map(r => r.ruleId), msg, receiveCount, opts });
       const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, outcome.blockDisposition);
       if (repResult.isErr()) {
         this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal: blockSignal, thread, error: repResult.error, msg, receiveCount, opts });
