@@ -105,6 +105,13 @@ export interface ContentSanitizeResponse {
 // Interface
 // ---------------------------------------------------------------------------
 
+/**
+ * The processor's only route to decoded message body content. The processor holds full IAM, so
+ * body decoding (MIME parts, HTML, images, archives) is delegated to the credential-less Content
+ * Sanitizer Lambda and only its structured response comes back. The boundary contains exploits
+ * in body-decoding libraries; it does not filter malicious bytes, and reading a single header
+ * line does not need to go through it (ADR 011).
+ */
 export interface ContentSanitizerClient {
   invoke(request: ContentSanitizeRequest): Promise<Result<ContentSanitizeResponse, DbError>>;
 }

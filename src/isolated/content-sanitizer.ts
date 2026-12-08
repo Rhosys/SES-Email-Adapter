@@ -325,9 +325,19 @@ async function uploadViaPresignedPost(
 // Handler
 // ---------------------------------------------------------------------------
 
-// Wraps processEmail so that any exception we didn't anticipate becomes a structured
-// ContentSanitizeError instead of an opaque Lambda "Unhandled" FunctionError — the
-// processor can then surface the real message/type instead of just "Unhandled".
+/**
+ * Content Sanitizer Lambda entry point. Decodes the inbound message body — MIME part tree,
+ * transfer encodings, HTML, images, archives — inside an execution environment that holds no
+ * AWS credentials, and returns only structured results to the processor.
+ *
+ * It exists to contain exploits in the body-decoding libraries (mailparser, happy-dom,
+ * DOMPurify, image decoders, jszip), not to keep malicious bytes out of the system: every byte
+ * is sender-controlled and is stored and read elsewhere regardless. Reading a single header line
+ * does not require this boundary (ADR 011).
+ *
+ * Unanticipated exceptions are returned as a structured ContentSanitizeError rather than an
+ * opaque Lambda "Unhandled" FunctionError, so the processor can surface the real message/type.
+ */
 export async function handler(event: ContentSanitizeRequest): Promise<ContentSanitizeResponse | ContentSanitizeError> {
   const start = Date.now();
   let logger: Logger | undefined;
