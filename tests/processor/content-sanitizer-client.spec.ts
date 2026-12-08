@@ -161,6 +161,33 @@ describe("LambdaContentSanitizer", () => {
     expect(tracks[0]!.context).toMatchObject({ code: "content_sanitizer.qr_scan_issues", accountId: "acc-123", qrScanIssues });
   });
 
+  it("logs over-limit QR skips under their own code, separate from real scan failures", async () => {
+    const overLimit = { source: "attachment", reason: "over_image_count_limit", filename: "thumb.png", detail: "only the first 5 are scanned" };
+    const failed = { source: "attachment", reason: "decode_failed", filename: "bad.png" };
+    lambdaMock.on(InvokeCommand).resolves({
+      Payload: payloadFrom({ success: true, qrScanIssues: [overLimit, failed], parsed: { from: { address: "a@b.c" }, to: [], cc: [], subject: "", attachments: [], headers: {} } }),
+    });
+
+    await client.invoke(REQUEST);
+
+    const tracks = logger.calls.filter(c => c.method === "track");
+    expect(tracks.map(t => t.context?.code)).toEqual(["content_sanitizer.qr_scan_image_limit", "content_sanitizer.qr_scan_issues"]);
+    expect(tracks[0]!.context).toMatchObject({ qrScanIssues: [overLimit] });
+    expect(tracks[1]!.context).toMatchObject({ qrScanIssues: [failed] });
+    expect(tracks[1]!.message).not.toContain("over_image_count_limit");
+  });
+
+  it("does not log the generic QR scan TRACK when the only issues are over-limit skips", async () => {
+    lambdaMock.on(InvokeCommand).resolves({
+      Payload: payloadFrom({ success: true, qrScanIssues: [{ source: "attachment", reason: "over_image_count_limit", detail: "only the first 5 are scanned" }], parsed: { from: { address: "a@b.c" }, to: [], cc: [], subject: "", attachments: [], headers: {} } }),
+    });
+
+    await client.invoke(REQUEST);
+
+    const tracks = logger.calls.filter(c => c.method === "track");
+    expect(tracks.map(t => t.context?.code)).toEqual(["content_sanitizer.qr_scan_image_limit"]);
+  });
+
   it("does not log a QR scan TRACK when there are no issues", async () => {
     lambdaMock.on(InvokeCommand).resolves({
       Payload: payloadFrom({ success: true, parsed: { from: { address: "a@b.c" }, to: [], cc: [], subject: "", attachments: [], headers: {} } }),
