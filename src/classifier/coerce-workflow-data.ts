@@ -1,4 +1,4 @@
-import { DateTime } from "luxon";
+import { DateTime, IANAZone } from "luxon";
 
 import type { Logger } from "../logger.js";
 import { CLASSIFIER_WORKFLOW_REGISTRY } from "../types/workflow-registry.js";
@@ -383,6 +383,14 @@ const NL_ORDINAL_SUFFIX = /(\d)e\b/gi;
  */
 const TRAILING_ZONE_TOKEN = /\s\(?((?:UTC|GMT)(?:[+-]\d{1,2}(?::?\d{2})?)?|[+-]\d{2}:?\d{2}|(?!AM$|PM$)[A-Za-z]{2,5})\)?\s*$/i;
 
+/**
+ * A trailing IANA zone name after the time ("Europe/Zurich",
+ * "America/Argentina/Buenos_Aires"), optionally parenthesized. Unlike an
+ * abbreviation it names no fixed offset, so the offset is resolved for the
+ * parsed date (DST-aware). Only accepted when luxon recognises the zone.
+ */
+const TRAILING_IANA_ZONE = /\s\(?([A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+)\)?\s*$/;
+
 /** Pattern to detect slash-separated numeric dates (e.g. 01/02/2025, 1/2/25). */
 const SLASH_DATE_PATTERN = /\d+\/\d+/;
 
@@ -667,14 +675,19 @@ export function coerceDate(
   // alphabetic token is only treated as a zone when a time precedes it —
   // otherwise a bare trailing month name ("15 March") would be mistaken for one.
   // Numeric/UTC/GMT tokens are unambiguous and accepted without that guard.
-  const zoneMatch = normalized.match(TRAILING_ZONE_TOKEN);
+  const ianaMatch = normalized.match(TRAILING_IANA_ZONE);
+  const ianaBefore = ianaMatch ? normalized.slice(0, ianaMatch.index) : "";
+  const ianaZone = ianaMatch && IANAZone.isValidZone(ianaMatch[1]!) && /\d[:.]\d/.test(ianaBefore) ? ianaMatch[1]! : null;
+  const zoneSource = ianaZone !== null ? ianaBefore.trimEnd() : normalized;
+
+  const zoneMatch = ianaZone !== null ? null : zoneSource.match(TRAILING_ZONE_TOKEN);
   const candidateToken = zoneMatch ? zoneMatch[1]! : null;
   const tokenIsAlphabetic = candidateToken !== null && /^[A-Za-z]+$/.test(candidateToken) && !/^(?:UTC|GMT)$/i.test(candidateToken);
-  const beforeToken = zoneMatch ? normalized.slice(0, zoneMatch.index) : normalized;
+  const beforeToken = zoneMatch ? zoneSource.slice(0, zoneMatch.index) : zoneSource;
   const timePrecedesToken = /\d[:.]\d/.test(beforeToken);
   const acceptZone = candidateToken !== null && (!tokenIsAlphabetic || timePrecedesToken);
   const zoneToken = acceptZone ? candidateToken : null;
-  const withoutZone = acceptZone ? beforeToken.trimEnd() : normalized;
+  const withoutZone = acceptZone ? beforeToken.trimEnd() : zoneSource;
 
   let cleaned = withoutZone
     .replace(LOCALE_TIME_NOISE, "")
@@ -691,8 +704,13 @@ export function coerceDate(
   // emitting YYYY-MM-DDTHH:mm±HH:mm. Falls back to the offset-free format when no
   // zone token was present or the token is unrecognized.
   const finalize = (parsed: DateTime, hasTime: boolean): string => {
-    if (zoneToken !== null && hasTime) {
-      const offsetMinutes = resolveZoneOffsetMinutes(zoneToken, accountTimezone);
+    if (hasTime && (ianaZone !== null || zoneToken !== null)) {
+      const offsetMinutes = ianaZone !== null
+        ? DateTime.fromObject(
+          { year: parsed.year, month: parsed.month, day: parsed.day, hour: parsed.hour, minute: parsed.minute },
+          { zone: ianaZone },
+        ).offset
+        : resolveZoneOffsetMinutes(zoneToken!, accountTimezone);
       if (offsetMinutes !== null) {
         const sign = offsetMinutes < 0 ? "-" : "+";
         const abs = Math.abs(offsetMinutes);
