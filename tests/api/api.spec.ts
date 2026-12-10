@@ -127,7 +127,6 @@ function makeAccountDb() {
     saveForwardingTarget: vi.fn().mockResolvedValue(ok(undefined)),
     deleteForwardingTarget: vi.fn().mockResolvedValue(ok(undefined)),
     updateDomainHealth: vi.fn().mockResolvedValue(ok(undefined)),
-    renameAlias: vi.fn().mockResolvedValue(ok(makeAlias())),
     saveSender: vi.fn().mockResolvedValue(ok(undefined)),
     removeSender: vi.fn().mockResolvedValue(ok(undefined)),
     listSenders: vi.fn().mockResolvedValue(ok([])),
@@ -1664,26 +1663,6 @@ describe("API", () => {
       expect(accountDb.upsertAlias).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Support Team" }));
     });
 
-    it("renames alias when newAddress domain is registered", async () => {
-      vi.mocked(accountDb.getDomain).mockResolvedValueOnce(ok(makeDomain({ domain: "newdomain.com" })));
-      vi.mocked(accountDb.renameAlias).mockResolvedValueOnce(ok(makeAlias({ aliasAddress: "me@newdomain.com", domain: "newdomain.com", aliasName: "me" })));
-      const res = await req(app, "PATCH", `${A}/aliases/me%40mydomain.com`, {
-        body: { newAddress: "me@newdomain.com" },
-      });
-      expect(res.status).toBe(200);
-      expect(accountDb.getDomain).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "newdomain.com");
-      expect(accountDb.renameAlias).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "me@mydomain.com", "me@newdomain.com");
-    });
-
-    it("returns 422 when newAddress domain is not registered", async () => {
-      const res = await req(app, "PATCH", `${A}/aliases/me%40mydomain.com`, {
-        body: { newAddress: "me@unregistered.com" },
-      });
-      expect(res.status).toBe(422);
-      const body = await res.json() as { errorCode: string };
-      expect(body.errorCode).toBe("DOMAIN_NOT_REGISTERED");
-      expect(accountDb.renameAlias).not.toHaveBeenCalled();
-    });
   });
 
   describe("DELETE /accounts/:accountId/aliases/:address", () => {

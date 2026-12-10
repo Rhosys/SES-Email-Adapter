@@ -29,6 +29,9 @@ import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
 
 const PRIMARY_MODEL = "amazon.titan-embed-text-v2:0";
 
+vi.mock("../../src/email/one-click-unsubscribe.js", () => ({ sendOneClickUnsubscribe: vi.fn() }));
+import { sendOneClickUnsubscribe } from "../../src/email/one-click-unsubscribe.js";
+
 vi.mock("../../src/embedding/cluster-registry.js", () => {
   const cluster = Object.freeze({
     registryId: "cluster-primary",
@@ -1020,6 +1023,96 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
 });
 
 // ===========================================================================
+// 2c. Auto-unsubscribe from user-blocked senders (sender fast path only)
+// ===========================================================================
+
+describe("processInbound — blocked-sender auto-unsubscribe", () => {
+  const UNSUB_URL = "https://list.sender.org/unsub?u=1";
+  const ONE_CLICK_HEADERS = { "message-id": "<origin-001@sender.org>", "list-unsubscribe": `<${UNSUB_URL}>`, "list-unsubscribe-post": "List-Unsubscribe=One-Click" };
+
+  function setup(sender: Partial<AliasSender> & { policy: SenderPolicy }, headers: Record<string, string> = ONE_CLICK_HEADERS): Harness {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers }) }));
+    h.accountDb.getSender.mockResolvedValue(ok({ ...makeSender(sender.policy), ...sender }));
+    h.accountDb.markSenderUnsubscribe.mockResolvedValue(ok(undefined));
+    vi.mocked(sendOneClickUnsubscribe).mockReset().mockResolvedValue(ok(undefined));
+    return h;
+  }
+
+  it.each(["block_hidden", "block_reject", "report_violation"] as const)("first qualifying %s email only records unsubscribeSeenAt", async (policy) => {
+    const h = setup({ policy });
+    expect((await run(h)).isOk()).toBe(true);
+    expect(h.accountDb.markSenderUnsubscribe).toHaveBeenCalledOnce();
+    expect(h.accountDb.markSenderUnsubscribe).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "unsubscribeSeenAt");
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("a later qualifying email unsubscribes and records unsubscribedAt", async () => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP });
+    expect((await run(h)).isOk()).toBe(true);
+    expect(sendOneClickUnsubscribe).toHaveBeenCalledOnce();
+    expect(sendOneClickUnsubscribe).toHaveBeenCalledWith(UNSUB_URL);
+    expect(h.accountDb.markSenderUnsubscribe).toHaveBeenCalledOnce();
+    expect(h.accountDb.markSenderUnsubscribe).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "unsubscribedAt");
+    expect(logCodes(h, "track")).toContain("processor.sender_unsubscribed");
+  });
+
+  it("a failed unsubscribe writes nothing, warns, and still blocks the email", async () => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP });
+    vi.mocked(sendOneClickUnsubscribe).mockResolvedValue(err({ kind: "http_error", statusCode: 500 }));
+    expect((await run(h)).isOk()).toBe(true);
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+    expect(logCodes(h, "warn")).toContain("processor.sender_unsubscribe_failed");
+    expect(onlySavedEmailSignal(h).status).toBe("block_reject");
+  });
+
+  it("does nothing once the sender is already unsubscribed", async () => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP, unsubscribedAt: TIMESTAMP });
+    await run(h);
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "website List-Unsubscribe (no List-Unsubscribe-Post)", headers: { "list-unsubscribe": `<${UNSUB_URL}>` } },
+    { label: "mailto List-Unsubscribe", headers: { "list-unsubscribe": "<mailto:unsub@sender.org>", "list-unsubscribe-post": "List-Unsubscribe=One-Click" } },
+    { label: "no List-Unsubscribe header", headers: {} },
+  ])("ignores $label", async ({ headers }) => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP }, headers);
+    await run(h);
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+  });
+
+  it.each(["GRAY", "PROCESSING_FAILED", "DISABLED"] as const)("ignores emails whose DMARC verdict is %s", async (dmarcVerdict) => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP });
+    await run(h, makeMessage({ dmarcVerdict }));
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "force", opts: { force: true } },
+    { label: "forceSignalId", opts: { forceSignalId: "sgn-existing" } },
+  ])("never counts or unsubscribes on a reprocess ($label)", async ({ opts }) => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP });
+    await run(h, makeMessage(), 1, opts);
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("never fires for a rule block (no sender record)", async () => {
+    const h = setup({ policy: "block_reject" });
+    h.accountDb.getSender.mockResolvedValue(ok(null));
+    useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("block_reject");
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+  });
+});
+
+// ===========================================================================
 // 3–4. Classification inputs and fallbacks
 // ===========================================================================
 
@@ -1612,19 +1705,19 @@ describe("processInbound — rules and outcome", () => {
 
 describe("processInbound — unknown-sender fallback", () => {
   it.each([
-    { policy: "block_hidden" as const, status: "block_hidden", sr00Action: "block_hidden" },
-    { policy: "block_reject" as const, status: "block_reject", sr00Action: "block_reject" },
-    { policy: "report_violation" as const, status: "report_violation", sr00Action: "block_reject" },
-    { policy: "quarantine_visible" as const, status: "quarantine_visible", sr00Action: "quarantine_visible" },
-    { policy: "quarantine_hidden" as const, status: "quarantine_hidden", sr00Action: "quarantine_hidden" },
-  ])("alias policy $policy dispositions an untrusted sender as $status with SR-00 action $sr00Action", async ({ policy, status, sr00Action }) => {
+    { policy: "block_hidden" as const, status: "block_hidden", sr00Actions: [{ type: "block_hidden" }] },
+    { policy: "block_reject" as const, status: "block_reject", sr00Actions: [{ type: "block_reject" }] },
+    { policy: "report_violation" as const, status: "report_violation", sr00Actions: [] },
+    { policy: "quarantine_visible" as const, status: "quarantine_visible", sr00Actions: [{ type: "quarantine_visible" }] },
+    { policy: "quarantine_hidden" as const, status: "quarantine_hidden", sr00Actions: [{ type: "quarantine_hidden" }] },
+  ])("alias policy $policy dispositions an untrusted sender as $status with SR-00 actions $sr00Actions", async ({ policy, status, sr00Actions }) => {
     const h = makeHarness();
     h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: policy })));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     const signal = onlySavedEmailSignal(h);
     expect(signal.status).toBe(status);
-    expect(signal.data.matchedRules).toEqual([expect.objectContaining({ ruleId: "SR-00", actions: [{ type: sr00Action }], statusChange: status })]);
+    expect(signal.data.matchedRules).toEqual([expect.objectContaining({ ruleId: "SR-00", actions: sr00Actions, statusChange: status })]);
     expect(signal.data.matchedRules?.[0]?.text).toContain(`alias ${RECIPIENT} policy: ${policy}`);
     expect(h.threadDb.createThread).not.toHaveBeenCalled();
     // The policy fallback is not a matched rule — the rule-block log must not fire for it.

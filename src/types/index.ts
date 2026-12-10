@@ -350,6 +350,9 @@ export interface AliasSender {
   senderDomain: string;   // eTLD+1 of sender (e.g. "github.com")
   policy: SenderPolicy;
   addedAt: string;
+  // Blocked-sender auto-unsubscribe: first qualifying blocked email seen, then one-click POST succeeded.
+  unsubscribeSeenAt?: string;
+  unsubscribedAt?: string;
 }
 
 // Email template for auto_draft rule actions

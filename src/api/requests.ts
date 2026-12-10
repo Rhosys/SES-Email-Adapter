@@ -194,7 +194,6 @@ export const CreateAliasRequest = z.object({
 export type CreateAliasRequest = z.infer<typeof CreateAliasRequest>;
 
 export const UpdateAliasRequest = z.object({
-  newAddress: lowerEmail.optional(),
   name: displayName.optional(),
   unknownSenderPolicy: UnknownSenderPolicy.optional(),
   createdForOrigin: z.string().optional(),
