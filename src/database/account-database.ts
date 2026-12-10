@@ -393,18 +393,37 @@ export class AccountDatabase {
 
   async saveSender(accountId: string, aliasAddress: string, senderDomain: string, policy?: SenderPolicy): Promise<Result<void, DbError>> {
     const { domain, aliasName } = parseAddress(aliasAddress);
+    // Update, not Put: attributes not set here (unsubscribeSeenAt, unsubscribedAt) survive a policy change.
     try {
-      await dynamo.send(new PutCommand({
+      await dynamo.send(new UpdateCommand({
         TableName: ACCOUNTS_TABLE,
-        Item: {
-          pk: pk(accountId),
-          sk: `SENDER#${domain}#${aliasAddress}#${senderDomain}`,
-          gsi1pk: `SENDER#${senderDomain}`,
-          gsi1sk: `ACCT#${accountId}#ALIAS#${aliasAddress}`,
-          accountId, aliasAddress, domain, aliasName, senderDomain,
-          policy: policy ?? "allow",
-          addedAt: DateTime.utc().toISO()!,
+        Key: { pk: pk(accountId), sk: `SENDER#${domain}#${aliasAddress}#${senderDomain}` },
+        UpdateExpression: "SET gsi1pk = :gsi1pk, gsi1sk = :gsi1sk, accountId = :accountId, aliasAddress = :aliasAddress, #domain = :domain, aliasName = :aliasName, senderDomain = :senderDomain, #policy = :policy, addedAt = :addedAt",
+        ExpressionAttributeNames: { "#domain": "domain", "#policy": "policy" },
+        ExpressionAttributeValues: {
+          ":gsi1pk": `SENDER#${senderDomain}`,
+          ":gsi1sk": `ACCT#${accountId}#ALIAS#${aliasAddress}`,
+          ":accountId": accountId, ":aliasAddress": aliasAddress, ":domain": domain, ":aliasName": aliasName, ":senderDomain": senderDomain,
+          ":policy": policy ?? "allow",
+          ":addedAt": DateTime.utc().toISO()!,
         },
+      }));
+      return ok(undefined);
+    } catch (e) {
+      return err(dbError(e));
+    }
+  }
+
+  /** Records one step of the blocked-sender auto-unsubscribe on an existing sender record. */
+  async markSenderUnsubscribe(accountId: string, aliasAddress: string, senderDomain: string, field: "unsubscribeSeenAt" | "unsubscribedAt"): Promise<Result<void, DbError>> {
+    const { domain } = parseAddress(aliasAddress);
+    try {
+      await dynamo.send(new UpdateCommand({
+        TableName: ACCOUNTS_TABLE,
+        Key: { pk: pk(accountId), sk: `SENDER#${domain}#${aliasAddress}#${senderDomain}` },
+        UpdateExpression: "SET #field = :now",
+        ExpressionAttributeNames: { "#field": field },
+        ExpressionAttributeValues: { ":now": DateTime.utc().toISO()! },
       }));
       return ok(undefined);
     } catch (e) {

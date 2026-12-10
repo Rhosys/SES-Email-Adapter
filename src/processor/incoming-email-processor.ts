@@ -10,7 +10,7 @@ import type { DbError, InvalidResponseError, NotFoundError, ProcessorError, NoAc
 import type { AccessService } from "../api/accountsApi.js";
 import type { EmailServiceError } from "../email/email-service.js";
 import type { ProviderSendError } from "../external-exchanges/provider-adapter.js";
-import type { Signal, Thread, Rule, Workflow, WorkflowData, Alias, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
+import type { Signal, Thread, Rule, Workflow, WorkflowData, Alias, AliasSender, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
 import { deriveGroupingKey } from "../grouping-key.js";
 import { DEFAULT_UNKNOWN_SENDER_POLICY, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData } from "../types/index.js";
 import type { SuppressionReason } from "../types/index.js";
@@ -38,6 +38,7 @@ import { getPrimaryThreadMatcherRegistry, getActiveClusters } from "../embedding
 import { getETLD1, assignSystemLabels } from "./filter.js";
 import { isSystemAccount } from "../database/system-account-db.js";
 import { parseHopCount, type EmailSendType } from "../email/ses-tags.js";
+import { sendOneClickUnsubscribe } from "../email/one-click-unsubscribe.js";
 import { toRuleSignalContext, toRuleThreadContext } from "./rule-context.js";
 import { BounceHandler } from "../notifier/bounce-handler.js";
 import type { Notifier } from "../notifier/types.js";
@@ -487,6 +488,35 @@ export class IncomingEmailProcessor {
     this.accessService = opts.accessService;
     this.platformTenantName = opts.platformTenantName;
     this.bounceHandler = new BounceHandler(opts.threadDb, opts.processingDb, opts.accountDb, opts.logger);
+  }
+
+  /**
+   * Blocked-sender auto-unsubscribe. Only reached from the explicit per-sender block path, so the block
+   * is a user action (rule and unknown-sender-policy blocks never get here). The first qualifying email
+   * only records unsubscribeSeenAt — a single probe (e.g. validating a bought address) never gets an
+   * unsubscribe back; a later one fires the RFC 8058 one-click POST and records unsubscribedAt on success.
+   * Best-effort: failures are logged and never fail the email, and an unrecorded failure retries next email.
+   */
+  private async autoUnsubscribeBlockedSender(sender: AliasSender, headers: Record<string, string>, signal: Signal<InboundEmailSignalData>): Promise<void> {
+    if (sender.unsubscribedAt) return;
+    const unsubscribe = parseUnsubscribeHeaders(headers);
+    if (unsubscribe?.type !== "server") return;
+    const { accountId, aliasAddress, senderDomain } = sender;
+
+    if (!sender.unsubscribeSeenAt) {
+      const seenResult = await this.accountDb.markSenderUnsubscribe(accountId, aliasAddress, senderDomain, "unsubscribeSeenAt");
+      if (seenResult.isErr()) this.logger.warn("Failed to record first blocked email for sender auto-unsubscribe.", { code: "processor.sender_unsubscribe_seen_failed", signal, senderDomain, error: seenResult.error });
+      return;
+    }
+
+    const unsubscribeResult = await sendOneClickUnsubscribe(unsubscribe.url);
+    if (unsubscribeResult.isErr()) {
+      this.logger.warn("Auto-unsubscribe from blocked sender failed — will retry on the next blocked email.", { code: "processor.sender_unsubscribe_failed", signal, senderDomain, url: unsubscribe.url, error: unsubscribeResult.error });
+      return;
+    }
+    const doneResult = await this.accountDb.markSenderUnsubscribe(accountId, aliasAddress, senderDomain, "unsubscribedAt");
+    if (doneResult.isErr()) this.logger.warn("Auto-unsubscribed from blocked sender but failed to record it.", { code: "processor.sender_unsubscribe_record_failed", signal, senderDomain, error: doneResult.error });
+    this.logger.track("Auto-unsubscribed from user-blocked sender.", { code: "processor.sender_unsubscribed", signal, senderDomain, url: unsubscribe.url });
   }
 
   /**
@@ -1303,6 +1333,9 @@ export class IncomingEmailProcessor {
       };
       const saveResult = await this.threadDb.saveSignal(signal);
       if (saveResult.isErr()) return err(saveResult.error);
+      if (!opts?.force && !opts?.forceSignalId && !isSystemAccount(accountId) && msg.dmarcVerdict === "PASS") {
+        await this.autoUnsubscribeBlockedSender(effectiveAliasSenderConfig, parsed.headers, signal);
+      }
       this.logger.track(`Blocked email — sender explicitly blocked for this alias (pre-classify fast path). ${recipientAddress}`, { code: "processor.sender_block_early", signal, alias: recipientAddress, sender: parsed.from.address, senderETLD1, policy: blockStatus, msg, receiveCount, opts });
       const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, blockStatus);
       if (repResult.isErr()) {

@@ -4,6 +4,7 @@ import { DateTime } from "luxon";
 import { generateId } from "../utils/id.js";
 import { getDomain } from "tldts";
 import { isValidEmail } from "../email/validate-email.js";
+import { sendOneClickUnsubscribe } from "../email/one-click-unsubscribe.js";
 import { computeUndoWindowSeconds } from "./undo-window.js";
 import { zParse } from "./validate.js";
 import { toApiThread, SignalTransformer } from "./signal-transforms.js";
@@ -602,26 +603,16 @@ export class ThreadsApi {
       const unsubscribe = emailSignal.data.unsubscribe!;
 
       if (unsubscribe.type === "server") {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 10000);
-        try {
-          const response = await fetch(unsubscribe.url, {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: "List-Unsubscribe=One-Click",
-            signal: controller.signal,
-          });
-          clearTimeout(timeout);
-          if (!response.ok) {
+        const unsubscribeResult = await sendOneClickUnsubscribe(unsubscribe.url);
+        if (unsubscribeResult.isErr()) {
+          if (unsubscribeResult.error.kind === "http_error") {
             logger.warn("Unsubscribe POST returned non-2xx.", {
-              code: "unsubscribe.post_failed", signal: emailSignal, thread, url: unsubscribe.url, statusCode: response.status,
+              code: "unsubscribe.post_failed", signal: emailSignal, thread, url: unsubscribe.url, statusCode: unsubscribeResult.error.statusCode,
             });
             return err(c, 503, "Unsubscribe endpoint returned an error");
           }
-        } catch (e) {
-          clearTimeout(timeout);
           logger.warn("Unsubscribe POST failed — network error or timeout.", {
-            code: "unsubscribe.post_error", signal: emailSignal, thread, url: unsubscribe.url, error: e,
+            code: "unsubscribe.post_error", signal: emailSignal, thread, url: unsubscribe.url, error: unsubscribeResult.error.cause,
           });
           return err(c, 503, "Failed to reach unsubscribe endpoint");
         }

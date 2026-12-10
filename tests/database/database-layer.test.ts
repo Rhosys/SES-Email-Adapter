@@ -53,6 +53,37 @@ describe("AccountDatabase", () => {
     });
   });
 
+  describe("saveSender", () => {
+    it("updates only its own attributes, so unsubscribe markers survive a policy change", async () => {
+      ddbMock.on(UpdateCommand).resolves({});
+      const result = await db.saveSender("acct-1", "me@example.com", "sender.org", "block_reject");
+      expect(result.isOk()).toBe(true);
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+      const input = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
+      expect(input.Key).toEqual({ pk: "ACCT#acct-1", sk: "SENDER#example.com#me@example.com#sender.org" });
+      expect(input.ExpressionAttributeValues).toMatchObject({ ":policy": "block_reject", ":gsi1pk": "SENDER#sender.org", ":gsi1sk": "ACCT#acct-1#ALIAS#me@example.com" });
+      expect(input.UpdateExpression).not.toContain("unsubscribe");
+    });
+  });
+
+  describe("markSenderUnsubscribe", () => {
+    it.each(["unsubscribeSeenAt", "unsubscribedAt"] as const)("sets only %s on the sender record", async (field) => {
+      ddbMock.on(UpdateCommand).resolves({});
+      const result = await db.markSenderUnsubscribe("acct-1", "me@example.com", "sender.org", field);
+      expect(result.isOk()).toBe(true);
+      const input = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
+      expect(input.Key).toEqual({ pk: "ACCT#acct-1", sk: "SENDER#example.com#me@example.com#sender.org" });
+      expect(input.UpdateExpression).toBe("SET #field = :now");
+      expect(input.ExpressionAttributeNames).toEqual({ "#field": field });
+    });
+
+    it("returns db_error when the update fails", async () => {
+      ddbMock.on(UpdateCommand).rejects(new Error("boom"));
+      const result = await db.markSenderUnsubscribe("acct-1", "me@example.com", "sender.org", "unsubscribedAt");
+      expect(result._unsafeUnwrapErr().kind).toBe("db_error");
+    });
+  });
+
   describe("listAliases", () => {
     it("returns ok with array of aliases", async () => {
       const aliases = [
