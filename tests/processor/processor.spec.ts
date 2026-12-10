@@ -868,6 +868,19 @@ describe("IncomingEmailProcessor", () => {
       expect(saved.status).toBe("quarantine_hidden");
     });
 
+    it("filter mode report_violation: unknown sender → report_violation with SR-00 carrying no action", async () => {
+      applyCtx(accountDb, { ...DEFAULT_CTX, aliasConfig: makeAlias({ unknownSenderPolicy: "report_violation" }) }, { once: true });
+      vi.mocked(accountDb.getSender).mockReturnValueOnce(Promise.resolve(ok(null)));
+
+      await processor.processInbound(makeMessage(), 1);
+
+      const saved = vi.mocked(threadDb.saveSignal).mock.calls[0]![0] as Signal;
+      expect(saved.status).toBe("report_violation");
+      const sr00 = saved.data.matchedRules?.find((r) => r.ruleId === "SR-00");
+      expect(sr00?.statusChange).toBe("report_violation");
+      expect(sr00?.actions).toEqual([]);
+    });
+
     it("silently blocks signal when a block_hidden rule matches", async () => {
       applyCtx(accountDb, { ...DEFAULT_CTX, aliasConfig: makeAlias() }, { once: true });
       vi.mocked(accountDb.getSender).mockReturnValueOnce(Promise.resolve(ok(null)));

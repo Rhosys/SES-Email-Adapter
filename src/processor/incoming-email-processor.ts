@@ -1625,11 +1625,13 @@ export class IncomingEmailProcessor {
       // SR-00: synthetic rule explaining why the unknown sender policy triggered
       if (effectiveFilterMode !== "allow_all") {
         const policySource = aliasConfig ? `alias ${recipientAddress}` : "account default";
-        const ACTION_MAP = { quarantine_visible: "quarantine_visible", quarantine_hidden: "quarantine_hidden", block_hidden: "block_hidden", block_reject: "block_reject", report_violation: "block_reject" } as const;
+        // report_violation has no rule action type — omit the action; statusChange and text carry it.
+        const ACTION_MAP = { quarantine_visible: "quarantine_visible", quarantine_hidden: "quarantine_hidden", block_hidden: "block_hidden", block_reject: "block_reject", report_violation: null } as const;
+        const sr00ActionType = ACTION_MAP[effectiveFilterMode as keyof typeof ACTION_MAP];
         const sr00StatusChange = outcome.quarantineHidden ? "quarantine_hidden" as const : outcome.quarantine ? "quarantine_visible" as const : outcome.blockDisposition;
         matchedRules.push({
           ruleId: "SR-00",
-          actions: [{ type: ACTION_MAP[effectiveFilterMode as keyof typeof ACTION_MAP] }],
+          actions: sr00ActionType ? [{ type: sr00ActionType }] : [],
           labelsAdded: [],
           ...(sr00StatusChange ? { statusChange: sr00StatusChange } : {}),
           text: `Sender ${senderETLD1} is not in approved senders (${policySource} policy: ${effectiveFilterMode})`,
