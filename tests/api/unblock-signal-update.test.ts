@@ -131,7 +131,6 @@ function makeAccountDb() {
     saveForwardingTarget: vi.fn().mockResolvedValue(ok(undefined)),
     deleteForwardingTarget: vi.fn().mockResolvedValue(ok(undefined)),
     updateDomainHealth: vi.fn().mockResolvedValue(ok(undefined)),
-    renameAlias: vi.fn().mockResolvedValue(ok({} as never)),
     saveSender: vi.fn().mockResolvedValue(ok(undefined)),
     removeSender: vi.fn().mockResolvedValue(ok(undefined)),
     listSenders: vi.fn().mockResolvedValue(ok([])),

@@ -1,8 +1,8 @@
 import { BatchWriteCommand, DeleteCommand, GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { DateTime } from "luxon";
 import { dynamo, ACCOUNTS_TABLE } from "./shared.js";
-import { dbError, notFoundError, ok, err } from "../errors.js";
-import type { Result, DbError, NotFoundError } from "../errors.js";
+import { dbError, ok, err } from "../errors.js";
+import type { Result, DbError } from "../errors.js";
 import { generateId } from "../utils/id.js";
 import type { Account, View, Label, Rule, RuleStatus, Domain, DnsRecord, Alias, AliasSender, SenderPolicy, AccountFilteringConfig, UnknownSenderPolicy, ForwardingTarget, EmailTemplate, WsConnection, IUserConfiguration } from "../types/index.js";
 import { USER_CONFIGURATION_DEFAULTS, DEFAULT_AMBIGUOUS_DATE_FORMAT } from "../types/index.js";
@@ -384,33 +384,6 @@ export class AccountDatabase {
       }));
       requestItems = (res.UnprocessedItems?.[ACCOUNTS_TABLE] ?? []) as typeof requestItems;
     }
-  }
-
-  async renameAlias(accountId: string, oldAddress: string, newAddress: string): Promise<Result<Alias, DbError | NotFoundError>> {
-    const oldResult = await this.getAlias(accountId, oldAddress);
-    if (oldResult.isErr()) return err(oldResult.error);
-    const old = oldResult.value;
-    if (!old) return err(notFoundError("alias", oldAddress));
-
-    const sendersResult = await this.listSenders(accountId, oldAddress);
-    if (sendersResult.isErr()) return err(sendersResult.error);
-    const senders = sendersResult.value;
-
-    const { domain: newDomain, aliasName: newAliasName } = parseAddress(newAddress);
-    const renamed: Alias = { ...old, aliasAddress: newAddress, domain: newDomain, aliasName: newAliasName, updatedAt: DateTime.utc().toISO()! };
-    const saveResult = await this.saveAlias(renamed);
-    if (saveResult.isErr()) return err(saveResult.error);
-
-    for (const s of senders) {
-      const saveSenderResult = await this.saveSender(accountId, newAddress, s.senderDomain);
-      if (saveSenderResult.isErr()) return err(saveSenderResult.error);
-    }
-
-    // deleteAlias cascades to remove oldAddress's sender entries too
-    const deleteResult = await this.deleteAlias(accountId, oldAddress);
-    if (deleteResult.isErr()) return err(deleteResult.error);
-
-    return ok(renamed);
   }
 
   // ---------------------------------------------------------------------------

@@ -53,51 +53,6 @@ describe("AccountDatabase", () => {
     });
   });
 
-  describe("renameAlias", () => {
-    it("returns err with kind not_found when the alias does not exist", async () => {
-      // getAlias returns null (no item)
-      ddbMock.on(GetCommand).resolves({ Item: undefined });
-
-      const result = await db.renameAlias("acct-1", "old@example.com", "new@example.com");
-
-      expect(result.isErr()).toBe(true);
-      const error = result._unsafeUnwrapErr();
-      expect(error.kind).toBe("not_found");
-      if (error.kind === "not_found") {
-        expect(error.resource).toBe("alias");
-        expect(error.id).toBe("old@example.com");
-      }
-    });
-
-    it("returns ok(Alias) when rename succeeds", async () => {
-      const existingAlias = { id: "alias-1", accountId: "acct-1", address: "old@example.com", updatedAt: "2024-01-01" };
-
-      // First GetCommand: getAlias returns the existing alias
-      // Second QueryCommand: listSenders returns empty
-      ddbMock.on(GetCommand).resolves({ Item: existingAlias });
-      ddbMock.on(QueryCommand).resolves({ Items: [] });
-      ddbMock.on(PutCommand).resolves({});
-      ddbMock.on(DeleteCommand).resolves({});
-
-      const result = await db.renameAlias("acct-1", "old@example.com", "new@example.com");
-
-      expect(result.isOk()).toBe(true);
-      const renamed = result._unsafeUnwrap();
-      expect(renamed.domain).toBe("example.com");
-      expect(renamed.aliasName).toBe("new");
-      expect(renamed.accountId).toBe("acct-1");
-    });
-
-    it("returns err with kind db_error when SDK fails during rename", async () => {
-      const existingAlias = { id: "alias-1", accountId: "acct-1", address: "old@example.com", updatedAt: "2024-01-01" };
-      ddbMock.on(GetCommand).resolves({ Item: existingAlias });
-      ddbMock.on(QueryCommand).resolves({ Items: [] });
-      ddbMock.on(PutCommand).rejects(new Error("InternalServerError"));
-
-      const result = await db.renameAlias("acct-1", "old@example.com", "new@example.com");
-    });
-  });
-
   describe("listAliases", () => {
     it("returns ok with array of aliases", async () => {
       const aliases = [

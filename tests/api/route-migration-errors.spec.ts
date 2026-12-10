@@ -6,9 +6,8 @@ import type { ThreadDatabase } from "../../src/database/thread-database.js";
 import type { AccountDatabase } from "../../src/database/account-database.js";
 import type { AuditDatabase } from "../../src/database/audit-database.js";
 import { ok, err } from "neverthrow";
-import type { DbError, NotFoundError } from "../../src/errors.js";
-import { dbError, notFoundError } from "../../src/errors.js";
-import type { Thread, Account, Alias, Domain } from "../../src/types/index.js";
+import { dbError } from "../../src/errors.js";
+import type { Thread, Account, Alias } from "../../src/types/index.js";
 import type { EmailService } from "../../src/email/email-service.js";
 import type { CalendarForwarder } from "../../src/processor/calendar/calendar-forwarder.js";
 import type { PostApprovalCalendarHandlerDeps } from "../../src/processor/calendar/post-approval-handler.js";
@@ -87,18 +86,6 @@ function makeAlias(overrides: Partial<Alias> = {}): Alias {
   };
 }
 
-function makeDomain(overrides: Partial<Domain> = {}): Domain {
-  return {
-    accountId: TEST_ACCOUNT_ID,
-    domain: "example.com",
-    receivingSetupComplete: false,
-    senderSetupComplete: false,
-    createdAt: "2024-01-01T00:00:00Z",
-    updatedAt: "2024-01-01T00:00:00Z",
-    ...overrides,
-  };
-}
-
 function makeThreadDb() {
   return {
     listThreads: vi.fn().mockResolvedValue(ok({ items: [] })),
@@ -147,7 +134,6 @@ function makeAccountDb() {
     saveForwardingTarget: vi.fn().mockResolvedValue(ok(undefined)),
     deleteForwardingTarget: vi.fn().mockResolvedValue(ok(undefined)),
     updateDomainHealth: vi.fn().mockResolvedValue(ok(undefined)),
-    renameAlias: vi.fn().mockResolvedValue(ok(makeAlias())),
     saveSender: vi.fn().mockResolvedValue(ok(undefined)),
     removeSender: vi.fn().mockResolvedValue(ok(undefined)),
     listSenders: vi.fn().mockResolvedValue(ok([])),
@@ -305,60 +291,6 @@ describe("API route error mapping — unit tests", () => {
       expect(res.status).toBe(200);
       const body = await res.json() as { accountId: string };
       expect(body.accountId).toBe(TEST_ACCOUNT_ID);
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // PATCH /accounts/:accountId/aliases/:address (rename)
-  // -------------------------------------------------------------------------
-
-  describe("PATCH /accounts/:accountId/aliases/:address — rename", () => {
-    it("returns HTTP 404 when renameAlias returns err({ kind: 'not_found' })", async () => {
-      vi.mocked(accountDb.getDomain).mockResolvedValueOnce(ok(makeDomain({ domain: "example.com" })));
-      vi.mocked(accountDb.renameAlias).mockResolvedValueOnce(
-        err(notFoundError("alias", "old@example.com")),
-      );
-      const res = await req(app, "PATCH", `${A}/aliases/old%40example.com`, {
-        body: { newAddress: "new@example.com" },
-      });
-      expect(res.status).toBe(404);
-      const body = await res.json() as { errorCode: string };
-      expect(body.errorCode).toBe("ALIAS_NOT_FOUND");
-    });
-
-    it("returns HTTP 500 when renameAlias returns err({ kind: 'db_error' })", async () => {
-      vi.mocked(accountDb.getDomain).mockResolvedValueOnce(ok(makeDomain({ domain: "example.com" })));
-      vi.mocked(accountDb.renameAlias).mockResolvedValueOnce(
-        err(dbError(new Error("transact write failed"))),
-      );
-      const res = await req(app, "PATCH", `${A}/aliases/old%40example.com`, {
-        body: { newAddress: "new@example.com" },
-      });
-      expect(res.status).toBe(500);
-      const body = await res.json() as { title: string };
-      expect(body.title).toBe("Internal Server Error");
-    });
-
-    it("returns HTTP 200 when renameAlias succeeds", async () => {
-      vi.mocked(accountDb.getDomain).mockResolvedValueOnce(ok(makeDomain({ domain: "example.com" })));
-      vi.mocked(accountDb.renameAlias).mockResolvedValueOnce(
-        ok(makeAlias({ id: "new@example.com", domain: "example.com", aliasName: "new", aliasAddress: "new@example.com" })),
-      );
-      const res = await req(app, "PATCH", `${A}/aliases/old%40example.com`, {
-        body: { newAddress: "new@example.com" },
-      });
-      expect(res.status).toBe(200);
-      const body = await res.json() as { alias: string };
-      expect(body.alias).toBe("new@example.com");
-    });
-
-    it("zParse throws HTTPException for invalid newAddress format", async () => {
-      const res = await req(app, "PATCH", `${A}/aliases/old%40example.com`, {
-        body: { newAddress: "not-an-email" },
-      });
-      expect(res.status).toBe(400);
-      const body = await res.json() as { errorCode: string };
-      expect(body.errorCode).toBe("INVALID_REQUEST");
     });
   });
 
