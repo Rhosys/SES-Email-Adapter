@@ -674,6 +674,30 @@ describe("coerceDate — explicit timezone in time part", () => {
       expect(toInstant(coerceDate("August 15, 2025 09:30 EDT", RECEIVED_AT))).toBe(Date.UTC(2025, 7, 15, 13, 30));
     });
   });
+
+  // IANA zone names carry no fixed offset: it is resolved for the parsed date,
+  // so the same zone yields +01:00 in winter and +02:00 in summer.
+  describe("trailing IANA zone name (offset resolved for the date)", () => {
+    it("Europe/Zurich in winter → +01:00 (the reported production shape)", () => {
+      expect(coerceDate("Wednesday, December 9, 2026 6:00 PM Europe/Zurich", RECEIVED_AT)).toBe("2026-12-09T18:00+01:00");
+    });
+
+    it("Europe/Zurich in summer → +02:00", () => {
+      expect(coerceDate("July 9, 2026 18:00 Europe/Zurich", RECEIVED_AT)).toBe("2026-07-09T18:00+02:00");
+    });
+
+    it("multi-segment zone America/Argentina/Buenos_Aires → -03:00", () => {
+      expect(coerceDate("March 15, 2025 14:30 America/Argentina/Buenos_Aires", RECEIVED_AT)).toBe("2025-03-15T14:30-03:00");
+    });
+
+    it("parenthesized (America/New_York) on a year-free date → -04:00 in August", () => {
+      expect(coerceDate("August 15 9:30 AM (America/New_York)", RECEIVED_AT)).toBe("2024-08-15T09:30-04:00");
+    });
+
+    it("unknown IANA-shaped name is not accepted → null", () => {
+      expect(coerceDate("March 15, 2025 14:30 Mars/Olympus_Mons", RECEIVED_AT)).toBeNull();
+    });
+  });
 });
 
 describe("coerceDate — ordinal day with dot-separated time", () => {

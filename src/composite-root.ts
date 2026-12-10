@@ -30,7 +30,6 @@ import { SesFeedbackProcessor } from "./notifier/ses-feedback-processor.js";
 import { DomainHealthJob } from "./jobs/domain-health-job.js";
 import { HealthcheckJob } from "./jobs/healthcheck-job.js";
 import { HealthcheckValidator } from "./jobs/healthcheck-validator.js";
-import { SesIdentityChecker } from "./email/ses-identity-checker.js";
 import { checkDomain } from "./dns/dns-checker.js";
 import { AuthressAuthService } from "./api/authress-auth.js";
 import { AuthressAccessService } from "./api/authress-access.js";
@@ -48,6 +47,7 @@ import { EventBridgeSchedulerClient } from "./scheduler/scheduler-client.js";
 import { SchedulerClient as AwsSchedulerClient } from "@aws-sdk/client-scheduler";
 import { EmailService } from "./email/email-service.js";
 import { SesDomainIdentityService } from "./email/domain-identity-service.js";
+import { DnsDomainVerifier } from "./dns/domain-verifier.js";
 import { ForwardingService } from "./forwarding/forwarding-service.js";
 import { EmailSignalStore } from "./database/email-signal-store.js";
 import { DigestDispatcher } from "./digest/digest-dispatcher.js";
@@ -169,6 +169,7 @@ export class CompositeRoot {
     const domainIdentityService = new SesDomainIdentityService(
       sesv2, "mail", DKIM_PRIVATE_KEY, MAIL_DOMAIN, SES_CONFIG_SET_ARN,
     );
+    const domainVerifier = new DnsDomainVerifier(accountDb, domainIdentityService, logger);
 
     // -----------------------------------------------------------------------
     // External Mail Exchanges (EMX)
@@ -309,12 +310,12 @@ export class CompositeRoot {
       logger,
     );
 
-    const domainHealthJob = new DomainHealthJob(accountDb, threadDb, logger);
+    const domainHealthJob = new DomainHealthJob(accountDb, threadDb, domainVerifier, logger);
 
     const healthcheckValidator = new HealthcheckValidator({
       threadDb,
       searchDatabase,
-      sesChecker: new SesIdentityChecker(sesv2),
+      domainIdentityService,
       dnsChecker: { checkDomain },
       mailDomain: MAIL_DOMAIN,
       emailBucket: S3_BUCKET,
@@ -452,6 +453,7 @@ export class CompositeRoot {
       billingHandler: new BillingHandler(),
       emailService,
       domainIdentityService,
+      domainVerifier,
       calendarForwarder,
       postApprovalCalendarDeps,
       schedulerClient,

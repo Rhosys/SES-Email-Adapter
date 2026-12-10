@@ -36,55 +36,58 @@ export interface LinkIndex {
   text: string | null;
 }
 
+const BARE_URL_PATTERN = /https?:\/\/[^\s<>"')\]]+/g;
+// Sentence punctuation that commonly follows a URL in prose ("visit https://x.com/a.") but is not part of it.
+const TRAILING_URL_PUNCTUATION = /[.,;:!?]+$/;
+
 /**
- * Replaces bare URLs in the body with numbered [link-N] placeholders.
- * Uses the extractedLinks list to build the mapping — URLs not in the
- * extracted list get appended. Returns the redacted body and the ordered
- * link index for correlation.
+ * Replaces every URL occurrence in the body with its own numbered [link-N]
+ * placeholder, in body order — a URL repeated in the body gets a distinct
+ * placeholder at each spot. A single left-to-right pass means a URL that is a
+ * prefix of another (https://x.com/a vs https://x.com/a#b) can never be
+ * substituted inside the longer one.
+ *
+ * extractedLinks (from HTML anchors) supply link text for matching occurrences
+ * and allow URLs the bare pattern can't fully capture (e.g. containing ")").
+ * Extracted links that never appear in the body are appended so they remain
+ * selectable. Returns the redacted body and the ordered link index.
  */
 export function redactUrls(
   body: string,
   extractedLinks: Array<{ url: string; text: string | null }>,
 ): { redactedBody: string; linkIndex: LinkIndex[] } {
-  const linkIndex: LinkIndex[] = extractedLinks.map((l, i) => ({
-    placeholder: `[link-${i + 1}]`,
-    url: l.url,
-    text: l.text,
-  }));
+  const linkIndex: LinkIndex[] = [];
+  const textByUrl = new Map<string, string | null>();
+  for (const link of extractedLinks) {
+    if (!textByUrl.has(link.url)) textByUrl.set(link.url, link.text);
+  }
+  // Longest first so the longest known URL starting at a position wins.
+  const knownUrls = [...textByUrl.keys()].sort((a, b) => b.length - a.length);
+  const seenInBody = new Set<string>();
 
-  // Build URL → placeholder lookup (longest URLs first to avoid partial matches)
-  const urlToPlaceholder = new Map<string, string>();
-  for (const entry of linkIndex) {
-    urlToPlaceholder.set(entry.url, entry.placeholder);
+  let redactedBody = "";
+  let cursor = 0;
+  for (const match of body.matchAll(BARE_URL_PATTERN)) {
+    const start = match.index;
+    if (start < cursor) continue;
+    const bare = match[0].replace(TRAILING_URL_PUNCTUATION, "");
+    // Prefer a known URL at this position when it covers at least the bare match —
+    // never a shorter known URL, which would split a longer URL (the prefix-collision bug).
+    const url = knownUrls.find((k) => k.length >= bare.length && body.startsWith(k, start)) ?? bare;
+    const placeholder = `[link-${linkIndex.length + 1}]`;
+    linkIndex.push({ placeholder, url, text: textByUrl.get(url) ?? null });
+    seenInBody.add(url);
+    redactedBody += body.slice(cursor, start) + placeholder;
+    cursor = start + url.length;
+  }
+  redactedBody += body.slice(cursor);
+
+  for (const [url, text] of textByUrl) {
+    if (seenInBody.has(url)) continue;
+    linkIndex.push({ placeholder: `[link-${linkIndex.length + 1}]`, url, text });
   }
 
-  // Replace all occurrences of known URLs in the body
-  let redacted = body;
-  // Sort by URL length descending so longer URLs are replaced first
-  const sortedUrls = [...urlToPlaceholder.entries()].sort((a, b) => b[0].length - a[0].length);
-  for (const [url, placeholder] of sortedUrls) {
-    redacted = redacted.split(url).join(placeholder);
-  }
-
-  // Catch any remaining bare URLs not in the extracted list
-  const bareUrlRegex = /https?:\/\/[^\s<>"')\]]+/g;
-  let match: RegExpExecArray | null;
-  const extraUrls: string[] = [];
-  while ((match = bareUrlRegex.exec(redacted)) !== null) {
-    const found = match[0];
-    if (!extraUrls.includes(found)) {
-      extraUrls.push(found);
-    }
-  }
-  for (const url of extraUrls) {
-    const idx = linkIndex.length + 1;
-    const placeholder = `[link-${idx}]`;
-    linkIndex.push({ placeholder, url, text: null });
-    urlToPlaceholder.set(url, placeholder);
-    redacted = redacted.split(url).join(placeholder);
-  }
-
-  return { redactedBody: redacted, linkIndex };
+  return { redactedBody, linkIndex };
 }
 
 /**
@@ -113,6 +116,7 @@ Return ONLY valid JSON matching this structure:
   "tags": ["<zero or more from the tag vocabulary below>"],
   "summary": "<one sentence, under 150 characters>",
   "labels": ["<label from the provided list>"],
+  "senderOrganizationName": "<name of the organization really behind the email, or omit>",
   "language": "<ISO 639-1 language code, e.g. en, de, fr, ja>",
   "locale": "<BCP 47 locale tag, e.g. en-US, de-CH, fr-FR>"
 }`);
@@ -150,7 +154,7 @@ Select ONLY from the numbered link index provided in the user message. Never fab
   // Tags section
   sections.push(`## Tags
 
-tags captures spam-related attributes detected in the email. Include zero or more tags from this vocabulary:
+tags captures spam-related attributes detected in the email. Prefer tags from this vocabulary; a new kebab-case tag is allowed only for a clear spam attribute none of these cover. Never put workflow or workflowData values (e.g. noticeType) in tags:
 
 ${SPAM_TAGS.map((t) => `- "${t}"`).join("\n")}
 
@@ -165,6 +169,20 @@ Only include tags when the attribute is clearly present. Return an empty array f
   sections.push(`## Summary
 
 Return a single sentence under 150 characters. When the email requires user action, the summary should reflect the action (e.g. "Verify your email for Stripe" not "Email from Stripe"). Write the summary in the same language as the email body.`);
+
+  // Sender organization
+  sections.push(`## Sender Organization
+
+"senderOrganizationName" is the name of the group, organization, publication, store or company that is really behind this email — not the platform that delivered it. Event platforms, ticketing and RSVP services, newsletter and mailing services, and e-commerce or payment platforms send on behalf of many different organizations; name the organization they are sending for, not the platform. If the email comes directly from an organization's own system, name that organization.
+
+- A Meetup email "Zürich weekends and hiking scheduled a new event" → "Zürich weekends and hiking" (not "Meetup")
+- An Eventbrite ticket for a conference run by Mindstone → "Mindstone" (not "Eventbrite")
+- A Substack newsletter → the publication's name (not "Substack")
+- An order confirmation from Amazon → "Amazon"
+
+Give only the organization's proper name, exactly as it names itself: never an individual person's name (such as the event host or the person who signed the email), and leave out generic descriptors around the name such as "event", "meetup", "presents", "invites you", "team", or their equivalent in any language. Keep the name in its original language — never translate it. Use the same form every time the same organization appears.
+
+Omit the field for personal email between individuals, or when no organization can be identified with confidence.`);
 
   // Label selection instruction
   sections.push(`## Labels
@@ -192,6 +210,7 @@ Output constraints:
 - "tags" must be from the English tag vocabulary above.
 - "labels" must match the provided allowedLabels list exactly as given — these may be in any language.
 - "summary" should be written in the same language as the email body.
+- "senderOrganizationName" keeps the organization's own name in its original language — never translated.
 - "language" — the ISO 639-1 code of the primary language of the email body (e.g. "de", "en", "fr", "ja").
 - "locale" — the BCP 47 locale tag if determinable from regional spelling, currency, or sender domain (e.g. "de-CH", "en-GB", "pt-BR"). If only the language is clear, set locale to the language code (e.g. "de").`);
 

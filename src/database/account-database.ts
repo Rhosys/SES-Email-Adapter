@@ -4,7 +4,7 @@ import { dynamo, ACCOUNTS_TABLE } from "./shared.js";
 import { dbError, notFoundError, ok, err } from "../errors.js";
 import type { Result, DbError, NotFoundError } from "../errors.js";
 import { generateId } from "../utils/id.js";
-import type { Account, View, Label, Rule, RuleStatus, Domain, Alias, AliasSender, SenderPolicy, AccountFilteringConfig, UnknownSenderPolicy, ForwardingTarget, EmailTemplate, WsConnection, IUserConfiguration } from "../types/index.js";
+import type { Account, View, Label, Rule, RuleStatus, Domain, DnsRecord, Alias, AliasSender, SenderPolicy, AccountFilteringConfig, UnknownSenderPolicy, ForwardingTarget, EmailTemplate, WsConnection, IUserConfiguration } from "../types/index.js";
 import { USER_CONFIGURATION_DEFAULTS, DEFAULT_AMBIGUOUS_DATE_FORMAT } from "../types/index.js";
 import { DEFAULT_TIMEZONE } from "../api/timezone-allowlist.js";
 import { SYSTEM_RULES } from "../processor/system-rules.js";
@@ -40,6 +40,29 @@ function chunk<T>(items: T[], size: number): T[][] {
     chunks.push(items.slice(i, i + size));
   }
   return chunks;
+}
+
+/** Domain attributes earlier schemas stored; removed from a row the first time it is rechecked. */
+const RETIRED_DOMAIN_ATTRIBUTES = ["failingRecords", "receivingHealthy", "senderHealthy", "receivingSetupComplete", "senderSetupComplete"] as const;
+
+/**
+ * Receiving and sending readiness are derived from the stored per-record DNS statuses so every
+ * reader sees the same verdict the last check produced.
+ */
+function hydrateDomain(item: Record<string, unknown>): Domain {
+  const { failingRecords: _fr, receivingHealthy: _rh, senderHealthy: _sh, receivingSetupComplete: legacyReceiving, senderSetupComplete: legacySending, ...stored } = item;
+  const records = stored["records"] as DnsRecord[] | undefined;
+  // Rows written before records were stored keep their last stored verdict until their next check,
+  // so a deploy does not stop sending for every existing customer domain.
+  if (!records) {
+    return { ...stored, receivingSetupComplete: legacyReceiving === true, senderSetupComplete: legacySending === true } as Domain;
+  }
+  const sendingRecords = records.filter((r) => r.type !== "MX");
+  return {
+    ...stored,
+    receivingSetupComplete: records.some((r) => r.type === "MX" && r.status === "verified"),
+    senderSetupComplete: sendingRecords.length > 0 && sendingRecords.every((r) => r.status === "verified"),
+  } as Domain;
 }
 
 // ---------------------------------------------------------------------------
@@ -879,7 +902,7 @@ export class AccountDatabase {
         ExpressionAttributeValues: { ":pk": pk(accountId), ":prefix": "DOMAIN#" },
       }));
       const domains = (res.Items ?? []).filter((item) => item["status"] !== "deleted");
-      return ok(domains as Domain[]);
+      return ok(domains.map(hydrateDomain));
     } catch (e) {
       return err(dbError(e));
     }
@@ -888,7 +911,7 @@ export class AccountDatabase {
   async getDomain(accountId: string, domainName: string): Promise<Result<Domain | null, DbError>> {
     try {
       const res = await dynamo.send(new GetCommand({ TableName: ACCOUNTS_TABLE, Key: { pk: pk(accountId), sk: `DOMAIN#${domainName}` } }));
-      const item = res.Item ? res.Item as Domain : null;
+      const item = res.Item ? hydrateDomain(res.Item) : null;
       if (item?.status === "deleted") return ok(null);
       return ok(item);
     } catch (e) {
@@ -903,20 +926,13 @@ export class AccountDatabase {
 
   async createDomain(accountId: string, domain: string): Promise<Result<Domain, DbError>> {
     const now = DateTime.utc().toISO()!;
-    const item: Domain = {
-      accountId,
-      domain,
-      status: "active",
-      receivingSetupComplete: false,
-      senderSetupComplete: false,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const stored = { accountId, domain, status: "active", createdAt: now, updatedAt: now };
+    const item = hydrateDomain(stored);
     try {
       await dynamo.send(new PutCommand({
         TableName: ACCOUNTS_TABLE,
         Item: {
-          ...item,
+          ...stored,
           pk: pk(accountId),
           sk: `DOMAIN#${domain}`,
           gsi1pk: `DOMAIN#${domain}`,
@@ -966,7 +982,7 @@ export class AccountDatabase {
         KeyConditionExpression: "gsi1pk = :pk",
         ExpressionAttributeValues: { ":pk": `DOMAIN#${domain}` },
       }));
-      const items = (res.Items ?? []) as Domain[];
+      const items = (res.Items ?? []).map(hydrateDomain);
       if (items.length === 0) return ok(null);
       // Sort by createdAt ascending — oldest registrant wins
       items.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -991,55 +1007,26 @@ export class AccountDatabase {
   }
 
   async updateDomainHealth(accountId: string, domainName: string, health: {
-    receivingHealthy: boolean;
-    senderHealthy: boolean;
-    failingRecords: string[];
+    records: DnsRecord[];
     lastCheckedAt: string;
     lastHealthyAt?: string;
-  }): Promise<Result<void, DbError>> {
+  }): Promise<Result<Domain, DbError>> {
     try {
-      await dynamo.send(new UpdateCommand({
+      const res = await dynamo.send(new UpdateCommand({
         TableName: ACCOUNTS_TABLE,
         Key: { pk: pk(accountId), sk: `DOMAIN#${domainName}` },
-        UpdateExpression: "SET receivingHealthy = :rh, senderHealthy = :sh, failingRecords = :fr, lastCheckedAt = :lc, updatedAt = :ua" +
-          (health.lastHealthyAt ? ", lastHealthyAt = :lha" : ""),
+        UpdateExpression: "SET records = :rec, lastCheckedAt = :lc, updatedAt = :ua" +
+          (health.lastHealthyAt ? ", lastHealthyAt = :lha" : "") +
+          ` REMOVE ${RETIRED_DOMAIN_ATTRIBUTES.join(", ")}`,
         ExpressionAttributeValues: {
-          ":rh": health.receivingHealthy,
-          ":sh": health.senderHealthy,
-          ":fr": health.failingRecords,
+          ":rec": health.records,
           ":lc": health.lastCheckedAt,
           ":ua": health.lastCheckedAt,
           ...(health.lastHealthyAt ? { ":lha": health.lastHealthyAt } : {}),
         },
+        ReturnValues: "ALL_NEW",
       }));
-      return ok(undefined);
-    } catch (e) {
-      return err(dbError(e));
-    }
-  }
-
-  async updateDomainSetup(accountId: string, domainName: string, setup: {
-    receivingSetupComplete?: boolean;
-    senderSetupComplete?: boolean;
-  }): Promise<Result<void, DbError>> {
-    const parts: string[] = ["updatedAt = :ua"];
-    const values: Record<string, unknown> = { ":ua": DateTime.utc().toISO()! };
-    if (setup.receivingSetupComplete !== undefined) {
-      parts.push("receivingSetupComplete = :rsc");
-      values[":rsc"] = setup.receivingSetupComplete;
-    }
-    if (setup.senderSetupComplete !== undefined) {
-      parts.push("senderSetupComplete = :ssc");
-      values[":ssc"] = setup.senderSetupComplete;
-    }
-    try {
-      await dynamo.send(new UpdateCommand({
-        TableName: ACCOUNTS_TABLE,
-        Key: { pk: pk(accountId), sk: `DOMAIN#${domainName}` },
-        UpdateExpression: `SET ${parts.join(", ")}`,
-        ExpressionAttributeValues: values,
-      }));
-      return ok(undefined);
+      return ok(hydrateDomain(res.Attributes ?? {}));
     } catch (e) {
       return err(dbError(e));
     }
@@ -1060,7 +1047,7 @@ export class AccountDatabase {
           ...(lastKey ? { ExclusiveStartKey: lastKey } : {}),
         }));
         for (const item of res.Items ?? []) {
-          const domain = item as Domain;
+          const domain = hydrateDomain(item);
           const list = accountDomains.get(domain.accountId) ?? [];
           list.push(domain);
           accountDomains.set(domain.accountId, list);

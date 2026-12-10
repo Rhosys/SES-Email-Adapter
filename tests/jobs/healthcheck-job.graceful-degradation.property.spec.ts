@@ -15,7 +15,6 @@ import { checkDomain } from "../../src/dns/dns-checker.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 import type { MockLogger } from "../helpers/mock-logger.js";
 import type { ThreadMatcher } from "../../src/database/thread-matcher.js";
-import type { SesIdentityChecker } from "../../src/email/ses-identity-checker.js";
 
 const okSesChecker = { canSendFrom: vi.fn().mockResolvedValue({ verified: true, dkimEnabled: true, accountSendingEnabled: true }) };
 
@@ -70,7 +69,7 @@ function makeDeps(overrides: DepsOverrides = {}): HealthcheckJobDeps {
   const emailService = overrides.emailService ?? ({ send: vi.fn().mockResolvedValue(ok({ messageId: "ses-msg-1" })) } as any);
   const searchDatabase = overrides.searchDatabase ?? { hasEmbedding: vi.fn().mockResolvedValue(ok(true)) };
   const logger = overrides.logger ?? createMockLogger();
-  const validator = new HealthcheckValidator({ threadDb, searchDatabase: searchDatabase as unknown as ThreadMatcher, sesChecker: okSesChecker as unknown as SesIdentityChecker, dnsChecker: { checkDomain }, mailDomain: MAIL_DOMAIN, emailBucket: "test-emails-bucket", logGroupName: "/aws/lambda/test-function", logger });
+  const validator = new HealthcheckValidator({ threadDb, searchDatabase: searchDatabase as unknown as ThreadMatcher, domainIdentityService: okSesChecker, dnsChecker: { checkDomain }, mailDomain: MAIL_DOMAIN, emailBucket: "test-emails-bucket", logGroupName: "/aws/lambda/test-function", logger });
   return {
     threadDb,
     emailService,

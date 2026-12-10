@@ -1,14 +1,13 @@
 import { z } from "@hono/zod-openapi";
 import type { OpenAPIHono } from "@hono/zod-openapi";
-import { DateTime } from "luxon";
 import { zParse } from "./validate.js";
 import { CreateDomainRequest } from "./requests.js";
 import {
-  Domain as DomainSchema, DomainWithRecords as DomainWithRecordsSchema,
+  DomainWithRecords as DomainWithRecordsSchema,
   ListDomainsResponse,
 } from "./schemas.js";
 import type * as Api from "./schemas.js";
-import { checkDomain } from "../dns/dns-checker.js";
+import type { DomainVerifier } from "../dns/domain-verifier.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import type { AuditDatabase } from "../database/audit-database.js";
 import type { DomainIdentityService } from "../email/domain-identity-service.js";
@@ -41,18 +40,12 @@ function toApiDomainWithRecords(domain: DbDomain, records: DnsRecord[]): Api.Dom
 const DKIM_SELECTOR = "mail";
 const MAIL_DOMAIN = process.env["MAIL_DOMAIN"] ?? "platform.email.rhosys.cloud";
 
-// Always returns all 4 DNS records for a domain regardless of setup tier.
-// The status field on each record reflects the last health check result.
+/** The records persisted by the last DNS check, or the records the customer still needs to add when never checked. */
 function buildDnsRecords(domain: DbDomain): DnsRecord[] {
-  const d = domain.domain;
-  const failing = new Set(domain.failingRecords ?? []);
-  const checked = domain.lastCheckedAt !== undefined;
+  return domain.records ?? expectedDnsRecords(domain.domain);
+}
 
-  function recordStatus(name: string): DnsRecord["status"] {
-    if (!checked) return "pending";
-    return failing.has(name) ? "failing" : "verified";
-  }
-
+function expectedDnsRecords(d: string): DnsRecord[] {
   const mxName = d;
   const dkimName = `${DKIM_SELECTOR}._domainkey.${d}`;
   const spfName = `bounce.${d}`;
@@ -63,25 +56,25 @@ function buildDnsRecords(domain: DbDomain): DnsRecord[] {
       name: mxName,
       type: "MX",
       value: `10 mx.${MAIL_DOMAIN}`,
-      status: recordStatus(mxName),
+      status: "pending",
     },
     {
       name: dkimName,
       type: "CNAME",
       value: `${DKIM_SELECTOR}._domainkey.${MAIL_DOMAIN}`,
-      status: recordStatus(dkimName),
+      status: "pending",
     },
     {
       name: spfName,
       type: "CNAME",
       value: `bounce.${MAIL_DOMAIN}`,
-      status: recordStatus(spfName),
+      status: "pending",
     },
     {
       name: dmarcName,
       type: "CNAME",
       value: `_dmarc.${MAIL_DOMAIN}`,
-      status: recordStatus(dmarcName),
+      status: "pending",
     },
   ];
 }
@@ -95,11 +88,12 @@ export class DomainsApi {
     private readonly accountDb: AccountDatabase,
     private readonly auditDb: AuditDatabase,
     private readonly domainIdentityService: DomainIdentityService,
+    private readonly domainVerifier: DomainVerifier,
     private readonly logger: Logger,
   ) {}
 
   register(app: OpenAPIHono<AppEnv>, { authz, err, route }: RouteHelpers): void {
-    const { accountDb, auditDb, domainIdentityService, logger } = this;
+    const { accountDb, auditDb, domainIdentityService, domainVerifier, logger } = this;
 
     app.openapi(route({
       method: "get",
@@ -121,7 +115,7 @@ export class DomainsApi {
       tags: ["Domains"],
       request: { params: z.object({ accountId: z.string() }) },
       middleware: [authz("domains:write", c => `accounts/${c.req.param("accountId")!}/domains`)] as const,
-      responses: { 201: { content: { "application/json": { schema: DomainSchema } }, description: "Domain created" } },
+      responses: { 201: { content: { "application/json": { schema: DomainWithRecordsSchema } }, description: "Domain created and verified" } },
     }), async (c) => {
       const accountId = c.req.param("accountId")!;
       logger.info("Creating domain", { code: "api.domains.create", accountId });
@@ -139,19 +133,17 @@ export class DomainsApi {
         return err(c, 409, "Domain already registered by another account", "DOMAIN_EXISTS");
       }
 
-      // Register domain with SES first (idempotent — AlreadyExistsException is ok)
-      const sesResult = await domainIdentityService.register(body.domain, accountId);
-      if (sesResult.isErr()) {
-        logger.error("Failed to register domain SES identity", { code: "domain.ses_identity_failed", accountId, domain: body.domain, error: sesResult.error });
-        return err(c, 500, "Internal Server Error");
-      }
-
-      // DB write last — once this succeeds, the domain "exists" for all readers
+      // The row goes first because adding a domain runs the same verification as Re-check DNS, and that
+      // stores its result on the row. A row with no checked records can neither send nor receive.
       const domainResult = await accountDb.createDomain(accountId, body.domain);
       if (domainResult.isErr()) { logger.error("Failed to create domain in database.", { code: "api.domains.create_failed", accountId, error: domainResult.error }); return err(c, 500, "Internal Server Error"); }
 
-      logger.info("Domain created", { code: "api.domains.created", accountId, domain: body.domain });
-      return c.json(toApiDomain(domainResult.value), 201);
+      const verifiedResult = await domainVerifier.verify(domainResult.value);
+      if (verifiedResult.isErr()) { logger.error("Failed to store verification result for new domain.", { code: "api.domains.create.verify_failed", accountId, domain: domainResult.value, error: verifiedResult.error }); return err(c, 500, "Internal Server Error"); }
+      const verified = verifiedResult.value;
+
+      logger.info("Domain created", { code: "api.domains.created", accountId, domain: verified.domain, receivingSetupComplete: verified.receivingSetupComplete, senderSetupComplete: verified.senderSetupComplete });
+      return c.json(toApiDomainWithRecords(verified, buildDnsRecords(verified)), 201);
     });
 
     app.openapi(route({
@@ -186,35 +178,11 @@ export class DomainsApi {
       if (domainResult.isErr()) { logger.error("Failed to get domain for verification.", { code: "api.domains.verify.get_failed", accountId, error: domainResult.error }); return err(c, 500, "Internal Server Error"); }
       const domain = domainResult.value;
       if (!domain) return err(c, 404, "Domain not found", "DOMAIN_NOT_FOUND");
-      const records = await checkDomain(domain);
-      const now = DateTime.utc().toISO()!;
-      const failingRecords = records.filter((r) => r.status === "failing").map((r) => r.name);
-      const receivingHealthy = records.find((r) => r.type === "MX")?.status === "verified";
-      const senderHealthy = records.filter((r) => r.type !== "MX").every((r) => r.status === "verified");
-      const healthResult = await accountDb.updateDomainHealth(accountId, domain.domain, {
-        receivingHealthy,
-        senderHealthy,
-        failingRecords,
-        lastCheckedAt: now,
-        ...(failingRecords.length === 0 ? { lastHealthyAt: now } : {}),
-      });
-      if (healthResult.isErr()) { logger.error("Failed to update domain health.", { code: "api.domains.verify.update_health_failed", accountId, error: healthResult.error }); return err(c, 500, "Internal Server Error"); }
-
-      // Update setup flags to reflect current DNS state
-      const receivingChanged = (receivingHealthy ?? false) !== domain.receivingSetupComplete;
-      const senderChanged = senderHealthy !== domain.senderSetupComplete;
-      if (receivingChanged || senderChanged) {
-        const setupResult = await accountDb.updateDomainSetup(accountId, domain.domain, {
-          receivingSetupComplete: receivingHealthy ?? false,
-          senderSetupComplete: senderHealthy,
-        });
-        if (setupResult.isErr()) { logger.error("Failed to update domain setup flags.", { code: "api.domains.verify.update_setup_failed", accountId, error: setupResult.error }); return err(c, 500, "Internal Server Error"); }
-      }
-
-      const updatedResult = await accountDb.getDomain(accountId, domain.domain);
-      if (updatedResult.isErr()) { logger.error("Failed to get domain after health update.", { code: "api.domains.verify.get_updated_failed", accountId, error: updatedResult.error }); return err(c, 500, "Internal Server Error"); }
-      logger.info("Domain verified", { code: "api.domains.verified", accountId, domain: domain.domain, receivingHealthy, senderHealthy });
-      return c.json(toApiDomainWithRecords(updatedResult.value!, records), 200);
+      const verifiedResult = await domainVerifier.verify(domain);
+      if (verifiedResult.isErr()) { logger.error("Failed to store domain verification result.", { code: "api.domains.verify.update_health_failed", accountId, domain, error: verifiedResult.error }); return err(c, 500, "Internal Server Error"); }
+      const verified = verifiedResult.value;
+      logger.info("Domain verified", { code: "api.domains.verified", accountId, domain: verified.domain, receivingSetupComplete: verified.receivingSetupComplete, senderSetupComplete: verified.senderSetupComplete });
+      return c.json(toApiDomainWithRecords(verified, buildDnsRecords(verified)), 200);
     });
 
     app.openapi(route({
@@ -257,6 +225,9 @@ export class DomainsApi {
           logger.warn("Audit write failed for cascaded alias deletion, proceeding", { code: "api.audit.alias_cascade_delete_failed", accountId, address: alias.aliasAddress, error: aliasAuditResult.error });
         }
       }
+
+      const sesResult = await domainIdentityService.deregister(domain.domain, accountId);
+      if (sesResult.isErr()) { logger.error("Failed to remove domain from SES.", { code: "api.domains.delete.ses_deregister_failed", accountId, domain, error: sesResult.error }); return err(c, 500, "Internal Server Error"); }
 
       const deleteResult = await accountDb.deleteDomain(accountId, domain.domain);
       if (deleteResult.isErr()) { logger.error("Failed to delete domain.", { code: "api.domains.delete_failed", accountId, error: deleteResult.error }); return err(c, 500, "Internal Server Error"); }

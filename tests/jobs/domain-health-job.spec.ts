@@ -54,10 +54,14 @@ vi.mock("@aws-sdk/client-sesv2", () => ({
 
 // Import DomainHealthJob after mocks are set up
 let DomainHealthJob: typeof import("../../src/jobs/domain-health-job.js").DomainHealthJob;
+let DnsDomainVerifier: typeof import("../../src/dns/domain-verifier.js").DnsDomainVerifier;
 beforeAll(async () => {
   const mod = await import("../../src/jobs/domain-health-job.js");
   DomainHealthJob = mod.DomainHealthJob;
+  DnsDomainVerifier = (await import("../../src/dns/domain-verifier.js")).DnsDomainVerifier;
 });
+
+const noopDomainIdentityService = { ensure: vi.fn().mockResolvedValue(ok({ repairs: [] })), deregister: vi.fn().mockResolvedValue(ok(undefined)) };
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -96,7 +100,7 @@ function makeDomain(overrides: Partial<Domain> = {}): Domain {
 
 function setupDefaultMocks() {
   mockGetAccount.mockReturnValue(Promise.resolve(ok({ id: "acct-1", name: "Test", createdAt: "2025-01-01T00:00:00.000Z", updatedAt: "2025-01-01T00:00:00.000Z" } as Account)));
-  mockUpdateDomainHealth.mockReturnValue(Promise.resolve(ok(undefined)));
+  mockUpdateDomainHealth.mockImplementation((accountId: string, domain: string) => Promise.resolve(ok(makeDomain({ accountId, domain }))));
   mockGetStats.mockReturnValue(Promise.resolve(ok([])));
   mockWriteSnapshot.mockReturnValue(Promise.resolve(ok(undefined)));
 }
@@ -119,14 +123,15 @@ describe("domain-health-job SYSTEM domain iteration", () => {
     mockCheckDomain.mockResolvedValue([
       { name: "test", type: "MX", value: "10 mx.platform.email.rhosys.cloud", status: "verified" },
     ]);
-    mockUpdateDomainHealth.mockReturnValue(Promise.resolve(ok(undefined)));
+    mockUpdateDomainHealth.mockImplementation((accountId: string, domain: string) => Promise.resolve(ok(makeDomain({ accountId, domain }))));
     mockGetStats.mockReturnValue(Promise.resolve(ok([])));
     mockWriteSnapshot.mockReturnValue(Promise.resolve(ok(undefined)));
 
     mockLogger = createMockLogger();
     const { AccountDatabase } = await import("../../src/database/account-database.js");
     const { ThreadDatabase } = await import("../../src/database/thread-database.js");
-    job = new DomainHealthJob(new AccountDatabase(mockLogger) as any, new ThreadDatabase(mockLogger) as any, mockLogger);
+    const accountDb = new AccountDatabase(mockLogger) as any;
+    job = new DomainHealthJob(accountDb, new ThreadDatabase(mockLogger) as any, new DnsDomainVerifier(accountDb, noopDomainIdentityService, mockLogger), mockLogger);
   });
 
   afterEach(() => {
@@ -173,7 +178,8 @@ describe("domain-health-job staleness integration", () => {
     mockLogger = createMockLogger();
     const { AccountDatabase } = await import("../../src/database/account-database.js");
     const { ThreadDatabase } = await import("../../src/database/thread-database.js");
-    job = new DomainHealthJob(new AccountDatabase(mockLogger) as any, new ThreadDatabase(mockLogger) as any, mockLogger);
+    const accountDb = new AccountDatabase(mockLogger) as any;
+    job = new DomainHealthJob(accountDb, new ThreadDatabase(mockLogger) as any, new DnsDomainVerifier(accountDb, noopDomainIdentityService, mockLogger), mockLogger);
   });
 
   afterEach(() => {

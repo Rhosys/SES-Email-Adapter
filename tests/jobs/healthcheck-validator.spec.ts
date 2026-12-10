@@ -74,9 +74,9 @@ function makeDeps(overrides: {
     searchDatabase: {
       hasEmbedding: vi.fn().mockResolvedValue(embeddingResult),
     } as unknown as HealthcheckValidatorDeps["searchDatabase"],
-    sesChecker: {
+    domainIdentityService: {
       canSendFrom: vi.fn().mockResolvedValue(sesResult),
-    } as unknown as HealthcheckValidatorDeps["sesChecker"],
+    } as unknown as HealthcheckValidatorDeps["domainIdentityService"],
     dnsChecker: { checkDomain },
     mailDomain: "platform.email.rhosys.cloud",
     emailBucket: "test-emails-bucket",

@@ -192,7 +192,9 @@ export function buildMimeEmbedText(input: EmbedTextInput): string {
  * Builds embed text from classification output.
  *
  * Structure (designed for thread-matching similarity):
- * - senderDomain (once)
+ * - senderOrganizationName from the classifier, falling back to senderDomain (once). Platforms
+ *   (Meetup, Eventbrite, Substack) send for many organizations from one domain, so the domain
+ *   alone would make unrelated organizations look like the same sender.
  * - workflow
  * - identity fields repeated 3x (strong identity signal)
  * - subject
@@ -206,7 +208,7 @@ export function buildMimeEmbedText(input: EmbedTextInput): string {
  */
 export function buildEmbedText(senderDomain: string, classification: ClassificationOutput, subject?: string): string {
   const lines: string[] = [
-    senderDomain,
+    classification.senderOrganizationName ?? senderDomain,
     classification.workflow,
   ];
 

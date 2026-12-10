@@ -1,7 +1,7 @@
 import { DateTime } from "luxon";
 import { AccountDatabase } from "../database/account-database.js";
 import { ThreadDatabase } from "../database/thread-database.js";
-import { checkDomain } from "../dns/dns-checker.js";
+import type { DomainVerifier } from "../dns/domain-verifier.js";
 import { isOutstandingThread, buildAccountLogEntry, buildAccountReports, buildRunCompleteLogEntry } from "./staleness-logic.js";
 import type { AccountStalenessReport } from "./staleness-logic.js";
 import { computeSnapshot, isSnapshotRow, isDiffRow, monthFromSnapshotSk, dateFromDiffSk, buildSnapshotSk } from "../database/stats-writer.js";
@@ -12,6 +12,7 @@ export class DomainHealthJob {
   constructor(
     private readonly db: AccountDatabase,
     private readonly threadDb: ThreadDatabase,
+    private readonly domainVerifier: DomainVerifier,
     private readonly logger: Logger,
   ) {}
 
@@ -42,20 +43,7 @@ export class DomainHealthJob {
       }
 
       for (const domain of domains) {
-        const records = await checkDomain(domain);
-        const now = DateTime.utc().toISO()!;
-        const failingRecords = records.filter((r) => r.status === "failing").map((r) => r.name);
-        const receivingHealthy = records.find((r) => r.type === "MX")?.status === "verified";
-        const senderHealthy = records.filter((r) => r.type !== "MX").every((r) => r.status === "verified");
-        const allHealthy = failingRecords.length === 0;
-
-        const updateResult = await this.db.updateDomainHealth(accountId, domain.domain, {
-          receivingHealthy,
-          senderHealthy,
-          failingRecords,
-          lastCheckedAt: now,
-          ...(allHealthy ? { lastHealthyAt: now } : {}),
-        });
+        const updateResult = await this.domainVerifier.verify(domain);
         if (updateResult.isErr()) {
           this.logger.track("Failed to persist domain health check results. The DynamoDB update for the domain record returned an error. Health status won't be reflected in the UI until the next successful check. [Action Required] Check DynamoDB write capacity.", {
             code: "domain_health.update_health_failed",
@@ -66,7 +54,8 @@ export class DomainHealthJob {
           continue;
         }
 
-        if (!allHealthy) {
+        const failingRecords = (updateResult.value.records ?? []).filter((r) => r.status === "failing").map((r) => r.name);
+        if (failingRecords.length > 0) {
           this.logger.track(`[Action Required] Domain has failing DNS records. Account owner needs to be notified. domain=${domain.domain}, accountId=${accountId}`, {
             code: "domain_health.dns_alert_needed",
             accountId,

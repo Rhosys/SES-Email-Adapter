@@ -525,6 +525,8 @@ interface EmailSignalDataBase {
 export interface InboundEmailSignalData extends EmailSignalDataBase {
   workflow: Workflow;
   workflowData: WorkflowData;
+  /** Classifier-extracted organization really behind the email (not the delivering platform). Feeds the thread-matching veto. */
+  senderOrganizationName?: string;
   htmlBody?: string;
   /** Set to true when htmlBody was truncated before storage. Full content recoverable from S3 via s3Key. */
   htmlBodyTruncated?: boolean;
@@ -983,14 +985,11 @@ export interface Domain {
   // Absent or "active" == live; "deleted" == soft-deleted (hidden from reads, still
   // blocks other accounts from claiming it, and can be revived by the same account).
   status?: "active" | "deleted";
-  // All 4 DNS records (MX, DKIM, SPF, DMARC) verified — domain can receive and send
+  /** Derived on read from `records`: the MX record is verified, so mail for this domain reaches us. */
   receivingSetupComplete: boolean;
-  // DKIM + SPF + DMARC CNAMEs verified — domain can sign outbound mail
+  /** Derived on read from `records`: DKIM, bounce and DMARC are verified, so we may send as this domain. */
   senderSetupComplete: boolean;
-  // Health state populated by the weekly DNS check job
-  receivingHealthy?: boolean;
-  senderHealthy?: boolean;
-  failingRecords?: string[];  // DNS record names that failed at last check
+  records?: DnsRecord[];
   lastCheckedAt?: string;
   lastHealthyAt?: string;
   createdAt: string;

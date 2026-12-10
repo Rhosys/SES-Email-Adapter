@@ -257,7 +257,7 @@ describe("AccountDatabase", () => {
       expect(revived.receivingSetupComplete).toBe(false);
       expect(revived.senderSetupComplete).toBe(false);
       expect(revived.lastCheckedAt).toBeUndefined();
-      expect(revived.failingRecords).toBeUndefined();
+      expect(revived.records).toBeUndefined();
     });
   });
 
@@ -302,7 +302,7 @@ describe("AccountDatabase", () => {
       const result = await db.getDomain("acct-1", "example.com");
 
       expect(result.isOk()).toBe(true);
-      expect(result._unsafeUnwrap()).toEqual(item);
+      expect(result._unsafeUnwrap()).toMatchObject(item);
     });
 
     it("returns the item when status is absent (legacy row backward compat)", async () => {
@@ -312,7 +312,105 @@ describe("AccountDatabase", () => {
       const result = await db.getDomain("acct-1", "example.com");
 
       expect(result.isOk()).toBe(true);
-      expect(result._unsafeUnwrap()).toEqual(item);
+      expect(result._unsafeUnwrap()).toMatchObject(item);
+    });
+  });
+
+  describe("domain receiving and sending readiness", () => {
+    const PLATFORM = "platform.email.rhosys.cloud";
+    function storedRecords(statuses: { mx: string; dkim: string; bounce: string; dmarc: string }) {
+      return [
+        { name: "example.com", type: "MX", value: `10 mx.${PLATFORM}`, status: statuses.mx },
+        { name: "mail._domainkey.example.com", type: "CNAME", value: `mail._domainkey.${PLATFORM}`, status: statuses.dkim },
+        { name: "bounce.example.com", type: "CNAME", value: `bounce.${PLATFORM}`, status: statuses.bounce },
+        { name: "_dmarc.example.com", type: "CNAME", value: `_dmarc.${PLATFORM}`, status: statuses.dmarc },
+      ];
+    }
+
+    it("can receive and send when every stored record is verified", async () => {
+      ddbMock.on(GetCommand).resolves({ Item: { accountId: "acct-1", domain: "example.com", records: storedRecords({ mx: "verified", dkim: "verified", bounce: "verified", dmarc: "verified" }) } });
+
+      const domain = (await db.getDomain("acct-1", "example.com"))._unsafeUnwrap()!;
+
+      expect(domain.receivingSetupComplete).toBe(true);
+      expect(domain.senderSetupComplete).toBe(true);
+    });
+
+    it("can receive but not send when the MX is verified and a sending record is not", async () => {
+      ddbMock.on(GetCommand).resolves({ Item: { accountId: "acct-1", domain: "example.com", records: storedRecords({ mx: "verified", dkim: "failing", bounce: "verified", dmarc: "verified" }) } });
+
+      const domain = (await db.getDomain("acct-1", "example.com"))._unsafeUnwrap()!;
+
+      expect(domain.receivingSetupComplete).toBe(true);
+      expect(domain.senderSetupComplete).toBe(false);
+    });
+
+    it("can send but not receive when only the MX is wrong", async () => {
+      ddbMock.on(GetCommand).resolves({ Item: { accountId: "acct-1", domain: "example.com", records: storedRecords({ mx: "failing", dkim: "verified", bounce: "verified", dmarc: "verified" }) } });
+
+      const domain = (await db.getDomain("acct-1", "example.com"))._unsafeUnwrap()!;
+
+      expect(domain.receivingSetupComplete).toBe(false);
+      expect(domain.senderSetupComplete).toBe(true);
+    });
+
+    it("cannot send while a sending record has never been checked", async () => {
+      ddbMock.on(GetCommand).resolves({ Item: { accountId: "acct-1", domain: "example.com", records: storedRecords({ mx: "verified", dkim: "verified", bounce: "pending", dmarc: "verified" }) } });
+
+      const domain = (await db.getDomain("acct-1", "example.com"))._unsafeUnwrap()!;
+
+      expect(domain.senderSetupComplete).toBe(false);
+    });
+
+    it("ignores stale stored flags once records exist, so the last DNS check is the only verdict", async () => {
+      ddbMock.on(GetCommand).resolves({ Item: {
+        accountId: "acct-1", domain: "example.com",
+        receivingSetupComplete: true, senderSetupComplete: true, senderHealthy: true,
+        records: storedRecords({ mx: "failing", dkim: "failing", bounce: "failing", dmarc: "failing" }),
+      } });
+
+      const domain = (await db.getDomain("acct-1", "example.com"))._unsafeUnwrap()!;
+
+      expect(domain.receivingSetupComplete).toBe(false);
+      expect(domain.senderSetupComplete).toBe(false);
+      expect(domain).not.toHaveProperty("senderHealthy");
+    });
+
+    it("keeps the stored verdict for a row that has not been rechecked since records were introduced", async () => {
+      ddbMock.on(GetCommand).resolves({ Item: { accountId: "acct-1", domain: "example.com", receivingSetupComplete: true, senderSetupComplete: true, failingRecords: [] } });
+
+      const domain = (await db.getDomain("acct-1", "example.com"))._unsafeUnwrap()!;
+
+      expect(domain.receivingSetupComplete).toBe(true);
+      expect(domain.senderSetupComplete).toBe(true);
+      expect(domain).not.toHaveProperty("failingRecords");
+    });
+
+    it("applies the same derivation to listed and scanned domains", async () => {
+      const item = { accountId: "acct-1", domain: "example.com", sk: "DOMAIN#example.com", records: storedRecords({ mx: "verified", dkim: "verified", bounce: "verified", dmarc: "verified" }) };
+      ddbMock.on(QueryCommand).resolves({ Items: [item] });
+      ddbMock.on(ScanCommand).resolves({ Items: [item] });
+
+      const listed = (await db.listDomains("acct-1"))._unsafeUnwrap();
+      const scanned = (await db.scanAllDomains())._unsafeUnwrap();
+
+      expect(listed[0]!.senderSetupComplete).toBe(true);
+      expect(scanned[0]!.domains[0]!.senderSetupComplete).toBe(true);
+    });
+  });
+
+  describe("updateDomainHealth", () => {
+    it("stores the records, drops attributes earlier schemas stored, and returns the domain with derived readiness", async () => {
+      const records = [{ name: "example.com", type: "MX" as const, value: "10 mx.platform.email.rhosys.cloud", status: "verified" as const }];
+      ddbMock.on(UpdateCommand).resolves({ Attributes: { accountId: "acct-1", domain: "example.com", records } });
+
+      const result = await db.updateDomainHealth("acct-1", "example.com", { records, lastCheckedAt: "2026-12-03T00:00:00.000Z" });
+
+      const input = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
+      expect(input.UpdateExpression).toContain("SET records = :rec");
+      expect(input.UpdateExpression).toContain("REMOVE failingRecords, receivingHealthy, senderHealthy, receivingSetupComplete, senderSetupComplete");
+      expect(input.ExpressionAttributeValues).toMatchObject({ ":rec": records });
+      expect(result._unsafeUnwrap()).toMatchObject({ domain: "example.com", records, receivingSetupComplete: true, senderSetupComplete: false });
     });
   });
 

@@ -51,6 +51,13 @@ export interface ClassificationOutput {
   summary: string;
   labels: string[];
   actions: SignalAction[];
+  /**
+   * Who is really behind the email (the hosting group, publication, store, company) — never the
+   * platform that delivered it. Drives thread-matching identity: it leads the embed text in place
+   * of the sender domain and vetoes similarity matches between different organizations sending
+   * through the same platform (e.g. two Meetup groups). Absent for person-to-person email.
+   */
+  senderOrganizationName?: string;
   language?: string;
   locale?: string;
 }
@@ -63,6 +70,7 @@ interface RawClassificationResponse {
   summary: string;
   labels: string[];
   actions?: unknown[];
+  senderOrganizationName?: unknown;
   language?: string;
   locale?: string;
 }
@@ -90,6 +98,8 @@ interface BedrockResponseWithTrace {
   "amazon-bedrock-guardrailAction"?: string;
   "amazon-bedrock-trace"?: GuardrailTrace;
 }
+
+const MAX_SENDER_ORGANIZATION_NAME_LENGTH = 200;
 
 /** Used when the model output cannot be parsed (guardrail block, truncation) — never a hard failure for the pipeline. */
 const UNSPECIFIED_FALLBACK: ClassificationOutput = { workflow: "unspecified", workflowData: { workflow: "unspecified" }, tags: [], summary: "", labels: [], actions: [] };
@@ -217,32 +227,26 @@ export class SignalClassifier {
     // Validate and filter tags to recognized vocabulary
     const TAG_FORMAT = /^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$/;
     const rawTags = Array.isArray(raw.tags) ? raw.tags : [];
+    const isKnownTag = (t: unknown): boolean => (SPAM_TAGS as readonly string[]).includes(t as string);
+    const workflowLabel = [raw.workflow, raw.workflowData?.noticeType].filter((v) => typeof v === "string").join("/");
     const validTags: string[] = [];
-    const unknownTags: string[] = [];
     for (const tag of rawTags) {
       if (typeof tag !== "string") continue;
       if (!TAG_FORMAT.test(tag) || tag.length < 2 || tag.length > 40) continue;
-      if ((SPAM_TAGS as readonly string[]).includes(tag)) {
-        validTags.push(tag);
-      } else {
-        unknownTags.push(tag);
+      // Unknown tags are kept — SPAM_TAGS is the promoted vocabulary, not an allowlist.
+      validTags.push(tag);
+      if (!isKnownTag(tag)) {
+        this.logger.warn(`Classifier returned tag [${tag}] not in SPAM_TAGS — kept (workflow: ${workflowLabel}).`, {
+          code: "classifier.unknown_tag",
+          unknownTag: tag,
+          signalId: input.signalId,
+          accountId: input.accountId,
+          input,
+          rawResponse: jsonText,
+        });
       }
     }
     const tags = validTags.slice(0, 10);
-
-    // When unknown tags appear, re-run classification with explanation request and log everything
-    if (unknownTags.length > 0) {
-      const explanationResponse = await this.classifyWithExplanations(input);
-      this.logger.track("Classifier received unknown tag from LLM — potential vocabulary expansion candidate.", {
-        code: "classifier.unknown_tag",
-        unknownTags,
-        signalId: input.signalId,
-        accountId: input.accountId,
-        input,
-        firstClassificationRaw: jsonText,
-        explanationClassificationRaw: explanationResponse,
-      });
-    }
 
     // Filter labels to subset of allowedLabels
     const labels = Array.isArray(raw.labels)
@@ -257,8 +261,10 @@ export class SignalClassifier {
     for (const [field, value] of Object.entries(workflowData)) {
       if (!isUrlFieldName(field) || typeof value !== "string") continue;
       if (!isValidUrl(value) && !LINK_REF_PATTERN.test(value)) {
-        this.logger.track("Classifier returned non-URL value for URL field — nullified.", { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
         workflowData[field] = null;
+        // mailto: links are intentionally unsupported — nullify silently, nothing to report.
+        if (/^mailto:/i.test(value.trim())) continue;
+        this.logger.track("Classifier returned non-URL value for URL field — nullified.", { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
       }
     }
 
@@ -346,6 +352,9 @@ export class SignalClassifier {
 
     const language = typeof raw.language === "string" && raw.language.trim() ? raw.language.trim() : undefined;
     const locale = typeof raw.locale === "string" && raw.locale.trim() ? raw.locale.trim() : undefined;
+    const senderOrganizationName = typeof raw.senderOrganizationName === "string" && raw.senderOrganizationName.trim() && !isUnspecifiedSentinel(raw.senderOrganizationName)
+      ? raw.senderOrganizationName.trim().slice(0, MAX_SENDER_ORGANIZATION_NAME_LENGTH)
+      : undefined;
 
     return ok({
       workflow: raw.workflow as Workflow,
@@ -354,45 +363,10 @@ export class SignalClassifier {
       summary: raw.summary,
       labels,
       actions: validActions,
+      ...(senderOrganizationName ? { senderOrganizationName } : {}),
       ...(language ? { language } : {}),
       ...(locale ? { locale } : {}),
     });
-  }
-
-  /**
-   * Re-runs classification with the same prompt + an additional instruction to explain each tag.
-   * Returns the raw text response (unparsed) for diagnostic logging.
-   */
-  private async classifyWithExplanations(input: ClassificationInput): Promise<string> {
-    const systemPrompt = buildSystemPrompt(CLASSIFIER_WORKFLOW_REGISTRY.filter(w => w.classifierAssignable !== false));
-    const userMessage = buildUserMessage(input)
-      + "\n\nAdditionally, for every tag you assign, include a field \"tagExplanations\" in your JSON response: an object mapping each tag to a one-sentence explanation of why you assigned it.";
-
-    const requestBody = {
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userMessage },
-      ],
-      max_tokens: 2048,
-      temperature: 0.1,
-      enable_thinking: false,
-    };
-
-    try {
-      const response = await this.client.send(
-        new InvokeModelCommand({
-          modelId: CLASSIFICATION_MODEL_ID,
-          contentType: "application/json",
-          accept: "application/json",
-          body: new TextEncoder().encode(JSON.stringify(requestBody)),
-        }),
-      );
-      const responseBody = new TextDecoder().decode(response.body);
-      const result = JSON.parse(responseBody) as BedrockResponseWithTrace;
-      return result.choices?.[0]?.message?.content ?? responseBody;
-    } catch (e) {
-      return `[explanation call failed: ${e instanceof Error ? e.message : "unknown"}]`;
-    }
   }
 
   private handleGuardrailTrace(response: BedrockResponseWithTrace, signalId?: string, accountId?: string): void {

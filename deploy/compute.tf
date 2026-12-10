@@ -122,6 +122,9 @@ resource "aws_iam_role_policy" "lambda_permissions" {
           "ses:GetEmailIdentity",
           "ses:GetAccount",
           "ses:PutEmailIdentityMailFromAttributes",
+          "ses:PutEmailIdentityConfigurationSetAttributes",
+          "ses:PutEmailIdentityDkimSigningAttributes",
+          "ses:PutEmailIdentityDkimAttributes",
           "ses:TagResource",
         ]
         Resource = "*"
@@ -133,8 +136,11 @@ resource "aws_iam_role_policy" "lambda_permissions" {
           "ses:CreateTenant",
           "ses:DeleteTenant",
           "ses:GetTenant",
+          "ses:ListTenantResources",
           "ses:CreateTenantResourceAssociation",
           "ses:DeleteTenantResourceAssociation",
+          "ses:GetReputationEntity",
+          "ses:UpdateReputationEntityPolicy",
         ]
         Resource = "*"
       },
@@ -451,7 +457,7 @@ resource "aws_lambda_function" "content_sanitizer" {
   role          = aws_iam_role.content_sanitizer.arn
   handler       = "content-sanitizer.handler"
   runtime       = "nodejs24.x"
-  memory_size   = 128
+  memory_size   = 256
   timeout       = 60
   publish       = true
 

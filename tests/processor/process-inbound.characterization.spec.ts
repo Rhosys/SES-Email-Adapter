@@ -1,0 +1,2000 @@
+import { describe, it, expect, vi } from "vitest";
+import { mock, type MockProxy } from "vitest-mock-extended";
+import { ok, err, dbError, bedrockError } from "../../src/errors.js";
+import { IncomingEmailProcessor } from "../../src/processor/incoming-email-processor.js";
+import type { InboundSignalMessage, ProcessInboundOptions, RuleEvaluator, ThreadMatcherPort, SqsDispatcher, ReplySender } from "../../src/processor/incoming-email-processor.js";
+import type { ThreadDatabase } from "../../src/database/thread-database.js";
+import type { AccountDatabase } from "../../src/database/account-database.js";
+import type { ProcessingDatabase } from "../../src/database/processing-database.js";
+import type { ResourceDatabase } from "../../src/resource/resource-database.js";
+import type { ContentSanitizerClient, ContentSanitizeResponse } from "../../src/processor/content-sanitizer-client.js";
+import type { UserCodeExecutorClient } from "../../src/processor/user-code-client.js";
+import type { SignalClassifier, ClassificationOutput } from "../../src/classifier/classifier.js";
+import { classificationError } from "../../src/classifier/classifier.js";
+import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator.js";
+import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
+import type { Notifier } from "../../src/notifier/types.js";
+import type { IForwardingService } from "../../src/forwarding/forwarding-service.js";
+import type { S3RetentionService } from "../../src/embedding/s3-retention-service.js";
+import type { DraftSendDispatch } from "../../src/processor/draft-send-dispatcher.js";
+import { BillingHandler } from "../../src/billing/billing-handler.js";
+import type { HandlerRegistry } from "../../src/workflow/registry.js";
+import type { CalendarForwarder } from "../../src/processor/calendar/calendar-forwarder.js";
+import type { SchedulerClient } from "../../src/scheduler/scheduler-client.js";
+import type { EmailContentStore, ContentStore } from "../../src/content-store.js";
+import type { AccessService } from "../../src/api/accountsApi.js";
+import type { Account, Alias, AliasSender, Domain, Label, Rule, RuleAction, Signal, Thread, InboundEmailSignalData, Resource, UnknownSenderPolicy, SenderPolicy } from "../../src/types/index.js";
+import { deriveThreadIdFromSignalId } from "../../src/utils/id.js";
+import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
+
+const PRIMARY_MODEL = "amazon.titan-embed-text-v2:0";
+
+vi.mock("../../src/embedding/cluster-registry.js", () => {
+  const cluster = Object.freeze({
+    registryId: "cluster-primary",
+    clusterArn: "arn:aws:rds:eu-central-1:111:cluster:cluster-primary",
+    secretArn: "arn:aws:secretsmanager:eu-central-1:111:secret:cluster-primary",
+    databaseName: "signals",
+    modelId: "amazon.titan-embed-text-v2:0",
+    dimensions: 1024,
+    active: true,
+  });
+  return {
+    CLUSTER_REGISTRY: Object.freeze([cluster]),
+    getActiveClusters: () => [cluster],
+    getSecondaryClusters: () => [],
+    getRegistryById: (id: string) => (id === cluster.registryId ? cluster : null),
+    getPrimaryThreadMatcherRegistry: () => cluster,
+  };
+});
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const ACCOUNT_ID = "acct-char";
+const RECIPIENT = "user@example.com";
+const SENDER = "sender@mail.sender.org";
+const SENDER_ETLD1 = "sender.org";
+const COMPOSITE_ID = "ses-msg-char-001";
+const S3_KEY = "emails/msg-char-001";
+const TIMESTAMP = "2024-01-15T10:00:00.000Z";
+const IDEMPOTENCY_KEY = "sqs-msg-char-001";
+
+function makeMessage(overrides: Partial<InboundSignalMessage> = {}): InboundSignalMessage {
+  return {
+    s3Key: S3_KEY,
+    compositeMailMessageId: COMPOSITE_ID,
+    idempotencyKey: IDEMPOTENCY_KEY,
+    timestamp: TIMESTAMP,
+    primaryRecipient: RECIPIENT,
+    dkimVerdict: "PASS",
+    dmarcVerdict: "PASS",
+    ...overrides,
+  };
+}
+
+function makeAlias(overrides: Partial<Alias> = {}): Alias {
+  return {
+    id: "alias-char",
+    accountId: ACCOUNT_ID,
+    aliasAddress: RECIPIENT,
+    domain: "example.com",
+    aliasName: "user",
+    unknownSenderPolicy: "allow_all",
+    createdAt: "2024-01-01T00:00:00Z",
+    updatedAt: "2024-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeDomain(overrides: Partial<Domain> = {}): Domain {
+  return {
+    accountId: ACCOUNT_ID,
+    domain: "example.com",
+    status: "active",
+    receivingSetupComplete: true,
+    senderSetupComplete: true,
+    createdAt: "2024-01-01T00:00:00Z",
+    updatedAt: "2024-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeAccount(overrides: Partial<Account> = {}): Account {
+  return {
+    id: ACCOUNT_ID,
+    name: "Characterization",
+    timezone: "Europe/Zurich",
+    retentionDuration: "P1Y",
+    billingPlan: "Paid",
+    createdAt: "2024-01-01T00:00:00Z",
+    updatedAt: "2024-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeSender(policy: SenderPolicy): AliasSender {
+  return {
+    accountId: ACCOUNT_ID,
+    aliasAddress: RECIPIENT,
+    domain: "example.com",
+    aliasName: "user",
+    senderDomain: SENDER_ETLD1,
+    policy,
+    addedAt: "2024-01-01T00:00:00Z",
+  };
+}
+
+function makeThread(overrides: Partial<Thread> = {}): Thread {
+  return {
+    id: "thr-matched",
+    accountId: ACCOUNT_ID,
+    workflow: "conversation",
+    labels: [],
+    status: "active",
+    summary: "Earlier summary",
+    lastSignalAt: "2024-01-01T00:00:00Z",
+    createdAt: "2024-01-01T00:00:00Z",
+    updatedAt: "2024-01-01T00:00:00Z",
+    sender: { address: SENDER },
+    recipientAddress: RECIPIENT,
+    subject: "Earlier subject",
+    ...overrides,
+  };
+}
+
+function makeSavedSignal(overrides: Partial<Signal<InboundEmailSignalData>> = {}): Signal<InboundEmailSignalData> {
+  return {
+    id: "sgn-saved",
+    signalLookupId: COMPOSITE_ID,
+    threadId: "thr-saved",
+    accountId: ACCOUNT_ID,
+    source: "email",
+    type: "email",
+    status: "active",
+    labels: [],
+    createdAt: TIMESTAMP,
+    data: {
+      receivedAt: TIMESTAMP,
+      summary: "Saved",
+      actions: [],
+      from: { address: SENDER },
+      to: [{ address: RECIPIENT }],
+      cc: [],
+      subject: "Saved subject",
+      attachments: [],
+      headers: {},
+      recipientAddress: RECIPIENT,
+      tags: [],
+      s3Key: S3_KEY,
+      workflow: "conversation",
+      workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false },
+      embeddings: { [PRIMARY_MODEL]: [0.5, 0.5] },
+    },
+    ...overrides,
+  };
+}
+
+type SanitizedParsed = ContentSanitizeResponse["parsed"];
+
+function makeParsed(overrides: Partial<SanitizedParsed> = {}): SanitizedParsed {
+  return {
+    from: { address: SENDER, name: "Sender" },
+    to: [{ address: RECIPIENT }],
+    cc: [],
+    subject: "Characterization subject",
+    textBody: "Hello world",
+    htmlBody: "<p>Hello world</p>",
+    attachments: [],
+    headers: { "message-id": "<origin-001@sender.org>" },
+    ...overrides,
+  };
+}
+
+function conversation(overrides: Partial<ClassificationOutput> = {}): ClassificationOutput {
+  return {
+    workflow: "conversation",
+    workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false },
+    tags: [],
+    summary: "A conversation.",
+    labels: [],
+    actions: [],
+    ...overrides,
+  };
+}
+
+function notice(): ClassificationOutput {
+  return {
+    workflow: "notice",
+    workflowData: { workflow: "notice", noticeType: "service_notice", provider: "sender.org", requiresAction: false },
+    tags: [],
+    summary: "A notice.",
+    labels: [],
+    actions: [],
+  };
+}
+
+function makeRule(id: string, actions: RuleAction[]): Rule {
+  return { id, accountId: ACCOUNT_ID, name: `Rule ${id}`, condition: "{}", actions, status: "enabled", priorityOrder: 1000, createdAt: "2024-01-01T00:00:00Z", updatedAt: "2024-01-01T00:00:00Z" };
+}
+
+function makeIcs(): string {
+  return [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Test//Test//EN",
+    "METHOD:REQUEST",
+    "BEGIN:VEVENT",
+    "DTSTART:20240120T100000Z",
+    "DTEND:20240120T110000Z",
+    "SUMMARY:Team Standup",
+    "UID:unique-event-char@test.com",
+    "ORGANIZER;CN=Organizer:mailto:organizer@sender.org",
+    "ATTENDEE;CN=User:mailto:user@example.com",
+    "SEQUENCE:0",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+}
+
+// ---------------------------------------------------------------------------
+// Harness — every collaborator is a whole-instance mock with happy-path defaults.
+// Each test overrides only the behaviour it characterizes.
+// ---------------------------------------------------------------------------
+
+interface Harness {
+  processor: IncomingEmailProcessor;
+  logger: MockLogger;
+  threadDb: MockProxy<ThreadDatabase>;
+  accountDb: MockProxy<AccountDatabase>;
+  processingDb: MockProxy<ProcessingDatabase>;
+  resourceDb: MockProxy<ResourceDatabase>;
+  contentSanitizer: MockProxy<ContentSanitizerClient>;
+  classifier: MockProxy<SignalClassifier>;
+  embeddingGenerator: MockProxy<EmbeddingGenerator>;
+  auroraWriter: MockProxy<MultiClusterAuroraWriter>;
+  threadMatcher: MockProxy<ThreadMatcherPort>;
+  ruleEvaluator: MockProxy<RuleEvaluator>;
+  notifier: MockProxy<Notifier>;
+  retentionService: MockProxy<S3RetentionService>;
+  sqsDispatcher: MockProxy<SqsDispatcher>;
+  schedulerClient: MockProxy<SchedulerClient>;
+  emailContentStore: MockProxy<EmailContentStore>;
+  contentStore: MockProxy<ContentStore>;
+}
+
+function makeHarness(): Harness {
+  const logger = createMockLogger();
+  const threadDb = mock<ThreadDatabase>();
+  const accountDb = mock<AccountDatabase>();
+  const processingDb = mock<ProcessingDatabase>();
+  const resourceDb = mock<ResourceDatabase>();
+  const contentSanitizer = mock<ContentSanitizerClient>();
+  const classifier = mock<SignalClassifier>();
+  const embeddingGenerator = mock<EmbeddingGenerator>();
+  const auroraWriter = mock<MultiClusterAuroraWriter>();
+  const threadMatcher = mock<ThreadMatcherPort>();
+  const ruleEvaluator = mock<RuleEvaluator>();
+  const notifier = mock<Notifier>();
+  const retentionService = mock<S3RetentionService>();
+  const sqsDispatcher = mock<SqsDispatcher>();
+  const schedulerClient = mock<SchedulerClient>();
+  const emailContentStore = mock<EmailContentStore>();
+  const contentStore = mock<ContentStore>();
+
+  accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias()));
+  accountDb.getDomainOwner.mockResolvedValue(ok(makeDomain()));
+  accountDb.getAccount.mockResolvedValue(ok(makeAccount()));
+  accountDb.ensureAlias.mockResolvedValue(ok({ alias: makeAlias(), created: true }));
+  accountDb.incrementStatMetric.mockResolvedValue(ok(undefined));
+  accountDb.getSender.mockResolvedValue(ok(null));
+  accountDb.saveSender.mockResolvedValue(ok(undefined));
+  accountDb.listLabels.mockResolvedValue(ok([]));
+  accountDb.listEnabledRules.mockResolvedValue(ok([]));
+
+  threadDb.getSignalByMessageId.mockResolvedValue(ok(null));
+  threadDb.saveSignal.mockResolvedValue(ok(undefined));
+  threadDb.saveCalendarEventSignal.mockResolvedValue(ok(undefined));
+  threadDb.getThread.mockResolvedValue(ok(null));
+  threadDb.findThreadByGroupingKey.mockResolvedValue(ok(null));
+  threadDb.findSignalByEmailMessageId.mockResolvedValue(ok(null));
+  threadDb.createThread.mockResolvedValue(ok(undefined));
+  threadDb.updateThread.mockResolvedValue(ok(makeThread()));
+
+  processingDb.updateGlobalReputation.mockResolvedValue(ok(undefined));
+  processingDb.suppressAddress.mockResolvedValue(ok({ bounceCount: 1 }));
+
+  resourceDb.saveResource.mockImplementation(async (params) => ok({
+    accountId: params.accountId, threadId: params.threadId, workflow: params.workflow, resourceKey: params.resourceKey,
+    status: "active", expectedResolutionDate: params.expectedResolutionDate, assets: params.assets ?? [],
+    createdAt: TIMESTAMP, updatedAt: TIMESTAMP,
+  } satisfies Resource));
+
+  contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed() }));
+  emailContentStore.createReadUrl.mockResolvedValue("https://presigned-get");
+  contentStore.createContentUploadTicket.mockResolvedValue({ url: "https://presigned-post", fields: {} });
+  contentStore.getContent.mockResolvedValue(new Uint8Array());
+  contentStore.saveIcsContentAsCalendar.mockResolvedValue(undefined);
+
+  classifier.classify.mockResolvedValue(ok(conversation()));
+  embeddingGenerator.generateForModel.mockResolvedValue(ok({ modelId: PRIMARY_MODEL, vector: [0.1, 0.2], dimensions: 2 }));
+  embeddingGenerator.generateForSecondaryClusters.mockResolvedValue([]);
+  auroraWriter.upsertEmbedding.mockResolvedValue(ok(undefined));
+  threadMatcher.findMatch.mockResolvedValue(ok(null));
+  ruleEvaluator.evaluate.mockResolvedValue({ matched: false, dynamicActions: [], warnings: [] });
+  notifier.notifySignal.mockResolvedValue(ok(undefined));
+  retentionService.applyPlanRetention.mockResolvedValue({ s3Key: S3_KEY });
+  sqsDispatcher.sendMessage.mockResolvedValue(ok(undefined));
+  schedulerClient.createFollowupSchedule.mockResolvedValue(ok(undefined));
+  schedulerClient.createRsvpReminderSchedule.mockResolvedValue(ok(undefined));
+
+  const processor = new IncomingEmailProcessor({
+    threadDb,
+    accountDb,
+    processingDb,
+    resourceDb,
+    contentSanitizer,
+    userCodeExecutor: mock<UserCodeExecutorClient>(),
+    classifier,
+    embeddingGenerator,
+    auroraWriter,
+    threadMatcher,
+    ruleEvaluator,
+    logger,
+    notifier,
+    forwardingService: mock<IForwardingService>(),
+    retentionService,
+    replySender: mock<ReplySender>(),
+    sqsDispatcher,
+    draftSendDispatcher: mock<DraftSendDispatch>(),
+    billingHandler: new BillingHandler(),
+    handlerRegistry: mock<HandlerRegistry>(),
+    calendarForwarder: mock<CalendarForwarder>(),
+    schedulerClient,
+    emailContentStore,
+    contentStore,
+    accessService: mock<Pick<AccessService, "listUsers" | "getUserProfile">>(),
+    platformTenantName: "test-platform",
+  });
+
+  return { processor, logger, threadDb, accountDb, processingDb, resourceDb, contentSanitizer, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, retentionService, sqsDispatcher, schedulerClient, emailContentStore, contentStore };
+}
+
+function run(h: Harness, msg: InboundSignalMessage = makeMessage(), receiveCount = 1, opts?: ProcessInboundOptions) {
+  return h.processor.processInbound(msg, receiveCount, opts);
+}
+
+function logCodes(h: Harness, method?: string): string[] {
+  return h.logger.calls
+    .filter(c => method === undefined || c.method === method)
+    .map(c => c.context?.["code"])
+    .filter((c): c is string => typeof c === "string");
+}
+
+function savedEmailSignals(h: Harness): Signal<InboundEmailSignalData>[] {
+  return h.threadDb.saveSignal.mock.calls
+    .map(c => c[0])
+    .filter((s): s is Signal<InboundEmailSignalData> => s.type === "email");
+}
+
+function onlySavedEmailSignal(h: Harness): Signal<InboundEmailSignalData> {
+  const saved = savedEmailSignals(h);
+  expect(saved).toHaveLength(1);
+  return saved[0]!;
+}
+
+function useRules(h: Harness, rules: Array<{ rule: Rule; matched: boolean; dynamicActions?: RuleAction[]; warnings?: string[] }>): void {
+  h.accountDb.listEnabledRules.mockResolvedValue(ok(rules.map(r => r.rule)));
+  h.ruleEvaluator.evaluate.mockImplementation(async (rule) => {
+    const entry = rules.find(r => r.rule.id === rule.id);
+    return { matched: entry?.matched ?? false, dynamicActions: entry?.dynamicActions ?? [], warnings: entry?.warnings ?? [] };
+  });
+}
+
+function expectNoIngestBeyondSave(h: Harness): void {
+  expect(h.threadDb.createThread).not.toHaveBeenCalled();
+  expect(h.threadDb.updateThread).not.toHaveBeenCalled();
+  expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
+  expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
+}
+
+// ===========================================================================
+// 0. Recipient → account resolution
+// ===========================================================================
+
+describe("processInbound — recipient resolution", () => {
+  it("returns the alias lookup error without consulting the domain owner", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(err(dbError("alias lookup down")));
+    const result = await run(h);
+    expect(result.isErr() && result.error.kind).toBe("db_error");
+    expect(h.accountDb.getDomainOwner).not.toHaveBeenCalled();
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+  });
+
+  it("uses the alias's account and never looks up the domain owner when an alias matches", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ accountId: "acct-from-alias" })));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.accountDb.getDomainOwner).not.toHaveBeenCalled();
+    expect(h.accountDb.getAccount).toHaveBeenCalledWith("acct-from-alias");
+  });
+
+  it("looks up the domain owner by the recipient's domain when no alias matches", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    h.accountDb.getDomainOwner.mockResolvedValue(ok(makeDomain({ accountId: "acct-from-domain" })));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.accountDb.getDomainOwner).toHaveBeenCalledWith("example.com");
+    expect(h.accountDb.getAccount).toHaveBeenCalledWith("acct-from-domain");
+  });
+
+  it("returns the domain owner lookup error", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    h.accountDb.getDomainOwner.mockResolvedValue(err(dbError("owner lookup down")));
+    const result = await run(h);
+    expect(result.isErr() && result.error.kind).toBe("db_error");
+  });
+
+  it.each([
+    { label: "no domain owner", owner: null },
+    { label: "soft-deleted domain owner", owner: makeDomain({ status: "deleted" }) },
+  ])("drops the message as no_account_for_recipient when there is $label", async ({ owner }) => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    h.accountDb.getDomainOwner.mockResolvedValue(ok(owner));
+    const result = await run(h, makeMessage({ expectedAccountId: "acct-expected" }));
+    expect(result.isErr() && result.error.kind).toBe("no_account_for_recipient");
+    expect(logCodes(h, "track")).toContain("processor.no_account_for_recipient");
+    expect(h.threadDb.getSignalByMessageId).not.toHaveBeenCalled();
+  });
+
+  it("tracks a mismatch and proceeds with the derived account when expectedAccountId disagrees", async () => {
+    const h = makeHarness();
+    const result = await run(h, makeMessage({ expectedAccountId: "acct-other" }));
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "track")).toContain("processor.account_id_mismatch");
+    expect(h.accountDb.getAccount).toHaveBeenCalledWith(ACCOUNT_ID);
+  });
+
+  it("does not track a mismatch when expectedAccountId agrees", async () => {
+    const h = makeHarness();
+    await run(h, makeMessage({ expectedAccountId: ACCOUNT_ID }));
+    expect(logCodes(h)).not.toContain("processor.account_id_mismatch");
+  });
+
+  it("converts an exception thrown by a collaborator into a db_error and warns", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockRejectedValue(new Error("socket hang up"));
+    const result = await run(h);
+    expect(result.isErr() && result.error.kind).toBe("db_error");
+    expect(logCodes(h, "warn")).toContain("processor.unhandled_exception");
+  });
+});
+
+// ===========================================================================
+// 1. Dedup / retry-resume (current behaviour)
+// ===========================================================================
+
+describe("processInbound — dedup and retry-resume", () => {
+  it("returns the signal lookup error", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(err(dbError("lookup down")));
+    const result = await run(h);
+    expect(result.isErr() && result.error.kind).toBe("db_error");
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+  });
+
+  it("looks up the existing signal by account and compositeMailMessageId", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(h.threadDb.getSignalByMessageId).toHaveBeenCalledWith(ACCOUNT_ID, COMPOSITE_ID);
+  });
+
+  it("skips the lookup entirely under force and runs the full pipeline", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+    const result = await run(h, makeMessage(), 1, { force: true });
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.getSignalByMessageId).not.toHaveBeenCalled();
+    expect(h.contentSanitizer.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("on first delivery with an existing signal, warns dedup_skip and does nothing else", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+    const result = await run(h, makeMessage(), 1);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "warn")).toContain("processor.dedup_skip");
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+    expect(h.threadDb.getThread).not.toHaveBeenCalled();
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([2, 31])("on redelivery %i of a saved active signal, resumes retention, Aurora, and dispatch without re-ingesting", async (receiveCount) => {
+    const h = makeHarness();
+    const saved = makeSavedSignal();
+    const thread = makeThread({ id: "thr-saved" });
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(saved));
+    h.threadDb.getThread.mockResolvedValue(ok(thread));
+    const result = await run(h, makeMessage(), receiveCount);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "info")).toContain("processor.retry_signal_found");
+    expect(h.threadDb.getThread).toHaveBeenCalledWith(ACCOUNT_ID, "thr-saved");
+    expect(h.retentionService.applyPlanRetention).toHaveBeenCalledWith(S3_KEY, expect.anything());
+    expect(h.auroraWriter.upsertEmbedding).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thr-saved", signalId: "sgn-saved", embedding: [0.5, 0.5] }));
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledWith({ signal: saved, thread });
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+    expect(h.classifier.classify).not.toHaveBeenCalled();
+    expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
+  });
+
+  it("on redelivery, does not re-run stats, resource upsert, or calendar processing (diverges from first attempt)", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
+    await run(h, makeMessage(), 2);
+    expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalled();
+    expect(h.resourceDb.saveResource).not.toHaveBeenCalled();
+    expect(h.threadDb.saveCalendarEventSignal).not.toHaveBeenCalled();
+  });
+
+  it("on redelivery, carries skipNotify onto the dispatched side-effect payload", async () => {
+    const h = makeHarness();
+    const saved = makeSavedSignal();
+    const thread = makeThread({ id: "thr-saved" });
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(saved));
+    h.threadDb.getThread.mockResolvedValue(ok(thread));
+    await run(h, makeMessage(), 2, { skipNotify: true });
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledWith({ signal: saved, thread, skipNotify: true });
+  });
+
+  it.each((["block_hidden", "block_reject", "report_violation", "quarantine_visible", "quarantine_hidden"] as const).flatMap(status => [
+    { status, threadIdShape: "null (rule/fallback paths)", threadless: true },
+    { status, threadIdShape: "absent (spoof and pre-classify paths)", threadless: false },
+  ]))(
+    "on redelivery of a saved $status signal with threadId $threadIdShape, fails with 'signal missing threadId on retry' (current bug)",
+    async ({ status, threadless: nullThreadId }) => {
+      const h = makeHarness();
+      const { threadId: _omitted, ...withoutThreadId } = makeSavedSignal({ status });
+      const threadless: Signal<InboundEmailSignalData> = nullThreadId ? { ...withoutThreadId, threadId: null } : withoutThreadId;
+      h.threadDb.getSignalByMessageId.mockResolvedValue(ok(threadless));
+      const result = await run(h, makeMessage(), 2);
+      expect(result.isErr() && result.error.kind).toBe("db_error");
+      expect(result.isErr() && result.error.kind === "db_error" && result.error.message).toBe("signal missing threadId on retry");
+      expect(h.threadDb.getThread).not.toHaveBeenCalled();
+      expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it("on redelivery, returns the thread lookup error", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+    h.threadDb.getThread.mockResolvedValue(err(dbError("thread lookup down")));
+    const result = await run(h, makeMessage(), 2);
+    expect(result.isErr() && result.error.kind).toBe("db_error");
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("on redelivery, fails with 'thread not found on retry' when the thread is missing", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+    h.threadDb.getThread.mockResolvedValue(ok(null));
+    const result = await run(h, makeMessage(), 2);
+    expect(result.isErr() && result.error.kind === "db_error" && result.error.message).toBe("thread not found on retry");
+  });
+
+  it("on redelivery, returns the account lookup error", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
+    h.accountDb.getAccount.mockResolvedValue(err(dbError("account down")));
+    const result = await run(h, makeMessage(), 2);
+    expect(result.isErr() && result.error.kind).toBe("db_error");
+    expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
+  });
+
+  it("on redelivery, fails and does not dispatch when the Aurora upsert fails", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
+    h.auroraWriter.upsertEmbedding.mockResolvedValue(err(dbError("aurora down")));
+    const result = await run(h, makeMessage(), 2);
+    expect(result.isErr()).toBe(true);
+    expect(logCodes(h, "error")).toContain("processor.aurora_upsert_failed");
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("on redelivery, fails when the side-effect dispatch fails", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
+    h.sqsDispatcher.sendMessage.mockResolvedValue(err(dbError("sqs down")));
+    const result = await run(h, makeMessage(), 2);
+    expect(result.isErr()).toBe(true);
+    expect(logCodes(h, "error")).toContain("processor.side_effect_dispatch_failed");
+  });
+
+  it("on redelivery with a null account, still applies retention using the default plan", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
+    h.accountDb.getAccount.mockResolvedValue(ok(null));
+    const result = await run(h, makeMessage(), 2);
+    expect(result.isOk()).toBe(true);
+    expect(h.retentionService.applyPlanRetention).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ===========================================================================
+// 1b. DKIM / DMARC spoof block
+// ===========================================================================
+
+describe("processInbound — DKIM/DMARC spoof block", () => {
+  it.each([
+    { label: "DKIM FAIL", dkimVerdict: "FAIL" as const, dmarcVerdict: "PASS" as const },
+    { label: "DMARC FAIL", dkimVerdict: "PASS" as const, dmarcVerdict: "FAIL" as const },
+    { label: "both FAIL", dkimVerdict: "FAIL" as const, dmarcVerdict: "FAIL" as const },
+  ])("on $label, saves a block_reject stub and stops before the sanitizer", async ({ dkimVerdict, dmarcVerdict }) => {
+    const h = makeHarness();
+    const result = await run(h, makeMessage({ dkimVerdict, dmarcVerdict }));
+    expect(result.isOk()).toBe(true);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal).toMatchObject({
+      signalLookupId: COMPOSITE_ID,
+      accountId: ACCOUNT_ID,
+      status: "block_reject",
+      retentionDuration: "P3M",
+      data: { s3Key: S3_KEY, recipientAddress: RECIPIENT, receivedAt: TIMESTAMP, from: { address: "" }, subject: "", headers: {} },
+    });
+    expect(signal.threadId).toBeUndefined();
+    expect(logCodes(h, "track")).toContain("processor.dkim_dmarc_block");
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, IDEMPOTENCY_KEY);
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+    expect(h.accountDb.getAccount).not.toHaveBeenCalled();
+    expectNoIngestBeyondSave(h);
+  });
+
+  it("does not update global reputation for a spoof block", async () => {
+    const h = makeHarness();
+    await run(h, makeMessage({ dkimVerdict: "FAIL" }));
+    expect(h.processingDb.updateGlobalReputation).not.toHaveBeenCalled();
+  });
+
+  it("does not auto-create the alias for a spoof block", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    await run(h, makeMessage({ dkimVerdict: "FAIL" }));
+    expect(h.accountDb.ensureAlias).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "GRAY", verdict: "GRAY" as const },
+    { label: "PROCESSING_FAILED", verdict: "PROCESSING_FAILED" as const },
+  ])("treats a $label verdict as not spoofed and continues", async ({ verdict }) => {
+    const h = makeHarness();
+    const result = await run(h, makeMessage({ dkimVerdict: verdict, dmarcVerdict: verdict }));
+    expect(result.isOk()).toBe(true);
+    expect(h.contentSanitizer.invoke).toHaveBeenCalledTimes(1);
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+  });
+
+  it("bypasses the spoof block under unsafeSkipDmarc", async () => {
+    const h = makeHarness();
+    const result = await run(h, makeMessage({ dkimVerdict: "FAIL" }), 1, { unsafeSkipDmarc: true });
+    expect(result.isOk()).toBe(true);
+    expect(h.contentSanitizer.invoke).toHaveBeenCalledTimes(1);
+    expect(logCodes(h)).not.toContain("processor.dkim_dmarc_block");
+  });
+
+  it("returns the save error and does not count stats", async () => {
+    const h = makeHarness();
+    h.threadDb.saveSignal.mockResolvedValue(err(dbError("save down")));
+    const result = await run(h, makeMessage({ dkimVerdict: "FAIL" }));
+    expect(result.isErr()).toBe(true);
+    expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalled();
+  });
+
+  it("warns and still succeeds when the stats increment fails", async () => {
+    const h = makeHarness();
+    h.accountDb.incrementStatMetric.mockResolvedValue(err(dbError("stats down")));
+    const result = await run(h, makeMessage({ dkimVerdict: "FAIL" }));
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "warn")).toContain("processor.stats_increment_failed");
+  });
+
+  it("logs an ERROR for the SYSTEM healthcheck account and still blocks", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ accountId: "SYSTEM" })));
+    const result = await run(h, makeMessage({ dkimVerdict: "FAIL" }));
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "error")).toContain("processor.healthcheck_dkim_failure");
+    expect(onlySavedEmailSignal(h).status).toBe("block_reject");
+  });
+});
+
+// ===========================================================================
+// 2. Account load, alias invariant, sanitizer invocation
+// ===========================================================================
+
+describe("processInbound — account, alias invariant, and sanitizer", () => {
+  it("returns the account lookup error before invoking the sanitizer", async () => {
+    const h = makeHarness();
+    h.accountDb.getAccount.mockResolvedValue(err(dbError("account down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+  });
+
+  it("does not call ensureAlias when the alias already exists", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(h.accountDb.ensureAlias).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "no account filtering → system default", filtering: undefined, expected: "quarantine_visible" as UnknownSenderPolicy },
+    { label: "account default policy", filtering: { defaultUnknownSenderPolicy: "block_hidden" as UnknownSenderPolicy }, expected: "block_hidden" as UnknownSenderPolicy },
+  ])("auto-creates the missing alias with $label", async ({ filtering, expected }) => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    h.accountDb.getAccount.mockResolvedValue(ok(makeAccount(filtering ? { filtering } : {})));
+    await run(h);
+    expect(h.accountDb.ensureAlias).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, expected, null);
+  });
+
+  it("counts totalAliases with the '.alias' idempotency suffix when the alias is newly created", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    await run(h);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "totalAliases", 1, `${IDEMPOTENCY_KEY}.alias`);
+  });
+
+  it("does not count totalAliases when ensureAlias found an existing alias", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    h.accountDb.ensureAlias.mockResolvedValue(ok({ alias: makeAlias(), created: false }));
+    await run(h);
+    expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalledWith(ACCOUNT_ID, "totalAliases", 1, expect.anything());
+  });
+
+  it("returns the ensureAlias error before invoking the sanitizer", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    h.accountDb.ensureAlias.mockResolvedValue(err(dbError("alias write down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+  });
+
+  it("warns and continues when the totalAliases stat fails", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    h.accountDb.incrementStatMetric.mockImplementation(async (_a, metric) => metric === "totalAliases" ? err(dbError("stats down")) : ok(undefined));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "warn")).toContain("processor.stats_alias_increment_failed");
+  });
+
+  it("proceeds with defaults when the account record is missing", async () => {
+    const h = makeHarness();
+    h.accountDb.getAccount.mockResolvedValue(ok(null));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.classifier.classify).toHaveBeenCalledWith(expect.objectContaining({ accountTimezone: "UTC", ambiguousDateFormat: "skip" }));
+  });
+
+  it("presigns the raw email read and the extracted-content upload under the account and message prefix", async () => {
+    const h = makeHarness();
+    await run(h);
+    const keyPrefix = `content/accounts/${ACCOUNT_ID}/extracted/${COMPOSITE_ID}/`;
+    expect(h.emailContentStore.createReadUrl).toHaveBeenCalledWith(S3_KEY);
+    expect(h.contentStore.createContentUploadTicket).toHaveBeenCalledWith(keyPrefix, expect.anything());
+    expect(h.contentSanitizer.invoke).toHaveBeenCalledWith(expect.objectContaining({
+      presignedGetUrl: "https://presigned-get",
+      presignedPost: { url: "https://presigned-post", fields: {} },
+      accountId: ACCOUNT_ID,
+      senderEtld1: "",
+      keyPrefix,
+    }));
+  });
+
+  it("returns the sanitizer error before classification", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(err(dbError("sanitizer down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.classifier.classify).not.toHaveBeenCalled();
+    expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
+  });
+
+  it("warns with a reason summary when the sanitizer dropped attachments", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ droppedAttachments: [
+      { filename: "huge.zip", mimeType: "application/zip", sizeBytes: 50_000_000, reason: "too_large" },
+      { filename: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, reason: "upload_failed", detail: "HTTP 403" },
+    ] }) }));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const warn = h.logger.calls.find(c => c.context?.["code"] === "processor.attachments_dropped");
+    expect(warn?.message).toContain("upload_failed: HTTP 403");
+    expect(warn?.message).toContain("1 too_large");
+  });
+});
+
+// ===========================================================================
+// 2a. Inbound DSN (bounce) handling
+// ===========================================================================
+
+describe("processInbound — inbound DSN", () => {
+  const BOUNCE = { action: "failed", status: "5.1.1", finalRecipient: "dead@remote.org" };
+
+  function withBounce(h: Harness, headers: Record<string, string>, bounce: Record<string, string> = BOUNCE): void {
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers, bounce }) }));
+  }
+
+  it("resolving to our calendar RSVP: suppresses the address and drops without saving any signal", async () => {
+    const h = makeHarness();
+    withBounce(h, { "in-reply-to": "<out-001@eu-central-1.amazonses.com>" });
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-cal", signalLookupId: "cal-1", threadId: "thr-1", accountId: ACCOUNT_ID, status: "active", source: "signal", type: "calendar_event" }));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.findSignalByEmailMessageId).toHaveBeenCalledWith(`ACCT#${ACCOUNT_ID}#MSGID#out-001@eu-central-1.amazonses.com`);
+    expect(h.processingDb.suppressAddress).toHaveBeenCalledWith(expect.objectContaining({ address: "dead@remote.org" }));
+    expect(logCodes(h, "info")).toContain("processor.inbound_bounce.calendar_rsvp_dropped");
+    expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
+    expect(h.classifier.classify).not.toHaveBeenCalled();
+  });
+
+  it("resolving to a user-composed send: suppresses and saves a deliverability signal", async () => {
+    const h = makeHarness();
+    withBounce(h, { "in-reply-to": "<out-002@eu-central-1.amazonses.com>" });
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-sent", signalLookupId: "sgn-sent", threadId: "thr-2", accountId: ACCOUNT_ID, status: "sent", source: "user", type: "email" }));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "info")).toContain("processor.inbound_bounce.user_send");
+    const saved = h.threadDb.saveSignal.mock.calls.map(c => c[0]);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ type: "deliverability", threadId: "thr-2", data: { linkedSignalId: "sgn-sent" } });
+    expect(h.classifier.classify).not.toHaveBeenCalled();
+  });
+
+  it("resolving to nothing: suppresses, tracks unmatched, and drops", async () => {
+    const h = makeHarness();
+    withBounce(h, { references: "<a@x> <out-003@eu-central-1.amazonses.com>" });
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.findSignalByEmailMessageId).toHaveBeenCalledWith(`ACCT#${ACCOUNT_ID}#MSGID#out-003@eu-central-1.amazonses.com`);
+    expect(logCodes(h, "track")).toContain("processor.inbound_bounce.unmatched");
+    expect(h.processingDb.suppressAddress).toHaveBeenCalledTimes(1);
+    expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
+  });
+
+  it("with no In-Reply-To or References, skips the GSI3 lookup and drops as unmatched", async () => {
+    const h = makeHarness();
+    withBounce(h, {});
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.findSignalByEmailMessageId).not.toHaveBeenCalled();
+    expect(logCodes(h, "track")).toContain("processor.inbound_bounce.unmatched");
+  });
+
+  it("with no failed recipient in the DSN, suppresses nothing", async () => {
+    const h = makeHarness();
+    withBounce(h, {}, { action: "failed", status: "5.0.0" });
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.processingDb.suppressAddress).not.toHaveBeenCalled();
+  });
+
+  it("prefers originalRecipient over finalRecipient as the suppressed address", async () => {
+    const h = makeHarness();
+    withBounce(h, {}, { action: "failed", status: "5.1.1", originalRecipient: "orig@remote.org", finalRecipient: "final@remote.org" });
+    await run(h);
+    expect(h.processingDb.suppressAddress).toHaveBeenCalledWith(expect.objectContaining({ address: "orig@remote.org" }));
+  });
+
+  it("returns the GSI3 lookup error", async () => {
+    const h = makeHarness();
+    withBounce(h, { "in-reply-to": "<out-004@eu-central-1.amazonses.com>" });
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(err(dbError("gsi3 down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.processingDb.suppressAddress).not.toHaveBeenCalled();
+  });
+
+  it("returns the suppression error", async () => {
+    const h = makeHarness();
+    withBounce(h, {});
+    h.processingDb.suppressAddress.mockResolvedValue(err(dbError("suppress down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+  });
+});
+
+// ===========================================================================
+// 2b. Explicit per-sender policy — pre-classify fast path
+// ===========================================================================
+
+describe("processInbound — explicit sender policy (pre-classify)", () => {
+  it("looks up the sender by the alias and the From address's eTLD+1", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(h.accountDb.getSender).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1);
+  });
+
+  it("returns the sender lookup error before classification", async () => {
+    const h = makeHarness();
+    h.accountDb.getSender.mockResolvedValue(err(dbError("sender down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.classifier.classify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { policy: "block_hidden" as const, metric: "blocked" },
+    { policy: "block_reject" as const, metric: "blocked" },
+    { policy: "report_violation" as const, metric: "reported" },
+  ])("a $policy sender is saved as $policy, counted as $metric, and never classified", async ({ policy, metric }) => {
+    const h = makeHarness();
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender(policy)));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal).toMatchObject({
+      signalLookupId: COMPOSITE_ID,
+      status: policy,
+      retentionDuration: "P3M",
+      gsi3pk: `ACCT#${ACCOUNT_ID}#MSGID#origin-001@sender.org`,
+      data: { from: { address: SENDER, name: "Sender" }, subject: "Characterization subject", s3Key: S3_KEY, recipientAddress: RECIPIENT },
+    });
+    expect(signal.threadId).toBeUndefined();
+    expect(logCodes(h, "track")).toContain("processor.sender_block_early");
+    expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, policy);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, IDEMPOTENCY_KEY);
+    expect(h.classifier.classify).not.toHaveBeenCalled();
+    expect(h.embeddingGenerator.generateForModel).not.toHaveBeenCalled();
+    expectNoIngestBeyondSave(h);
+  });
+
+  it("omits gsi3pk on the blocked signal when the message has no Message-ID header", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: {} }) }));
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_reject")));
+    await run(h);
+    expect(onlySavedEmailSignal(h).gsi3pk).toBeUndefined();
+  });
+
+  it("an 'allow' sender is not blocked and proceeds to classification", async () => {
+    const h = makeHarness();
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("allow")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.classifier.classify).toHaveBeenCalledTimes(1);
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+  });
+
+  it("ignores a sender record when the recipient had no alias (record is inert)", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    h.accountDb.getAccount.mockResolvedValue(ok(makeAccount({ filtering: { defaultUnknownSenderPolicy: "allow_all" } })));
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_reject")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+  });
+
+  it("returns the save error without updating reputation", async () => {
+    const h = makeHarness();
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_reject")));
+    h.threadDb.saveSignal.mockResolvedValue(err(dbError("save down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.processingDb.updateGlobalReputation).not.toHaveBeenCalled();
+    expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, IDEMPOTENCY_KEY);
+  });
+
+  it("warns and still succeeds when the reputation update fails", async () => {
+    const h = makeHarness();
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_reject")));
+    h.processingDb.updateGlobalReputation.mockResolvedValue(err(dbError("reputation down")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "warn")).toContain("processor.reputation_update_failed");
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, IDEMPOTENCY_KEY);
+  });
+
+  it("warns and still succeeds when the stats increment fails", async () => {
+    const h = makeHarness();
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_reject")));
+    h.accountDb.incrementStatMetric.mockResolvedValue(err(dbError("stats down")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "warn")).toContain("processor.stats_increment_failed");
+  });
+});
+
+// ===========================================================================
+// 3–4. Classification inputs and fallbacks
+// ===========================================================================
+
+describe("processInbound — classification", () => {
+  it("passes account labels and their apply instructions to the classifier", async () => {
+    const h = makeHarness();
+    const labels: Label[] = [
+      { id: "l1", accountId: ACCOUNT_ID, name: "billing", applyInstruction: "invoices", createdAt: TIMESTAMP },
+      { id: "l2", accountId: ACCOUNT_ID, name: "travel", applyInstruction: "flights", createdAt: TIMESTAMP },
+    ];
+    h.accountDb.listLabels.mockResolvedValue(ok(labels));
+    await run(h);
+    expect(h.classifier.classify).toHaveBeenCalledWith(expect.objectContaining({
+      allowedLabels: ["billing", "travel"],
+      labelInstructions: { billing: "invoices", travel: "flights" },
+    }));
+  });
+
+  it("classifies with no labels when the label lookup fails", async () => {
+    const h = makeHarness();
+    h.accountDb.listLabels.mockResolvedValue(err(dbError("labels down")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.classifier.classify).toHaveBeenCalledWith(expect.objectContaining({ allowedLabels: [], labelInstructions: {} }));
+  });
+
+  it("passes only relevant headers plus the <html lang> as x-html-lang", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({
+      headers: { "content-language": "de", "x-mailer": "spam-cannon", "message-id": "<m@x>" },
+      htmlBody: `<html lang="de-CH"><body><p>Hallo</p></body></html>`,
+    }) }));
+    await run(h);
+    const input = h.classifier.classify.mock.calls[0]![0];
+    expect(input.headers).toEqual({ "content-language": "de", "x-html-lang": "de-CH" });
+  });
+
+  it("passes the message identity, sender, recipients, timestamp and account settings", async () => {
+    const h = makeHarness();
+    h.accountDb.getAccount.mockResolvedValue(ok(makeAccount({ ambiguousDateFormat: "day_then_month" })));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ links: [{ url: "https://x.example/a", text: "a" }] }) }));
+    await run(h);
+    expect(h.classifier.classify).toHaveBeenCalledWith(expect.objectContaining({
+      from: SENDER,
+      to: [RECIPIENT],
+      subject: "Characterization subject",
+      receivedAt: TIMESTAMP,
+      signalId: COMPOSITE_ID,
+      accountId: ACCOUNT_ID,
+      accountTimezone: "Europe/Zurich",
+      ambiguousDateFormat: "day_then_month",
+      extractedLinks: [{ url: "https://x.example/a", text: "a" }],
+    }));
+  });
+
+  it("classifies the HTML-stripped body when an HTML body exists", async () => {
+    const h = makeHarness();
+    await run(h);
+    const input = h.classifier.classify.mock.calls[0]![0];
+    expect(input.body).not.toContain("<p>");
+    expect(input.body).toContain("Hello world");
+  });
+
+  it("classifies the text body when there is no HTML body", async () => {
+    const h = makeHarness();
+    const { htmlBody: _omitted, ...textOnly } = makeParsed({ textBody: "Plain only" });
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: textOnly }));
+    await run(h);
+    expect(h.classifier.classify.mock.calls[0]![0].body).toBe("Plain only");
+  });
+
+  it("falls back to the 'unspecified' workflow when classification fails", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(err(classificationError(new Error("bedrock throttled"))));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const warn = h.logger.calls.find(c => c.context?.["code"] === "processor.classification_fallback");
+    expect(warn?.message).toContain("bedrock throttled");
+    expect(onlySavedEmailSignal(h).data.workflow).toBe("unspecified");
+  });
+
+  it.each([
+    { label: "alias only in CC", to: [{ address: "other@remote.org" }], cc: [{ address: RECIPIENT }], expected: false },
+    { label: "alias in To", to: [{ address: RECIPIENT }], cc: [], expected: true },
+    { label: "alias in To with different case", to: [{ address: "USER@Example.com" }], cc: [], expected: true },
+  ])("requiresReply on a conversation is $expected when $label", async ({ to, cc, expected }) => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ to, cc }) }));
+    h.classifier.classify.mockResolvedValue(ok(conversation({ workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: true } })));
+    await run(h);
+    expect(onlySavedEmailSignal(h).data.workflowData).toMatchObject({ requiresReply: expected });
+  });
+});
+
+// ===========================================================================
+// 5. Embeddings and the SYSTEM override
+// ===========================================================================
+
+describe("processInbound — embeddings", () => {
+  it("generates the primary embedding with the primary cluster's model", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(h.embeddingGenerator.generateForModel).toHaveBeenCalledWith(expect.any(String), PRIMARY_MODEL);
+  });
+
+  it("fails hard with an ERROR when the primary embedding fails, before thread matching", async () => {
+    const h = makeHarness();
+    h.embeddingGenerator.generateForModel.mockResolvedValue(err(bedrockError(PRIMARY_MODEL, new Error("bedrock down"))));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(logCodes(h, "error")).toContain("embedding.primary_failed");
+    expect(h.threadMatcher.findMatch).not.toHaveBeenCalled();
+    expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
+  });
+
+  it("stores only the primary vector when there are no secondary clusters", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(onlySavedEmailSignal(h).data.embeddings).toEqual({ [PRIMARY_MODEL]: [0.1, 0.2] });
+  });
+
+  it("stores successful secondary vectors and warns for failed ones", async () => {
+    const h = makeHarness();
+    h.embeddingGenerator.generateForSecondaryClusters.mockResolvedValue([
+      ok({ modelId: "secondary-ok", vector: [0.9], dimensions: 1 }),
+      err(bedrockError("secondary-bad", new Error("throttled"))),
+    ]);
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(onlySavedEmailSignal(h).data.embeddings).toEqual({ [PRIMARY_MODEL]: [0.1, 0.2], "secondary-ok": [0.9] });
+    expect(logCodes(h, "warn")).toContain("embedding.secondary_failed");
+  });
+
+  it("forces the healthcheck workflow for the SYSTEM account and skips S3 retention", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ accountId: "SYSTEM" })));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal.data.workflow).toBe("healthcheck");
+    expect(signal.data.workflowData).toEqual({ workflow: "healthcheck" });
+    expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
+  });
+});
+
+// ===========================================================================
+// 6. Thread matching tiers
+// ===========================================================================
+
+describe("processInbound — thread matching", () => {
+  it("creates a new thread whose id is derived from the signal id when no tier matches", async () => {
+    const h = makeHarness();
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const signal = onlySavedEmailSignal(h);
+    const created = h.threadDb.createThread.mock.calls[0]![0];
+    expect(created.id).toBe(deriveThreadIdFromSignalId(signal.id));
+    expect(signal.threadId).toBe(created.id);
+    expect(created).toMatchObject({ accountId: ACCOUNT_ID, status: "active", lastSignalAt: TIMESTAMP, recipientAddress: RECIPIENT, sender: { address: SENDER, name: "Sender" }, subject: "Characterization subject", urgency: "normal", retentionDuration: "P1Y" });
+    expect(h.threadDb.updateThread).not.toHaveBeenCalled();
+    expect(logCodes(h, "info")).toContain("processor.thread_created");
+  });
+
+  it("uses forceSignalId as the signal id and derives the thread id from it", async () => {
+    const h = makeHarness();
+    const forced = "sgn-0000000000000000000000abc";
+    await run(h, makeMessage(), 1, { force: true, forceSignalId: forced });
+    const signal = onlySavedEmailSignal(h);
+    expect(signal.id).toBe(forced);
+    expect(h.threadDb.createThread.mock.calls[0]![0].id).toBe(deriveThreadIdFromSignalId(forced));
+  });
+
+  it("does not look up a grouping key for a workflow without one (conversation)", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(h.threadDb.findThreadByGroupingKey).not.toHaveBeenCalled();
+  });
+
+  it("matches by grouping key for a keyed workflow and updates that thread", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(notice()));
+    const matched = makeThread({ id: "thr-gk", workflow: "notice" });
+    h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(matched));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.findThreadByGroupingKey).toHaveBeenCalledWith(ACCOUNT_ID, `${RECIPIENT}:notice:${SENDER_ETLD1}`);
+    expect(h.threadDb.createThread).not.toHaveBeenCalled();
+    expect(h.threadDb.updateThread).toHaveBeenCalledWith(ACCOUNT_ID, "thr-gk", "active", TIMESTAMP, expect.anything());
+    expect(onlySavedEmailSignal(h).threadId).toBe("thr-gk");
+  });
+
+  it("stores the grouping key on a newly created keyed thread", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(notice()));
+    await run(h);
+    expect(h.threadDb.createThread.mock.calls[0]![0].groupingKey).toBe(`${RECIPIENT}:notice:${SENDER_ETLD1}`);
+  });
+
+  it("treats a grouping key lookup error as a miss", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(notice()));
+    h.threadDb.findThreadByGroupingKey.mockResolvedValue(err(dbError("gk down")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.createThread).toHaveBeenCalledTimes(1);
+  });
+
+  it("matches by In-Reply-To through GSI3 and the referenced signal's thread", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-1@remote.org> <other@remote.org>" } }) }));
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-parent", signalLookupId: "ses-parent", threadId: "thr-irt", accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" }));
+    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-irt" })));
+    await run(h);
+    expect(h.threadDb.findSignalByEmailMessageId).toHaveBeenCalledWith(`ACCT#${ACCOUNT_ID}#MSGID#parent-1@remote.org`);
+    expect(h.threadDb.getThread).toHaveBeenCalledWith(ACCOUNT_ID, "thr-irt");
+    expect(onlySavedEmailSignal(h).threadId).toBe("thr-irt");
+  });
+
+  it("skips the In-Reply-To lookup when the header has no <msg-id>", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "garbage" } }) }));
+    await run(h);
+    expect(h.threadDb.findSignalByEmailMessageId).not.toHaveBeenCalled();
+  });
+
+  it("treats a referenced signal with no thread as an In-Reply-To miss", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-2@remote.org>" } }) }));
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-q", signalLookupId: "ses-q", accountId: ACCOUNT_ID, status: "quarantine_visible", source: "email", type: "email" }));
+    await run(h);
+    expect(h.threadDb.getThread).not.toHaveBeenCalled();
+    expect(h.threadDb.createThread).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: "GSI3 lookup error", code: "processor.in_reply_to.gsi3_error", gsi3Fails: true },
+    { label: "thread fetch error", code: "processor.in_reply_to.thread_fetch_error", gsi3Fails: false },
+  ])("warns and treats an In-Reply-To $label as a miss", async ({ code, gsi3Fails }) => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-3@remote.org>" } }) }));
+    if (gsi3Fails) {
+      h.threadDb.findSignalByEmailMessageId.mockResolvedValue(err(dbError("gsi3 down")));
+    } else {
+      h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-p", signalLookupId: "ses-p", threadId: "thr-p", accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" }));
+      h.threadDb.getThread.mockResolvedValue(err(dbError("thread down")));
+    }
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "warn")).toContain(code);
+    expect(h.threadDb.createThread).toHaveBeenCalledTimes(1);
+  });
+
+  it("searches similarity with the account, recipient, and primary vector, and updates the matched thread", async () => {
+    const h = makeHarness();
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-sim" })));
+    await run(h);
+    expect(h.threadMatcher.findMatch).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, [0.1, 0.2], undefined);
+    expect(h.threadDb.updateThread).toHaveBeenCalledWith(ACCOUNT_ID, "thr-sim", "active", TIMESTAMP, expect.anything());
+  });
+
+  it("warns and treats a similarity search error as a miss", async () => {
+    const h = makeHarness();
+    h.threadMatcher.findMatch.mockResolvedValue(err(dbError("aurora down")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "warn")).toContain("processor.thread_matcher.similarity_search_failed");
+    expect(h.threadDb.createThread).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: "grouping key beats In-Reply-To and similarity", gk: "thr-a", irt: "thr-b", sim: "thr-c", expected: "thr-a" },
+    { label: "In-Reply-To beats similarity", gk: null, irt: "thr-b", sim: "thr-c", expected: "thr-b" },
+  ])("selects by tier priority: $label, and tracks the discrepancy", async ({ gk, irt, sim, expected }) => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(notice()));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-4@remote.org>" } }) }));
+    h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(gk ? makeThread({ id: gk }) : null));
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-p", signalLookupId: "ses-p", threadId: irt, accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" }));
+    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: irt })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: sim })));
+    await run(h);
+    expect(onlySavedEmailSignal(h).threadId).toBe(expected);
+    expect(logCodes(h, "track")).toContain("processor.thread_match_discrepancy");
+  });
+
+  it("does not track a discrepancy when every matching tier agrees", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(notice()));
+    h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(makeThread({ id: "thr-same" })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-same" })));
+    await run(h);
+    expect(logCodes(h)).not.toContain("processor.thread_match_discrepancy");
+  });
+});
+
+// ===========================================================================
+// 7–8. Thread shell labels
+// ===========================================================================
+
+describe("processInbound — thread labels", () => {
+  it("adds system:sender:untrusted when the sender is neither allowed nor covered by allow_all", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    useRules(h, [{ rule: makeRule("r-approve", [{ type: "approve_sender" }]), matched: true }]);
+    await run(h);
+    expect(h.threadDb.createThread.mock.calls[0]![0].labels).toContain("system:sender:untrusted");
+  });
+
+  it("does not add system:sender:untrusted for an explicitly allowed sender", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("allow")));
+    await run(h);
+    expect(h.threadDb.createThread.mock.calls[0]![0].labels).not.toContain("system:sender:untrusted");
+  });
+
+  it("merges classifier labels into the thread", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(conversation({ labels: ["billing"] })));
+    await run(h);
+    expect(h.threadDb.createThread.mock.calls[0]![0].labels).toContain("billing");
+  });
+
+  it.each([
+    { header: "x-forwarded-to", value: "Original <orig@forward.org>" },
+    { header: "X-Original-To", value: "orig@forward.org" },
+    { header: "resent-to", value: "orig@forward.org, other@x.org" },
+  ])("labels a forwarded message original:<address> from $header", async ({ header, value }) => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { [header]: value } }) }));
+    await run(h);
+    expect(h.threadDb.createThread.mock.calls[0]![0].labels).toContain("original:orig@forward.org");
+  });
+
+  it("adds system:replied when the matched thread has sent messages", async () => {
+    const h = makeHarness();
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-sent", sentMessageIds: ["<sent-1@x>"] })));
+    await run(h);
+    expect(h.threadDb.updateThread.mock.calls[0]![4].labels).toContain("system:replied");
+  });
+
+  it("keeps labels already on the matched thread without duplicating them", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(conversation({ labels: ["billing"] })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-l", labels: ["billing", "custom"] })));
+    await run(h);
+    const fields = h.threadDb.updateThread.mock.calls[0]![4];
+    expect(fields.labels ?? ["billing", "custom"]).toEqual(["billing", "custom"]);
+  });
+});
+
+// ===========================================================================
+// 10. Rules → outcome
+// ===========================================================================
+
+describe("processInbound — rules and outcome", () => {
+  it("returns the rule listing error", async () => {
+    const h = makeHarness();
+    h.accountDb.listEnabledRules.mockResolvedValue(err(dbError("rules down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
+  });
+
+  it("evaluates every enabled rule against the signal shell and thread", async () => {
+    const h = makeHarness();
+    useRules(h, [
+      { rule: makeRule("r1", [{ type: "assign_label", value: "one" }]), matched: false },
+      { rule: makeRule("r2", [{ type: "assign_label", value: "two" }]), matched: false },
+    ]);
+    await run(h);
+    expect(h.ruleEvaluator.evaluate).toHaveBeenCalledTimes(2);
+    expect(h.ruleEvaluator.evaluate.mock.calls[0]![1]).toMatchObject({ isMatchedThread: false, signal: { status: "active" } });
+  });
+
+  it.each([
+    { action: "block_reject" as const, metric: "blocked" },
+    { action: "block_hidden" as const, metric: "blocked" },
+  ])("a matched $action rule saves a blocked signal with its matchedRules and creates no thread", async ({ action, metric }) => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-block", [{ type: action }]), matched: true }]);
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal).toMatchObject({ status: action, retentionDuration: "P3M", data: { matchedRules: [{ ruleId: "r-block", statusChange: action }] } });
+    expect(signal.threadId).toBeNull();
+    expect(logCodes(h, "track")).toContain("processor.rule_block");
+    expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, action);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, IDEMPOTENCY_KEY);
+    expectNoIngestBeyondSave(h);
+  });
+
+  it("the first status-changing rule wins", async () => {
+    const h = makeHarness();
+    useRules(h, [
+      { rule: makeRule("r-hide", [{ type: "block_hidden" }]), matched: true },
+      { rule: makeRule("r-reject", [{ type: "block_reject" }]), matched: true },
+    ]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("block_hidden");
+  });
+
+  it("drops a later rule whose only contribution is a redundant status change from matchedRules", async () => {
+    const h = makeHarness();
+    useRules(h, [
+      { rule: makeRule("r-hide", [{ type: "block_hidden" }]), matched: true },
+      { rule: makeRule("r-reject", [{ type: "block_reject" }]), matched: true },
+    ]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).data.matchedRules?.map(r => r.ruleId)).toEqual(["r-hide"]);
+  });
+
+  it("returns the blocked-signal save error", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]);
+    h.threadDb.saveSignal.mockResolvedValue(err(dbError("save down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.processingDb.updateGlobalReputation).not.toHaveBeenCalled();
+  });
+
+  it("skipAllMatchedRuleStatusActions neutralizes a block rule and the signal goes active", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]);
+    await run(h, makeMessage(), 1, { force: true, skipAllMatchedRuleStatusActions: true });
+    const signal = onlySavedEmailSignal(h);
+    expect(signal.status).toBe("active");
+    expect(h.threadDb.createThread).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { action: "quarantine_visible" as const },
+    { action: "quarantine_hidden" as const },
+  ])("a matched $action rule saves a quarantined signal, notifies with a null thread, and creates no thread", async ({ action }) => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-q", [{ type: action }]), matched: true }]);
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal).toMatchObject({ status: action, retentionDuration: "P3M", data: { matchedRules: [{ ruleId: "r-q" }] } });
+    expect(signal.threadId).toBeNull();
+    expect(h.notifier.notifySignal).toHaveBeenCalledWith(ACCOUNT_ID, null, signal, "normal", "new_signal");
+    expect(logCodes(h, "info")).toContain("processor.quarantine");
+    expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, action);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "quarantined", 1, IDEMPOTENCY_KEY);
+    expectNoIngestBeyondSave(h);
+  });
+
+  it("notifies a quarantined signal with the rule-set urgency", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-q", [{ type: "quarantine_visible" }, { type: "set_urgency", value: "high" }]), matched: true }]);
+    await run(h);
+    expect(h.notifier.notifySignal).toHaveBeenCalledWith(ACCOUNT_ID, null, expect.anything(), "high", "new_signal");
+  });
+
+  it.each([
+    { label: "a suppress_notification rule", actions: [{ type: "quarantine_visible" }, { type: "suppress_notification" }] as RuleAction[], opts: undefined },
+    { label: "opts.skipNotify", actions: [{ type: "quarantine_visible" }] as RuleAction[], opts: { skipNotify: true } },
+  ])("does not notify a quarantined signal under $label", async ({ actions, opts }) => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-q", actions), matched: true }]);
+    await run(h, makeMessage(), 1, opts);
+    expect(h.notifier.notifySignal).not.toHaveBeenCalled();
+  });
+
+  it("tracks and still succeeds when the quarantine notification returns an error", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-q", [{ type: "quarantine_visible" }]), matched: true }]);
+    h.notifier.notifySignal.mockResolvedValue(err(dbError("push down")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "track")).toContain("processor.quarantine.notify_failed");
+  });
+
+  it("logs an ERROR and still succeeds when the quarantine notification throws", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-q", [{ type: "quarantine_visible" }]), matched: true }]);
+    h.notifier.notifySignal.mockRejectedValue(new Error("boom"));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "error")).toContain("processor.quarantine.notify_error");
+  });
+
+  it("returns the quarantined-signal save error and does not notify", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-q", [{ type: "quarantine_visible" }]), matched: true }]);
+    h.threadDb.saveSignal.mockResolvedValue(err(dbError("save down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.notifier.notifySignal).not.toHaveBeenCalled();
+  });
+
+  it("approve_sender overrides quarantine: the signal goes active and the sender is saved as allow", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    useRules(h, [
+      { rule: makeRule("r-approve", [{ type: "approve_sender" }]), matched: true },
+      { rule: makeRule("r-q", [{ type: "quarantine_visible" }]), matched: true },
+    ]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+    expect(h.accountDb.saveSender).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "allow");
+    expect(h.notifier.notifySignal).not.toHaveBeenCalled();
+  });
+
+  it("an archive rule creates the new thread as archived", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-archive", [{ type: "archive" }]), matched: true }]);
+    await run(h);
+    expect(h.threadDb.createThread.mock.calls[0]![0].status).toBe("archived");
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+  });
+
+  it("an archive rule archives a matched thread", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-archive", [{ type: "archive" }]), matched: true }]);
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-arch" })));
+    await run(h);
+    expect(h.threadDb.updateThread).toHaveBeenCalledWith(ACCOUNT_ID, "thr-arch", "archived", TIMESTAMP, expect.anything());
+  });
+
+  it("assign_label rules add their labels to the thread", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-label", [{ type: "assign_label", value: "vip" }]), matched: true }]);
+    await run(h);
+    expect(h.threadDb.createThread.mock.calls[0]![0].labels).toContain("vip");
+    expect(onlySavedEmailSignal(h).data.matchedRules?.[0]).toMatchObject({ ruleId: "r-label", labelsAdded: ["vip"] });
+  });
+
+  it("dynamic actions returned by the evaluator are applied alongside static ones", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-dyn", []), matched: true, dynamicActions: [{ type: "assign_label", value: "dynamic" }] }]);
+    await run(h);
+    expect(h.threadDb.createThread.mock.calls[0]![0].labels).toContain("dynamic");
+  });
+
+  it("the first set_urgency rule wins and sets both the signal and a new thread's urgency", async () => {
+    const h = makeHarness();
+    useRules(h, [
+      { rule: makeRule("r-high", [{ type: "set_urgency", value: "high" }]), matched: true },
+      { rule: makeRule("r-low", [{ type: "set_urgency", value: "low" }]), matched: true },
+    ]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).data.urgency).toBe("high");
+    expect(h.threadDb.createThread.mock.calls[0]![0].urgency).toBe("high");
+  });
+
+  it("a set_urgency rule does not change a matched thread's urgency (only the signal's)", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-high", [{ type: "set_urgency", value: "high" }]), matched: true }]);
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-u", urgency: "low" })));
+    await run(h);
+    expect(onlySavedEmailSignal(h).data.urgency).toBe("high");
+    expect(h.threadDb.updateThread.mock.calls[0]![4].urgency).toBeUndefined();
+  });
+
+  it("a signal on a matched thread with no urgency rule inherits the thread's urgency", async () => {
+    const h = makeHarness();
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-u", urgency: "critical" })));
+    await run(h);
+    expect(onlySavedEmailSignal(h).data.urgency).toBe("critical");
+  });
+
+  it("the last assign_workflow rule sets the saved signal's workflow", async () => {
+    const h = makeHarness();
+    useRules(h, [
+      { rule: makeRule("r-w1", [{ type: "assign_workflow", value: "crm" }]), matched: true },
+      { rule: makeRule("r-w2", [{ type: "assign_workflow", value: "content" }]), matched: true },
+    ]);
+    await run(h);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal.data.workflow).toBe("content");
+    expect(signal.data.workflowData).toEqual({ workflow: "content" });
+  });
+
+  it("saves an invalid_rule_function signal and warns when the evaluator reports warnings", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-warn", [{ type: "assign_label", value: "x" }]), matched: true, warnings: ["bad action"] }]);
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "warn")).toContain("processor.rule.invalid_dynamic_actions");
+    const invalid = h.threadDb.saveSignal.mock.calls.map(c => c[0]).find(s => s.type === "invalid_rule_function");
+    expect(invalid).toMatchObject({ retentionDuration: "P90D", data: { resourceName: "Rule r-warn", issue: "bad action" } });
+  });
+});
+
+// ===========================================================================
+// 10b. Unknown-sender fallback (applies only to system:sender:untrusted threads with no rule status)
+// ===========================================================================
+
+describe("processInbound — unknown-sender fallback", () => {
+  it.each([
+    { policy: "block_hidden" as const, status: "block_hidden", sr00Action: "block_hidden" },
+    { policy: "block_reject" as const, status: "block_reject", sr00Action: "block_reject" },
+    { policy: "report_violation" as const, status: "report_violation", sr00Action: "block_reject" },
+    { policy: "quarantine_visible" as const, status: "quarantine_visible", sr00Action: "quarantine_visible" },
+    { policy: "quarantine_hidden" as const, status: "quarantine_hidden", sr00Action: "quarantine_hidden" },
+  ])("alias policy $policy dispositions an untrusted sender as $status with SR-00 action $sr00Action", async ({ policy, status, sr00Action }) => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: policy })));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal.status).toBe(status);
+    expect(signal.data.matchedRules).toEqual([expect.objectContaining({ ruleId: "SR-00", actions: [{ type: sr00Action }], statusChange: status })]);
+    expect(signal.data.matchedRules?.[0]?.text).toContain(`alias ${RECIPIENT} policy: ${policy}`);
+    expect(h.threadDb.createThread).not.toHaveBeenCalled();
+    // The policy fallback is not a matched rule — the rule-block log must not fire for it.
+    expect(logCodes(h, "track")).not.toContain("processor.rule_block");
+  });
+
+  it("uses the account default when there is no alias, and labels SR-00 as the account default", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    h.accountDb.getAccount.mockResolvedValue(ok(makeAccount({ filtering: { defaultUnknownSenderPolicy: "quarantine_hidden" } })));
+    await run(h);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal.status).toBe("quarantine_hidden");
+    expect(signal.data.matchedRules?.[0]?.text).toContain("account default policy: quarantine_hidden");
+  });
+
+  it("falls back to the system default (quarantine_visible) with no alias and no account default", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(null));
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("quarantine_visible");
+  });
+
+  it("does not apply the fallback when a rule already set a status", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "block_reject" })));
+    useRules(h, [{ rule: makeRule("r-q", [{ type: "quarantine_visible" }]), matched: true }]);
+    await run(h);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal.status).toBe("quarantine_visible");
+    expect(signal.data.matchedRules?.map(r => r.ruleId)).toEqual(["r-q"]);
+  });
+
+  it("does not apply the fallback under skipAllMatchedRuleStatusActions", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "block_reject" })));
+    await run(h, makeMessage(), 1, { force: true, skipAllMatchedRuleStatusActions: true });
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+  });
+
+  it("allow_all admits the sender and records an allow sender entry", async () => {
+    const h = makeHarness();
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+    expect(h.accountDb.saveSender).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "allow");
+  });
+
+  it("allow_all does not overwrite an existing sender record", async () => {
+    const h = makeHarness();
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("allow")));
+    await run(h);
+    expect(h.accountDb.saveSender).not.toHaveBeenCalled();
+  });
+
+  it("returns the sender-approval save error before saving the thread", async () => {
+    const h = makeHarness();
+    h.accountDb.saveSender.mockResolvedValue(err(dbError("sender write down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.threadDb.createThread).not.toHaveBeenCalled();
+  });
+
+  it("still quarantines an explicitly allowed sender when the matched thread carries a stale system:sender:untrusted label", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("allow")));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-stale", labels: ["system:sender:untrusted"] })));
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("quarantine_visible");
+  });
+});
+
+// ===========================================================================
+// 11. Active persistence — thread write then signal write
+// ===========================================================================
+
+describe("processInbound — active thread and signal persistence", () => {
+  it("saves the active signal after the thread, with threadId, matchedRules, urgency and embeddings", async () => {
+    const h = makeHarness();
+    const order: string[] = [];
+    h.threadDb.createThread.mockImplementation(async () => { order.push("thread"); return ok(undefined); });
+    h.threadDb.saveSignal.mockImplementation(async () => { order.push("signal"); return ok(undefined); });
+    await run(h);
+    expect(order).toEqual(["thread", "signal"]);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal).toMatchObject({
+      signalLookupId: COMPOSITE_ID,
+      accountId: ACCOUNT_ID,
+      status: "active",
+      source: "email",
+      type: "email",
+      retentionDuration: "P1Y",
+      gsi3pk: `ACCT#${ACCOUNT_ID}#MSGID#origin-001@sender.org`,
+      data: { s3Key: S3_KEY, recipientAddress: RECIPIENT, receivedAt: TIMESTAMP, urgency: "normal", matchedRules: [], workflow: "conversation" },
+    });
+  });
+
+  it("on a matched thread, reactivates it and sends the changed and denormalized fields", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(conversation({ summary: "New summary", labels: ["billing"] })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-m", status: "archived", workflow: "crm", retentionDuration: "P3M" })));
+    await run(h);
+    const [accountId, id, status, lastSignalAt, fields] = h.threadDb.updateThread.mock.calls[0]!;
+    expect([accountId, id, status, lastSignalAt]).toEqual([ACCOUNT_ID, "thr-m", "active", TIMESTAMP]);
+    expect(fields).toMatchObject({
+      summary: "New summary",
+      workflow: "conversation",
+      retentionDuration: "P1Y",
+      labels: ["billing"],
+      sender: { address: SENDER, name: "Sender" },
+      recipientAddress: RECIPIENT,
+      subject: "Characterization subject",
+    });
+    expect(fields.followupAt).toBeUndefined();
+  });
+
+  it("omits unchanged fields from the matched-thread update", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(conversation({ summary: "Earlier summary" })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-m", retentionDuration: "P1Y" })));
+    await run(h);
+    const fields = h.threadDb.updateThread.mock.calls[0]![4];
+    expect(fields.summary).toBeUndefined();
+    expect(fields.workflow).toBeUndefined();
+    expect(fields.retentionDuration).toBeUndefined();
+    expect(fields.labels).toBeUndefined();
+  });
+
+  it("clears followupAt when new mail reactivates a snoozed (archived) thread", async () => {
+    const h = makeHarness();
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-snz", status: "archived", followupAt: "2030-01-01T00:00:00Z" })));
+    await run(h);
+    expect(h.threadDb.updateThread.mock.calls[0]![4].followupAt).toBe("");
+  });
+
+  it("does not clear followupAt on an already-active thread", async () => {
+    const h = makeHarness();
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-fa", status: "active", followupAt: "2030-01-01T00:00:00Z" })));
+    await run(h);
+    expect(h.threadDb.updateThread.mock.calls[0]![4].followupAt).toBeUndefined();
+  });
+
+  it.each([
+    { label: "createThread", matched: false },
+    { label: "updateThread", matched: true },
+  ])("returns the $label error without saving the signal", async ({ matched }) => {
+    const h = makeHarness();
+    if (matched) {
+      h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread()));
+      h.threadDb.updateThread.mockResolvedValue(err(dbError("thread write down")));
+    } else {
+      h.threadDb.createThread.mockResolvedValue(err(dbError("thread write down")));
+    }
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
+  });
+
+  it("returns the signal save error before stats, retention, Aurora and dispatch", async () => {
+    const h = makeHarness();
+    h.threadDb.saveSignal.mockResolvedValue(err(dbError("signal write down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, IDEMPOTENCY_KEY);
+    expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
+    expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+// ===========================================================================
+// 12–14. Active post-save steps
+// ===========================================================================
+
+describe("processInbound — active post-save steps", () => {
+  function packageClassification(): ClassificationOutput {
+    return {
+      workflow: "package",
+      workflowData: { workflow: "package", packageType: "shipping", retailer: "Shop", orderNumber: "ORD-1", estimatedDelivery: "2024-02-01", estimatedDeliveryInstant: "2024-02-01T12:00:00Z" },
+      tags: [], summary: "Shipped.", labels: [], actions: [],
+    };
+  }
+
+  it("counts the active signal as allowed with the message idempotency key", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, IDEMPOTENCY_KEY);
+  });
+
+  it("warns and continues when the allowed stat fails", async () => {
+    const h = makeHarness();
+    h.accountDb.incrementStatMetric.mockResolvedValue(err(dbError("stats down")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "warn")).toContain("processor.stats_increment_failed");
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not upsert a resource for a workflow without one", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(h.resourceDb.saveResource).not.toHaveBeenCalled();
+  });
+
+  it("upserts a resource with sanitizer-extracted assets for a resource workflow", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(packageClassification()));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ assets: [{ type: "qr_code", label: "Pickup", rawValue: "QR-123", s3Key: "content/qr.png" }] }) }));
+    await run(h);
+    const signal = onlySavedEmailSignal(h);
+    const params = h.resourceDb.saveResource.mock.calls[0]![0];
+    expect(params).toMatchObject({
+      accountId: ACCOUNT_ID,
+      threadId: signal.threadId,
+      workflow: "package",
+      resourceKey: "ORD-1",
+      expectedResolutionDate: "2024-02-01T12:00:00Z",
+      displayDate: "2024-02-01",
+      ttl: Math.floor(Date.parse("2024-02-01T12:00:00Z") / 1000) + 365 * 24 * 60 * 60,
+    });
+    expect(params.assets).toEqual([expect.objectContaining({ type: "qr_code", label: "Pickup", rawValue: "QR-123", s3Key: "content/qr.png", sourceSignalId: signal.id })]);
+  });
+
+  it("logs an ERROR and continues when the resource upsert fails", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(packageClassification()));
+    h.resourceDb.saveResource.mockResolvedValue(err(dbError("resource down")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "error")).toContain("processor.resource_save_failed");
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies S3 retention for the account's billing plan", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(h.retentionService.applyPlanRetention).toHaveBeenCalledWith(S3_KEY, expect.objectContaining({ copyToSaved: expect.any(Boolean) }));
+  });
+
+  it("warns and continues when S3 retention throws", async () => {
+    const h = makeHarness();
+    h.retentionService.applyPlanRetention.mockRejectedValue(new Error("s3 down"));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(logCodes(h, "warn")).toContain("processor.s3_retention_failed");
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("upserts the embedding to Aurora for the saved signal and its thread", async () => {
+    const h = makeHarness();
+    await run(h);
+    const signal = onlySavedEmailSignal(h);
+    expect(h.auroraWriter.upsertEmbedding).toHaveBeenCalledWith({
+      registryId: "cluster-primary",
+      threadId: signal.threadId,
+      accountId: ACCOUNT_ID,
+      recipientAddress: RECIPIENT,
+      embedding: [0.1, 0.2],
+      signalId: signal.id,
+      retentionDuration: "P1Y",
+      createdAt: signal.createdAt,
+    });
+  });
+
+  it("skips the Aurora upsert (info) when the primary vector came from a different model", async () => {
+    const h = makeHarness();
+    h.embeddingGenerator.generateForModel.mockResolvedValue(ok({ modelId: "other-model", vector: [0.3], dimensions: 1 }));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
+    expect(logCodes(h, "info")).toContain("processor.aurora_upsert_skipped");
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: "a generic failure", error: dbError("aurora down"), code: "processor.aurora_upsert_failed" },
+    { label: "a schema mismatch", error: { ...dbError("column missing"), schemaMismatch: true }, code: "processor.aurora_upsert_schema_mismatch" },
+  ])("fails without dispatching when the Aurora upsert hits $label", async ({ error, code }) => {
+    const h = makeHarness();
+    h.auroraWriter.upsertEmbedding.mockResolvedValue(err(error));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(logCodes(h, "error")).toContain(code);
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("dispatches the side-effect payload with the saved signal and thread", async () => {
+    const h = makeHarness();
+    await run(h);
+    const signal = onlySavedEmailSignal(h);
+    const thread = h.threadDb.createThread.mock.calls[0]![0];
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledWith({ signal, thread });
+    expect(logCodes(h, "info")).toContain("processor.side_effect_dispatched");
+  });
+
+  it("carries skipNotify onto the dispatched payload", async () => {
+    const h = makeHarness();
+    await run(h, makeMessage(), 1, { skipNotify: true });
+    expect(h.sqsDispatcher.sendMessage.mock.calls[0]![0].skipNotify).toBe(true);
+  });
+
+  it("fails when the side-effect dispatch fails", async () => {
+    const h = makeHarness();
+    h.sqsDispatcher.sendMessage.mockResolvedValue(err(dbError("sqs down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    expect(logCodes(h, "error")).toContain("processor.side_effect_dispatch_failed");
+  });
+
+  it("runs the post-save steps in order: stats, retention, Aurora, dispatch", async () => {
+    const h = makeHarness();
+    const order: string[] = [];
+    h.accountDb.incrementStatMetric.mockImplementation(async () => { order.push("stats"); return ok(undefined); });
+    h.retentionService.applyPlanRetention.mockImplementation(async () => { order.push("retention"); return { s3Key: S3_KEY }; });
+    h.auroraWriter.upsertEmbedding.mockImplementation(async () => { order.push("aurora"); return ok(undefined); });
+    h.sqsDispatcher.sendMessage.mockImplementation(async () => { order.push("dispatch"); return ok(undefined); });
+    await run(h);
+    expect(order).toEqual(["stats", "retention", "aurora", "dispatch"]);
+  });
+});
+
+// ===========================================================================
+// 12b. Calendar attachments
+// ===========================================================================
+
+describe("processInbound — calendar attachments", () => {
+  const ICS_ATTACHMENT = { filename: "invite.ics", mimeType: "text/calendar; method=REQUEST", sizeBytes: 512, s3Key: "content/invite.ics" };
+
+  it("does not read attachments or add system:calendar when there is no calendar attachment", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [{ filename: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, s3Key: "content/a.pdf" }] }) }));
+    await run(h);
+    expect(h.contentStore.getContent).not.toHaveBeenCalled();
+    expect(h.threadDb.createThread.mock.calls[0]![0].labels).not.toContain("system:calendar");
+    expect(h.threadDb.saveCalendarEventSignal).not.toHaveBeenCalled();
+  });
+
+  it("labels the thread system:calendar and saves a calendar_event signal linked to the email", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs()));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.contentStore.getContent).toHaveBeenCalledWith("content/invite.ics");
+    const thread = h.threadDb.createThread.mock.calls[0]![0];
+    expect(thread.labels).toContain("system:calendar");
+    const email = onlySavedEmailSignal(h);
+    const calendar = h.threadDb.saveCalendarEventSignal.mock.calls[0]![0];
+    expect(calendar).toMatchObject({ type: "calendar_event", threadId: thread.id, data: { linkedSignalId: email.id } });
+    expect(h.contentStore.saveIcsContentAsCalendar).toHaveBeenCalledWith(`content/accounts/${ACCOUNT_ID}/calendar/${calendar.id}/invite.ics`, expect.stringContaining("BEGIN:VCALENDAR"));
+  });
+
+  it("saves a calendar_invite_invalid signal and warns when the attachment does not parse", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode("not an ics file"));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const invalid = h.threadDb.saveSignal.mock.calls.map(c => c[0]).find(s => s.type === "calendar_invite_invalid");
+    expect(invalid).toMatchObject({ data: { linkedSignalId: onlySavedEmailSignal(h).id } });
+    expect(logCodes(h, "warn")).toContain("processor.calendar.parse_rejected");
+    expect(h.threadDb.createThread.mock.calls[0]![0].labels).not.toContain("system:calendar");
+  });
+
+  it("does not read calendar attachments for a blocked or quarantined message", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    await run(h);
+    expect(h.contentStore.getContent).not.toHaveBeenCalled();
+  });
+});
