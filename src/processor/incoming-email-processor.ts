@@ -1679,13 +1679,14 @@ export class IncomingEmailProcessor {
       // Notify failure is non-fatal: the signal is already saved, so a delivery error must not
       // trigger an SQS retry that would re-save it. Mirrors the active-path notify guard.
       if (!outcome.suppressNotification && !(opts?.skipNotify ?? false)) {
+        const notifyUrgency = outcome.urgency ?? "normal";
         try {
-          const notifyResult = await this.notifier.notifySignal(accountId, null, quarantinedSignal, outcome.urgency ?? "normal", "new_signal");
+          const notifyResult = await this.notifier.notifySignal(accountId, null, quarantinedSignal, notifyUrgency, "new_signal");
           if (notifyResult.isErr()) {
-            this.logger.track(`Quarantine notification failed: ${notifyResult.error.message}`, { code: "processor.quarantine.notify_failed", signal: quarantinedSignal, accountId, error: notifyResult.error, receiveCount });
+            this.logger.warn(`Quarantine notification failed: ${notifyResult.error.message}`, { code: "processor.quarantine.notify_failed", signal: quarantinedSignal, accountId, urgency: notifyUrgency, error: notifyResult.error, msg, receiveCount, opts });
           }
         } catch (e) {
-          this.logger.error(`Quarantine notification threw unexpectedly: ${e instanceof Error ? e.message : e}`, { code: "processor.quarantine.notify_error", signal: quarantinedSignal, accountId, error: e, receiveCount });
+          this.logger.warn(`Quarantine notification threw unexpectedly: ${e instanceof Error ? e.message : e}`, { code: "processor.quarantine.notify_error", signal: quarantinedSignal, accountId, urgency: notifyUrgency, error: e, msg, receiveCount, opts });
         }
       }
 

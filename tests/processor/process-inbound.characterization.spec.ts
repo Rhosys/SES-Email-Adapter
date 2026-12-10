@@ -1485,22 +1485,24 @@ describe("processInbound — rules and outcome", () => {
     expect(h.notifier.notifySignal).not.toHaveBeenCalled();
   });
 
-  it("tracks and still succeeds when the quarantine notification returns an error", async () => {
+  it("warns and still succeeds when the quarantine notification returns an error", async () => {
     const h = makeHarness();
     useRules(h, [{ rule: makeRule("r-q", [{ type: "quarantine_visible" }]), matched: true }]);
     h.notifier.notifySignal.mockResolvedValue(err(dbError("push down")));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
-    expect(logCodes(h, "track")).toContain("processor.quarantine.notify_failed");
+    expect(logCodes(h, "warn")).toContain("processor.quarantine.notify_failed");
+    expect(h.logger.calls.find(c => c.context?.["code"] === "processor.quarantine.notify_failed")?.context).toMatchObject({ accountId: ACCOUNT_ID, urgency: "normal", receiveCount: 1 });
   });
 
-  it("logs an ERROR and still succeeds when the quarantine notification throws", async () => {
+  it("warns and still succeeds when the quarantine notification throws", async () => {
     const h = makeHarness();
     useRules(h, [{ rule: makeRule("r-q", [{ type: "quarantine_visible" }]), matched: true }]);
     h.notifier.notifySignal.mockRejectedValue(new Error("boom"));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
-    expect(logCodes(h, "error")).toContain("processor.quarantine.notify_error");
+    expect(logCodes(h, "warn")).toContain("processor.quarantine.notify_error");
+    expect(logCodes(h, "error")).not.toContain("processor.quarantine.notify_error");
   });
 
   it("returns the quarantined-signal save error and does not notify", async () => {
