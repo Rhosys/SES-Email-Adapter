@@ -1612,19 +1612,19 @@ describe("processInbound — rules and outcome", () => {
 
 describe("processInbound — unknown-sender fallback", () => {
   it.each([
-    { policy: "block_hidden" as const, status: "block_hidden", sr00Action: "block_hidden" },
-    { policy: "block_reject" as const, status: "block_reject", sr00Action: "block_reject" },
-    { policy: "report_violation" as const, status: "report_violation", sr00Action: "block_reject" },
-    { policy: "quarantine_visible" as const, status: "quarantine_visible", sr00Action: "quarantine_visible" },
-    { policy: "quarantine_hidden" as const, status: "quarantine_hidden", sr00Action: "quarantine_hidden" },
-  ])("alias policy $policy dispositions an untrusted sender as $status with SR-00 action $sr00Action", async ({ policy, status, sr00Action }) => {
+    { policy: "block_hidden" as const, status: "block_hidden", sr00Actions: [{ type: "block_hidden" }] },
+    { policy: "block_reject" as const, status: "block_reject", sr00Actions: [{ type: "block_reject" }] },
+    { policy: "report_violation" as const, status: "report_violation", sr00Actions: [] },
+    { policy: "quarantine_visible" as const, status: "quarantine_visible", sr00Actions: [{ type: "quarantine_visible" }] },
+    { policy: "quarantine_hidden" as const, status: "quarantine_hidden", sr00Actions: [{ type: "quarantine_hidden" }] },
+  ])("alias policy $policy dispositions an untrusted sender as $status with SR-00 actions $sr00Actions", async ({ policy, status, sr00Actions }) => {
     const h = makeHarness();
     h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: policy })));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     const signal = onlySavedEmailSignal(h);
     expect(signal.status).toBe(status);
-    expect(signal.data.matchedRules).toEqual([expect.objectContaining({ ruleId: "SR-00", actions: [{ type: sr00Action }], statusChange: status })]);
+    expect(signal.data.matchedRules).toEqual([expect.objectContaining({ ruleId: "SR-00", actions: sr00Actions, statusChange: status })]);
     expect(signal.data.matchedRules?.[0]?.text).toContain(`alias ${RECIPIENT} policy: ${policy}`);
     expect(h.threadDb.createThread).not.toHaveBeenCalled();
     // The policy fallback is not a matched rule — the rule-block log must not fire for it.
