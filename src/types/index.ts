@@ -1068,24 +1068,44 @@ export interface SesFeedback {
   bounce?: {
     bounceType: "Permanent" | "Transient" | "Undetermined";
     bounceSubType: string;
-    bouncedRecipients: Array<{ emailAddress: string; status?: string; action?: string }>;
+    bouncedRecipients: Array<{ emailAddress: string; status?: string; action?: string; diagnosticCode?: string }>;
     timestamp: string;
+    feedbackId?: string;
+    reportingMTA?: string;
+    remoteMtaIp?: string;
   };
   complaint?: {
     complainedRecipients: Array<{ emailAddress: string }>;
     complaintFeedbackType?: string;
+    complaintSubType?: string | null;
     timestamp: string;
+    feedbackId?: string;
+    userAgent?: string;
+    arrivalDate?: string;
   };
-  // SES event publishing delivers every message tag as an ARRAY of values (e.g.
-  // `"X-Numaeel-SignalId": ["sgn-…"]`), never a bare string. Read them with sesFeedbackTag().
-  mail: { messageId: string; source: string; tags?: Record<string, string[]> };
-}
-
-/** First value of an SES feedback message tag, or undefined. SES delivers tag values as arrays. */
-export function sesFeedbackTag(feedback: { mail: { tags?: Record<string, string[]> } }, name: string): string | undefined {
-  const value: unknown = feedback.mail.tags?.[name];
-  if (Array.isArray(value)) return typeof value[0] === "string" && value[0].length > 0 ? value[0] : undefined;
-  return typeof value === "string" && value.length > 0 ? value : undefined;
+  delivery?: {
+    timestamp: string;
+    processingTimeMillis?: number;
+    recipients: string[];
+    smtpResponse?: string;
+    reportingMTA?: string;
+    remoteMtaIp?: string;
+  };
+  mail: {
+    messageId: string;
+    source: string;
+    timestamp?: string;
+    sourceArn?: string;
+    sendingAccountId?: string;
+    tenant?: { tenantName: string; tenantId: string };
+    destination?: string[];
+    headersTruncated?: boolean;
+    headers?: Array<{ name: string; value: string }>;
+    commonHeaders?: { from?: string[]; to?: string[]; date?: string; messageId?: string; subject?: string };
+    // SES event publishing delivers every message tag as an ARRAY of values (e.g.
+    // `"X-Numaeel-SignalId": ["sgn-…"]`), never a bare string.
+    tags?: Record<string, string[]>;
+  };
 }
 
 export function resolveSesEventType(feedback: { eventType?: string; notificationType?: string }): string | undefined {

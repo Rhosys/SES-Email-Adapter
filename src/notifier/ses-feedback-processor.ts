@@ -1,7 +1,7 @@
 import type { SQSEvent } from "aws-lambda";
 import { DateTime } from "luxon";
 import type { AnySignal, SesFeedback, Signal, SuppressedAddress } from "../types/index.js";
-import { SES_EVENT_TYPES, resolveSesEventType, isEmailSignal, sesFeedbackTag } from "../types/index.js";
+import { SES_EVENT_TYPES, resolveSesEventType, isEmailSignal } from "../types/index.js";
 import type { ProcessingDatabase } from "../database/processing-database.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import { ok, err, dbError } from "../errors.js";
@@ -9,6 +9,13 @@ import type { DbError, Result } from "../errors.js";
 import type { Logger } from "../logger.js";
 import { TAG_ACCOUNT_ID, TAG_TYPE, TAG_SIGNAL_ID, TAG_THREAD_ID, TAG_HEALTHCHECK_ID, TAG_PURPOSE, isEmailSendType, systemResponsibleForBounces } from "../email/ses-tags.js";
 import { BounceHandler } from "./bounce-handler.js";
+
+/** First value of an SES feedback message tag, or undefined. SES delivers tag values as arrays. */
+function sesFeedbackTag(feedback: SesFeedback, name: string): string | undefined {
+  const value: unknown = feedback.mail.tags?.[name];
+  if (Array.isArray(value)) return typeof value[0] === "string" && value[0].length > 0 ? value[0] : undefined;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
 
 export interface FeedbackSignalStore {
   getSignalById(accountId: string, signalId: string, threadId: string): Promise<Result<AnySignal | null, DbError>>;
