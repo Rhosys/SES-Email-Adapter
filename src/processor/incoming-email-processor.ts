@@ -1025,6 +1025,7 @@ export class IncomingEmailProcessor {
         // Resolve calendarForwardingAddress from account config
         const accountResult = await this.accountDb.getAccount(accountId);
         const calendarForwardingAddress = accountResult.isOk() ? accountResult.value?.defaultCalendarInviteForwardingTargetId ?? "" : "";
+        const accountTimezone = accountResult.isOk() ? accountResult.value?.timezone : undefined;
 
         // Find the calendar signal linked to this email signal
         const calendarSignalResult = await this.threadDb.getLinkedCalendarSignal(accountId, thread.id, signal.id);
@@ -1041,6 +1042,7 @@ export class IncomingEmailProcessor {
               accountId,
               threadId: thread.id,
               aliasAddress: signal.data.recipientAddress,
+              ...(accountTimezone ? { timezone: accountTimezone } : {}),
             },
             this.logger,
           );

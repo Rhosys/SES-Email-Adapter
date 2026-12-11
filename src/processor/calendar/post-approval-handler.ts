@@ -90,6 +90,7 @@ export async function handlePostApprovalCalendar(
   const calendarForwardingAddress = accountResult.isOk()
     ? accountResult.value?.defaultCalendarInviteForwardingTargetId ?? ""
     : "";
+  const accountTimezone = accountResult.isOk() ? accountResult.value?.timezone : undefined;
 
   for (const { data: calendarData, rawIcsContent } of extraction.validEvents) {
     const calendarSignalId = generateId("sgn-");
@@ -136,6 +137,7 @@ export async function handlePostApprovalCalendar(
         accountId,
         threadId: thread.id,
         aliasAddress: signal.data.recipientAddress,
+        ...(accountTimezone ? { timezone: accountTimezone } : {}),
       },
       logger,
     );

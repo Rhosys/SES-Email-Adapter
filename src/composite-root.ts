@@ -74,6 +74,7 @@ import type { ProviderAdapter } from "./external-exchanges/provider-adapter.js";
 import type { EmxPlatform } from "./types/index.js";
 import { EncryptionManager } from "./secrets/encryption-manager.js";
 import { RequestLogger } from "./logger.js";
+import { renderTemplate } from "./email/template-renderer.js";
 
 // ---------------------------------------------------------------------------
 // Composition root
@@ -230,7 +231,7 @@ export class CompositeRoot {
     const unsubscribeTokenGenerator = new UnsubscribeTokenGenerator(kms, API_DOMAIN, AUTHRESS_KMS_KEY_ARN, AUTHRESS_KEY_ID);
 
     const hmacSecretGenerator = new HmacSecretGenerator(kms);
-    const calendarForwarder = new CalendarForwarder({ emailService, serviceDomain: MAIL_DOMAIN, hmac: hmacSecretGenerator });
+    const calendarForwarder = new CalendarForwarder({ emailService, serviceDomain: MAIL_DOMAIN, hmac: hmacSecretGenerator, accountDb, renderTemplate });
 
     const emailSignalStore = new EmailSignalStore(s3, S3_BUCKET);
     const forwardingService = new ForwardingService(emailService, accountDb, emailSignalStore, MAIL_DOMAIN, logger);
