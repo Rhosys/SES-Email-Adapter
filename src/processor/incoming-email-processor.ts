@@ -2551,6 +2551,7 @@ function buildSignal(opts: {
 // TODO: task 6.1 — move to shared utility once processor body-resolution is refactored
 function stripHtmlForClassifier(html: string): string {
   return html
+    .replace(/<head[^>]*>[\s\S]*?<\/head>/gi, "")
     .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
     .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
     .replace(/<[^>]+>/g, " ")

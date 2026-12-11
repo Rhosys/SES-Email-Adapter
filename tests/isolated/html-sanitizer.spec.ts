@@ -219,4 +219,42 @@ describe("html-sanitizer", () => {
       expect(result.html).not.toContain("onerror");
     });
   });
+
+  describe("whole-document output", () => {
+    const doc = `<!DOCTYPE html><html style="font-family:helvetica, sans-serif;"><head>
+      <style>.content-card { background-color: #FFFFFF; } @media only screen and (max-width:600px) { h3 { font-size: 20px; } }</style>
+      <script>alert('head-xss')</script>
+    </head><body><table class="content-card"><tr><td>Card</td></tr></table></body></html>`;
+
+    it("keeps head <style> blocks so class-based email layout still renders", () => {
+      const result = sanitizeHtml(doc, testWindow);
+      expect(result.html).toMatch(/<head>[\s\S]*<style>[\s\S]*\.content-card/);
+      expect(result.html).toContain("@media only screen and (max-width:600px)");
+      expect(result.html).toContain("Card");
+    });
+
+    it("keeps attributes on the <html> element", () => {
+      const result = sanitizeHtml(doc, testWindow);
+      expect(result.html).toMatch(/<html[^>]*style="font-family:helvetica, sans-serif;"/);
+    });
+
+    it("returns a complete document", () => {
+      const result = sanitizeHtml(doc, testWindow);
+      expect(result.html.startsWith("<!DOCTYPE html><html")).toBe(true);
+      expect(result.html).toContain("</body></html>");
+    });
+
+    it("still strips scripts from the head", () => {
+      const result = sanitizeHtml(doc, testWindow);
+      expect(result.html).not.toContain("<script");
+      expect(result.html).not.toContain("head-xss");
+    });
+
+    it("still strips external url() from head <style> blocks", () => {
+      const input = `<html><head><style>.h { background: url('https://tracker.com/t.gif'); }</style></head><body><div class="h">Hi</div></body></html>`;
+      const result = sanitizeHtml(input, testWindow);
+      expect(result.html).not.toContain("tracker.com");
+      expect(result.html).toContain("Hi");
+    });
+  });
 });

@@ -105,17 +105,19 @@ export function sanitizeHtml(rawHtml: string, window: Window): SanitizeResult {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const purify = DOMPurify(window as any);
 
-  // Configure DOMPurify to strip dangerous elements
+  // Configure DOMPurify to strip dangerous elements. WHOLE_DOCUMENT keeps <html>, <head>
+  // and the head's <style> blocks: email builders put most of their layout there (fonts,
+  // card/button classes, responsive media queries), so returning only the body contents
+  // renders the message unstyled.
   const clean = purify.sanitize(rawHtml, {
     FORBID_TAGS: FORBIDDEN_TAGS,
     FORBID_ATTR: FORBIDDEN_ATTRS,
     ALLOW_DATA_ATTR: false,
-    WHOLE_DOCUMENT: false,
+    WHOLE_DOCUMENT: true,
   });
 
-  // Parse the sanitized HTML into a document for post-processing
-  const doc = window.document.implementation.createHTMLDocument();
-  doc.body.innerHTML = clean;
+  // Parse the sanitized document for post-processing
+  const doc = new window.DOMParser().parseFromString(clean, "text/html");
 
   // Remove hidden elements
   removeHiddenElements(doc);
@@ -137,7 +139,7 @@ export function sanitizeHtml(rawHtml: string, window: Window): SanitizeResult {
     }
   }
 
-  const html: string = doc.body.innerHTML;
+  const html = `<!DOCTYPE html>${doc.documentElement.outerHTML as string}`;
 
   return { html };
 }
