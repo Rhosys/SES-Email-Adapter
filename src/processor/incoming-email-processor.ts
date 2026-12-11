@@ -177,6 +177,8 @@ export interface InboundSignalMessage {
   compositeMailMessageId: string;
   idempotencyKey: string;
   timestamp: string;
+  /** Claimed sender (header From, falling back to envelope MAIL FROM). Unverified — for logging only. */
+  sender?: string;
   /**
    * The single owning recipient — resolved once at the inbound boundary from the SES
    * envelope recipients SES matched for us (receipt.recipients[0]), never the sender's
@@ -1178,7 +1180,7 @@ export class IncomingEmailProcessor {
       };
       const saveResult = await this.threadDb.saveSignal(signal);
       if (saveResult.isErr()) return err(saveResult.error);
-      this.logger.track("Blocked email — DKIM or DMARC verification failed.", { code: "processor.dkim_dmarc_block", signal, dkimVerdict: msg.dkimVerdict, dmarcVerdict: msg.dmarcVerdict, msg, receiveCount, opts });
+      this.logger.warn(`Blocked email from ${msg.sender ?? "unknown sender"} — DKIM or DMARC verification failed.`, { code: "processor.dkim_dmarc_block", signal, dkimVerdict: msg.dkimVerdict, dmarcVerdict: msg.dmarcVerdict, msg, receiveCount, opts });
       const dkimCat = statusToMetric(signal.status);
       if (dkimCat) {
         const statsResult = await this.accountDb.incrementStatMetric(accountId, dkimCat, 1, idempotencyKey);

@@ -656,7 +656,7 @@ describe("processInbound — DKIM/DMARC spoof block", () => {
       data: { s3Key: S3_KEY, recipientAddress: RECIPIENT, receivedAt: TIMESTAMP, from: { address: "" }, subject: "", headers: {} },
     });
     expect(signal.threadId).toBeUndefined();
-    expect(logCodes(h, "track")).toContain("processor.dkim_dmarc_block");
+    expect(logCodes(h, "warn")).toContain("processor.dkim_dmarc_block");
     expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, IDEMPOTENCY_KEY);
     expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
     expect(h.accountDb.getAccount).not.toHaveBeenCalled();
