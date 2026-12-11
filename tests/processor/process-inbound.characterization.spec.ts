@@ -957,7 +957,7 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
       data: { from: { address: SENDER, name: "Sender" }, subject: "Characterization subject", s3Key: S3_KEY, recipientAddress: RECIPIENT },
     });
     expect(signal.threadId).toBeUndefined();
-    expect(logCodes(h, "track")).toContain("processor.sender_block_early");
+    expect(logCodes(h, "warn")).toContain("processor.sender_block_early");
     expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, policy);
     expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, IDEMPOTENCY_KEY);
     expect(h.classifier.classify).not.toHaveBeenCalled();
