@@ -26,6 +26,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Context } from "aws-lambda";
+import { sesBounceEvent, sesDeliveryEvent, sesEventOfType, asIdentityNotification } from "./fixtures/ses-feedback.js";
 
 // Env vars required by handler.ts at module load time
 process.env["MAIL_DOMAIN"] = "platform.email.rhosys.cloud";
@@ -233,8 +234,25 @@ function makeSqsEvent(snsMessage: unknown) {
     Records: [{
       messageId: "msg-1",
       receiptHandle: "handle",
-      body: JSON.stringify({ Type: "Notification", Message: JSON.stringify(snsMessage) }),
-      attributes: { ApproximateReceiveCount: "1" } as Record<string, string>,
+      // Real SNS → SQS envelope (raw message delivery disabled).
+      body: JSON.stringify({
+        Type: "Notification",
+        MessageId: "2f649c06-7be9-5fb7-b0c3-ff904c3ec3fa",
+        TopicArn: "arn:aws:sns:eu-central-1:123:SES-Email-Adapter-ses-feedback",
+        Subject: "Amazon SES Email Event Notification",
+        Message: JSON.stringify(snsMessage),
+        Timestamp: "2026-12-11T17:40:39.687Z",
+        SignatureVersion: "1",
+        Signature: "c2lnbmF0dXJl",
+        SigningCertURL: "https://sns.eu-central-1.amazonaws.com/SimpleNotificationService-example.pem",
+        UnsubscribeURL: "https://sns.eu-central-1.amazonaws.com/?Action=Unsubscribe&SubscriptionArn=arn:aws:sns:eu-central-1:123:SES-Email-Adapter-ses-feedback:sub",
+      }),
+      attributes: {
+        ApproximateReceiveCount: "1",
+        SentTimestamp: "1797010839717",
+        SenderId: "AROAEXAMPLE:AWS-CLOUDCAST",
+        ApproximateFirstReceiveTimestamp: "1797010839723",
+      } as Record<string, string>,
       messageAttributes: {},
       md5OfBody: "abc",
       eventSource: "aws:sqs",
@@ -342,23 +360,23 @@ describe("Handler: SQS/SNS envelope routing", () => {
   it.each([
     {
       label: "Delivery (notificationType shape — the original crash)",
-      payload: { notificationType: "Delivery", mail: { messageId: "ses-msg-1", source: "user@example.com", tags: {} }, delivery: { timestamp: "2026-07-11T00:00:00Z", recipients: ["dest@example.com"] } },
+      payload: asIdentityNotification(sesDeliveryEvent()) as unknown,
     },
     {
       label: "Bounce (notificationType shape)",
-      payload: { notificationType: "Bounce", mail: { messageId: "ses-msg-2", source: "user@example.com", tags: {} }, bounce: { bounceType: "Permanent", bounceSubType: "General", bouncedRecipients: [], timestamp: "2026-07-11T00:00:00Z" } },
+      payload: asIdentityNotification(sesBounceEvent()) as unknown,
     },
     {
       label: "Bounce (real eventType shape from the SESv2 configuration-set destination)",
-      payload: { eventType: "Bounce", mail: { messageId: "ses-msg-2b", source: "user@example.com", tags: {} }, bounce: { bounceType: "Permanent", bounceSubType: "General", bouncedRecipients: [], timestamp: "2026-07-11T00:00:00Z" } },
+      payload: sesBounceEvent() as unknown,
     },
     {
       label: "Subscription (a known-but-unactioned SES event type)",
-      payload: { eventType: "Subscription", mail: { messageId: "ses-msg-2c", source: "user@example.com", tags: {} } },
+      payload: sesEventOfType("Subscription"),
     },
     {
       label: "a wholly made-up type the handler has never heard of",
-      payload: { notificationType: "SomeFutureSesEventType" },
+      payload: { notificationType: "SomeFutureSesEventType" } as unknown,
     },
   ])("$label → delegated to sesFeedbackProcessor.processNotification, no crash", async ({ payload }) => {
     const event = makeSqsEvent(payload);

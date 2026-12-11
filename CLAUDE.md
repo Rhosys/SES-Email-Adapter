@@ -10,4 +10,5 @@ All parsing and decoding of untrusted email content (MIME parsing, image decodin
 Banned imports in `src/processor/`: `jsqr`, `pngjs`, `jpeg-js`, `jszip`, `mailparser`, `dompurify`, `happy-dom`, `node:crypto` (for content hashing of untrusted data). If you need to extract data from email content, add the extraction logic to `src/isolated/` and return the results in the sanitizer response.
 
 ## Behaviour
+- Never extract a function/method into a separate class, module, or shared file (e.g. `src/types/index.ts`) unless it is used by two or more classes or files. Single-use helpers stay private in the file that uses them.
 - GitHub Actions step summaries render ANSI color codes. Do not strip color from CLI tool output destined for `$GITHUB_STEP_SUMMARY`.
