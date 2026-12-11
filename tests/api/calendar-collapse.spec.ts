@@ -46,7 +46,7 @@ describe("collapseCalendarSignals", () => {
   });
 
   it("an invite stored before rsvpRequested existed stays rsvpable", () => {
-    const result = collapseCalendarSignals([cal({ id: "s1", data: { rsvpRequested: undefined } })]);
+    const result = collapseCalendarSignals([cal({ id: "s1" })]); // no rsvpRequested field
     expect(result.winners.get("s1")).toEqual({ rsvpable: true });
   });
 
