@@ -98,6 +98,8 @@ interface CoercionContext {
   signalId?: string | undefined;
   accountId?: string | undefined;
   workflow: string;
+  /** The original input given to the classifier. Attached only to date-parse failures. */
+  input?: unknown;
 }
 
 /**
@@ -114,6 +116,7 @@ export function coerceWorkflowData(
   ambiguousDateFormat: AmbiguousDateFormat = "skip",
   accountTimezone = "Europe/London",
 ): Record<string, unknown> {
+  const { input: classifierInput, ...logCtx } = ctx;
   const result = { ...workflowData };
   const fields = WORKFLOW_FIELDS.get(workflow);
   if (!fields) return result;
@@ -137,7 +140,7 @@ export function coerceWorkflowData(
               field: field.name,
               value: raw,
               expectedValues: field.enumValues.map(e => e.value),
-              ...ctx,
+              ...logCtx,
             });
             result[field.name] = null;
           } else {
@@ -150,7 +153,7 @@ export function coerceWorkflowData(
               code: "classifier.coercion_failed",
               field: field.name,
               value: raw,
-              ...ctx,
+              ...logCtx,
             });
             result[field.name] = null;
           } else {
@@ -168,7 +171,7 @@ export function coerceWorkflowData(
             field: field.name,
             value: raw,
             expectedValues: (field.enumValues ?? []).map(e => e.value),
-            ...ctx,
+            ...logCtx,
           });
           result[field.name] = null;
         } else {
@@ -185,7 +188,7 @@ export function coerceWorkflowData(
             code: "classifier.coercion_failed",
             field: field.name,
             value: raw,
-            ...ctx,
+            ...logCtx,
           });
           result[field.name] = null;
         } else {
@@ -201,7 +204,7 @@ export function coerceWorkflowData(
             code: "classifier.coercion_failed",
             field: field.name,
             value: raw,
-            ...ctx,
+            ...logCtx,
           });
           result[field.name] = null;
         } else {
@@ -220,7 +223,7 @@ export function coerceWorkflowData(
             logger.warn("Classifier returned an ambiguous slash date format — skipped per account setting.", {
               code: "classifier.date_ambiguous_skipped",
               field: field.name,
-              ...ctx,
+              ...logCtx,
             });
           } else {
             const unsupported = unsupportedLocales(localeHints);
@@ -229,7 +232,8 @@ export function coerceWorkflowData(
               field: field.name,
               value: raw,
               ...(unsupported.length > 0 ? { unsupportedLocaleHints: unsupported } : {}),
-              ...ctx,
+              ...logCtx,
+              input: classifierInput,
             });
           }
         }
@@ -248,7 +252,7 @@ export function coerceWorkflowData(
             code: "classifier.coercion_failed",
             field: field.name,
             value: raw,
-            ...ctx,
+            ...logCtx,
           });
           result[field.name] = null;
         }

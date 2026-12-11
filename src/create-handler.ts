@@ -401,6 +401,7 @@ export function createHandler(root: HandlerDependencies) {
       primaryRecipient,
       dkimVerdict: ses.receipt.dkimVerdict.status,
       dmarcVerdict: ses.receipt.dmarcVerdict.status,
+      sender: ses.mail.commonHeaders?.from?.[0] ?? ses.mail.source,
     };
 
     // A message to {aliasLocalPart}@{accountId}.{mailDomain} is a calendar RSVP coming back
@@ -543,7 +544,12 @@ export function createHandler(root: HandlerDependencies) {
           const confirmation: WsConnectedFrame = { type: "connected", accountId, connectionId, timestamp: DateTime.utc().toISO()! };
           const confirmResult = await wsDeliverer.sendRaw(connectionId, JSON.stringify(confirmation));
           if (confirmResult.isErr()) {
-            logger.error("Failed to send WS connect confirmation to a connection that just sent us a frame.", { code: "handler.ws.confirm_failed", accountId, connectionId }, confirmResult.error);
+            // "gone" is a benign race: the client disconnected between its frame and our reply.
+            if (confirmResult.error.kind === "gone") {
+              logger.track(`WS connection closed before connect confirmation could be sent for account ${accountId}.`, { code: "handler.ws.confirm_gone", accountId, connectionId });
+            } else {
+              logger.error(`Failed to send WS connect confirmation for account ${accountId} to a connection that just sent us a frame.`, { code: "handler.ws.confirm_failed", accountId, connectionId }, confirmResult.error);
+            }
           }
         }
         return { statusCode: 200 };
