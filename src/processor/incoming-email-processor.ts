@@ -1557,30 +1557,6 @@ export class IncomingEmailProcessor {
     // 8. Assign system labels and merge classifier labels
     const effectiveFilterMode = resolveUnknownSenderPolicy(aliasConfig, filtering ?? null);
 
-    // Explicit sender block — if the sender has been explicitly blocked for this alias, short-circuit
-    // (post-classify path: preserves classification data on blocked signal for audit/review)
-    if (effectiveAliasSenderConfig && effectiveAliasSenderConfig.policy !== "allow") {
-      const blockStatus = effectiveAliasSenderConfig.policy; // block_hidden | block_reject | report_violation
-      // Blocked mail is never subject to the account's (possibly infinite) retention — held only for
-      // review/appeal. saveSignal derives the ttl from this duration.
-      const blockedSignal = buildSignal({ status: blockStatus, accountId, compositeMailMessageId: msg.compositeMailMessageId, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: SPAM_QUARANTINE_RETENTION }, this.logger);
-      const saveResult = await this.threadDb.saveSignal(blockedSignal);
-      if (saveResult.isErr()) return err(saveResult.error);
-      this.logger.track(`Blocked email — sender explicitly blocked for this alias ${recipientAddress}`, { code: "processor.sender_block", signal: blockedSignal, thread, alias: recipientAddress, sender: parsed.from.address, senderETLD1, policy: blockStatus, msg, receiveCount, opts });
-      const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, blockStatus);
-      if (repResult.isErr()) {
-        this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal: blockedSignal, thread, error: repResult.error, msg, receiveCount, opts });
-      }
-      const senderBlockCat = statusToMetric(blockStatus);
-      if (senderBlockCat) {
-        const statsResult = await this.accountDb.incrementStatMetric(accountId, senderBlockCat, 1, idempotencyKey);
-        if (statsResult.isErr()) {
-          this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal: blockedSignal, thread, error: statsResult.error, msg, receiveCount, opts });
-        }
-      }
-      return ok(undefined);
-    }
-
     const systemLabels = assignSystemLabels({
       workflow: classificationOutput.workflow,
       workflowData: classificationOutput.workflowData,
