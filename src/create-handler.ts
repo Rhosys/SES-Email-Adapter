@@ -208,7 +208,7 @@ export function createHandler(root: HandlerDependencies) {
 
         if (result.isErr()) {
           if (receiveCount > REPEATED_FAILURE_ERROR_THRESHOLD) {
-            logger.error(`SQS message has failed ${receiveCount} times and will keep being redelivered until queue retention expires: ${errorMessage(result.error)}`, { code: "handler.sqs.repeated_failure", messageId: record.messageId, receiveCount, messageType: resolvedMessageType, error: result.error, record });
+            logger.error(`SQS message has failed repeatedly and will keep being redelivered until queue retention expires: ${errorMessage(result.error)}`, { code: "handler.sqs.repeated_failure", messageId: record.messageId, receiveCount, messageType: resolvedMessageType, error: result.error, record });
           } else {
             logger.info("SQS message processing failed. Will be retried automatically.", { code: "handler.sqs.processing_failed", messageId: record.messageId, receiveCount, messageType: resolvedMessageType, error: result.error, record });
           }
