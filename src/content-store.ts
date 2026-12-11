@@ -69,9 +69,4 @@ export class ContentStore {
   async createContentUploadTicket(keyPrefix: string, retentionTag: string | null): Promise<ContentUploadTicket> {
     return this.storage.generatePresignedPost({ keyPrefix, maxBytes: MAX_EXTRACTED_CONTENT_BYTES, retentionTag });
   }
-
-  /** Stores a parsed calendar invite's raw .ics bytes under the given key. */
-  async saveIcsContentAsCalendar(s3Key: string, rawIcsContent: string): Promise<void> {
-    await this.storage.putObject(s3Key, Buffer.from(rawIcsContent, "utf-8"), "text/calendar");
-  }
 }

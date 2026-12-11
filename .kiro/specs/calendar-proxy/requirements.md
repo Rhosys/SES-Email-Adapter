@@ -78,7 +78,7 @@ When an inbound email contains an `.ics` attachment, the system creates two sign
 2. WHEN the `.ics` contains a RRULE property, THE ICS_Parser SHALL store the RRULE value as a `recurrenceRule` string field on CalendarData.
 3. WHEN the `.ics` contains a RECURRENCE-ID property, THE ICS_Parser SHALL store it as a `recurrenceId` ISO 8601 string field on CalendarData, indicating this is an exception to a recurring event.
 4. THE ICS_Parser SHALL strip all VALARM components from the parsed data and SHALL NOT store them on CalendarData or forward them to the user's real calendar.
-5. THE ICS_Parser SHALL store the raw `.ics` content as an attachment on the calendar signal (S3 key reference).
+5. ~~THE ICS_Parser SHALL store the raw `.ics` content as an attachment on the calendar signal (S3 key reference).~~ **Removed:** the copy was written to a key built from a random id that no record stored, so nothing could read it. The original `.ics` remains available as the email signal's attachment and in the raw email.
 6. THE ICS_Parser SHALL store the parsed CalendarData object as the primary data payload on the calendar signal.
 7. THE CalendarData object stored on the calendar signal SHALL NOT exceed 100 KB when serialized to JSON.
 8. THE ICS_Parser SHALL run during signal processing before the calendar signal is written to DynamoDB.

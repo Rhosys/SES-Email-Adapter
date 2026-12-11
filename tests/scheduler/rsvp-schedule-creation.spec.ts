@@ -148,7 +148,6 @@ function buildProcessor(opts: {
     getContent: vi.fn().mockImplementation(() => Promise.resolve(new TextEncoder().encode(icsContent))),
     saveRawEmail: vi.fn().mockResolvedValue(undefined),
     createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }),
-    saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined),
   };
 
   const threadDb = makeThreadDbMock();

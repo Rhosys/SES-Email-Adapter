@@ -71,7 +71,7 @@ Detects `.ics` attachments on email signals and parses them into `CalendarData`.
 ```typescript
 interface IcsParseResult {
   calendarData: CalendarData;
-  rawIcsContent: string;  // stored as S3 attachment on calendar signal
+  rawIcsContent: string;  // parse result only — no separate S3 copy is stored (the original .ics stays on the email signal's attachments)
 }
 
 interface IcsParseError {

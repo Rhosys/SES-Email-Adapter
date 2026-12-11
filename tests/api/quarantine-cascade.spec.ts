@@ -171,7 +171,7 @@ describe("Quarantine response — handler + real processor", () => {
   let threadMatcher: { findMatch: ReturnType<typeof vi.fn>; upsertEmbedding: ReturnType<typeof vi.fn>; deleteEmbeddingsForThread: ReturnType<typeof vi.fn> };
   let notifier: { notify: ReturnType<typeof vi.fn> };
   let sqsDispatcher: { sendMessage: ReturnType<typeof vi.fn> };
-  let contentStore: { getContent: ReturnType<typeof vi.fn>; saveRawEmail: ReturnType<typeof vi.fn>; saveIcsContentAsCalendar: ReturnType<typeof vi.fn>; createReadUrl: ReturnType<typeof vi.fn>; createContentUploadTicket: ReturnType<typeof vi.fn>; getRawEmailUrl: ReturnType<typeof vi.fn> };
+  let contentStore: { getContent: ReturnType<typeof vi.fn>; saveRawEmail: ReturnType<typeof vi.fn>; createReadUrl: ReturnType<typeof vi.fn>; createContentUploadTicket: ReturnType<typeof vi.fn>; getRawEmailUrl: ReturnType<typeof vi.fn> };
   let processor: IncomingEmailProcessor;
   let app: ReturnType<typeof createApp>;
   let apiLogger: MockLogger;
@@ -197,7 +197,7 @@ describe("Quarantine response — handler + real processor", () => {
     sqsDispatcher = { sendMessage: vi.fn().mockResolvedValue(ok(undefined)) };
     contentStore = {
       getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined),
-      saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), createReadUrl: vi.fn().mockResolvedValue("https://signed"),
+      createReadUrl: vi.fn().mockResolvedValue("https://signed"),
       createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://signed"),
     };
 

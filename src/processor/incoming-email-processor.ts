@@ -2026,7 +2026,7 @@ export class IncomingEmailProcessor {
 
     let hasCalendarForward = signal.data.matchedRules?.some(r => r.actions.some(a => a.type === "forwardCalendarInvite")) ?? false;
 
-    for (const { data: calendarData, rawIcsContent } of extraction.validEvents) {
+    for (const { data: calendarData } of extraction.validEvents) {
       const calendarSignalId = generateId("sgn-");
       const calendarTimestamp = DateTime.utc().toISO()!;
       const signalLookupId = buildCalendarSignalLookupId(calendarData.organizer, calendarData.veventUid, calendarData.recurrenceId);
@@ -2040,10 +2040,6 @@ export class IncomingEmailProcessor {
       const eventNameFallback =
         signal.data.workflowData.workflow === "events" ? signal.data.workflowData.eventName : undefined;
       const organizerCn = calendarData.organizerCn ?? (calendarData.organizer ? undefined : eventNameFallback);
-
-      // Store raw .ics as S3 attachment on the calendar signal
-      const icsS3Key = `content/accounts/${accountId}/calendar/${calendarSignalId}/invite.ics`;
-      await this.contentStore.saveIcsContentAsCalendar(icsS3Key, rawIcsContent);
 
       // Build calendar signal with linkedSignalId pointing to the email signal
       const calendarSignal: Signal<CalendarEventData> = {

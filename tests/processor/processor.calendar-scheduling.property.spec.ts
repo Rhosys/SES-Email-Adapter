@@ -174,7 +174,6 @@ function buildProcessor(opts: {
     }),
     saveRawEmail: vi.fn().mockResolvedValue(undefined),
     createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }),
-    saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined),
   };
 
   const accountDb = makeAccountDbMock(TEST_ACCOUNT_ID);

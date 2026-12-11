@@ -315,7 +315,6 @@ function makeHarness(): Harness {
   emailContentStore.createReadUrl.mockResolvedValue("https://presigned-get");
   contentStore.createContentUploadTicket.mockResolvedValue({ url: "https://presigned-post", fields: {} });
   contentStore.getContent.mockResolvedValue(new Uint8Array());
-  contentStore.saveIcsContentAsCalendar.mockResolvedValue(undefined);
 
   classifier.classify.mockResolvedValue(ok(conversation()));
   embeddingGenerator.generateForModel.mockResolvedValue(ok({ modelId: PRIMARY_MODEL, vector: [0.1, 0.2], dimensions: 2 }));
@@ -1993,7 +1992,6 @@ describe("processInbound — calendar attachments", () => {
     const email = onlySavedEmailSignal(h);
     const calendar = h.threadDb.saveCalendarEventSignal.mock.calls[0]![0];
     expect(calendar).toMatchObject({ type: "calendar_event", threadId: thread.id, data: { linkedSignalId: email.id } });
-    expect(h.contentStore.saveIcsContentAsCalendar).toHaveBeenCalledWith(`content/accounts/${ACCOUNT_ID}/calendar/${calendar.id}/invite.ics`, expect.stringContaining("BEGIN:VCALENDAR"));
   });
 
   it("saves a calendar_invite_invalid signal and warns when the attachment does not parse", async () => {

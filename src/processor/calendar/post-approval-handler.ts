@@ -49,7 +49,7 @@ export async function handlePostApprovalCalendar(
   deps: PostApprovalCalendarHandlerDeps,
   extraction: CalendarAttachmentExtractionResult | null,
 ): Promise<void> {
-  const { threadDb, accountDb, contentStore, calendarForwarder, logger } = deps;
+  const { threadDb, accountDb, calendarForwarder, logger } = deps;
   const accountId = signal.accountId;
 
   if (!extraction) return;
@@ -91,24 +91,10 @@ export async function handlePostApprovalCalendar(
     ? accountResult.value?.defaultCalendarInviteForwardingTargetId ?? ""
     : "";
 
-  for (const { data: calendarData, rawIcsContent } of extraction.validEvents) {
+  for (const { data: calendarData } of extraction.validEvents) {
     const calendarSignalId = generateId("sgn-");
     const calendarTimestamp = DateTime.utc().toISO()!;
     const signalLookupId = buildCalendarSignalLookupId(calendarData.organizer, calendarData.veventUid, calendarData.recurrenceId);
-
-    // Store raw .ics as attachment on the calendar signal
-    const icsS3Key = `accounts/${accountId}/calendar/${calendarSignalId}/invite.ics`;
-    try {
-      await contentStore.saveIcsContentAsCalendar(icsS3Key, rawIcsContent);
-    } catch (e) {
-      logger.warn("Post-approval calendar: failed to store .ics in content store.", {
-        code: "processor.post_approval_calendar.s3_put_failed",
-        accountId,
-        signalId: signal.id,
-        error: e,
-      });
-      continue;
-    }
 
     // Build calendar signal with linkedSignalId pointing to the email signal
     const calendarSignal: Signal<CalendarEventData> = {

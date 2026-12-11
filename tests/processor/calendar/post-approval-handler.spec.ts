@@ -96,7 +96,6 @@ function makeContentStore(icsContent: string = VALID_ICS): ContentStore {
     getContent: vi.fn().mockResolvedValue(new TextEncoder().encode(icsContent)),
     saveRawEmail: vi.fn().mockResolvedValue(undefined),
     createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }),
-    saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined),
   } as unknown as ContentStore;
 }
 

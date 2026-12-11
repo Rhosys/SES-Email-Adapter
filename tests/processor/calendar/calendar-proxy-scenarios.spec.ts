@@ -537,7 +537,6 @@ describe("Scenario: approving quarantined email triggers calendar forwarding", (
       getContent: vi.fn().mockResolvedValue(new TextEncoder().encode(VALID_ICS)),
       saveRawEmail: vi.fn().mockResolvedValue(undefined),
       createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }),
-      saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined),
     } as unknown as PostApprovalCalendarHandlerDeps["contentStore"];
 
     const deps: PostApprovalCalendarHandlerDeps = {
