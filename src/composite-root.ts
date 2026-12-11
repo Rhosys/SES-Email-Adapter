@@ -18,6 +18,7 @@ import { ThreadDatabase } from "./database/thread-database.js";
 import { ResourceDatabase } from "./resource/resource-database.js";
 import { ProcessingDatabase } from "./database/processing-database.js";
 import { AuditDatabase } from "./database/audit-database.js";
+import { attachDynamoValidationErrorLogging } from "./database/shared.js";
 import { SESv2Client } from "@aws-sdk/client-sesv2";
 import { ApiGatewayManagementApiClient } from "@aws-sdk/client-apigatewaymanagementapi";
 import { DeviceNotifier } from "./notifier/device-notifier.js";
@@ -136,6 +137,7 @@ export class CompositeRoot {
     // -----------------------------------------------------------------------
 
     const logger = new RequestLogger();
+    attachDynamoValidationErrorLogging(logger);
 
     const signalQueue = new SignalQueue(logger);
 

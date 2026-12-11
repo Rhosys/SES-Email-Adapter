@@ -1076,7 +1076,16 @@ export interface SesFeedback {
     complaintFeedbackType?: string;
     timestamp: string;
   };
-  mail: { messageId: string; source: string; tags?: Record<string, string> };
+  // SES event publishing delivers every message tag as an ARRAY of values (e.g.
+  // `"X-Numaeel-SignalId": ["sgn-…"]`), never a bare string. Read them with sesFeedbackTag().
+  mail: { messageId: string; source: string; tags?: Record<string, string[]> };
+}
+
+/** First value of an SES feedback message tag, or undefined. SES delivers tag values as arrays. */
+export function sesFeedbackTag(feedback: { mail: { tags?: Record<string, string[]> } }, name: string): string | undefined {
+  const value: unknown = feedback.mail.tags?.[name];
+  if (Array.isArray(value)) return typeof value[0] === "string" && value[0].length > 0 ? value[0] : undefined;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
 export function resolveSesEventType(feedback: { eventType?: string; notificationType?: string }): string | undefined {

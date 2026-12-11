@@ -1,7 +1,7 @@
 import type { SQSEvent } from "aws-lambda";
 import { DateTime } from "luxon";
 import type { AnySignal, SesFeedback, Signal, SuppressedAddress } from "../types/index.js";
-import { SES_EVENT_TYPES, resolveSesEventType, isEmailSignal } from "../types/index.js";
+import { SES_EVENT_TYPES, resolveSesEventType, isEmailSignal, sesFeedbackTag } from "../types/index.js";
 import type { ProcessingDatabase } from "../database/processing-database.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import { ok, err, dbError } from "../errors.js";
@@ -85,16 +85,15 @@ export class SesFeedbackProcessor {
    * back to the legacy TAG_PURPOSE/healthcheck signal, then to an unattributable "unknown".
    */
   private describeSendType(feedback: SesFeedback): { sendType: string; systemResponsible: boolean } {
-    const tags = feedback.mail.tags ?? {};
-    const tagType = tags[TAG_TYPE];
+    const tagType = sesFeedbackTag(feedback, TAG_TYPE);
     if (tagType && isEmailSendType(tagType)) {
       return { sendType: tagType, systemResponsible: systemResponsibleForBounces(tagType) };
     }
     // Backward compat with pre-migration in-flight messages that predate TAG_TYPE.
-    if (tags[TAG_HEALTHCHECK_ID] || tags[TAG_PURPOSE] === "healthcheck") {
+    const purpose = sesFeedbackTag(feedback, TAG_PURPOSE);
+    if (sesFeedbackTag(feedback, TAG_HEALTHCHECK_ID) || purpose === "healthcheck") {
       return { sendType: "healthcheck", systemResponsible: true };
     }
-    const purpose = tags[TAG_PURPOSE];
     if (purpose) return { sendType: purpose, systemResponsible: false };
     return { sendType: "unknown", systemResponsible: false };
   }
@@ -121,9 +120,9 @@ export class SesFeedbackProcessor {
 
       // Resolve the originating send from the tags we stamped. A user-composed email surfaces a
       // deliverability signal; machine sends (healthcheck, forward, calendar-rsvp, …) only suppress.
-      const signalId = feedback.mail.tags?.[TAG_SIGNAL_ID];
-      const accountId = feedback.mail.tags?.[TAG_ACCOUNT_ID] ?? feedback.mail.tags?.["accountId"];
-      const tagThreadId = feedback.mail.tags?.[TAG_THREAD_ID];
+      const signalId = sesFeedbackTag(feedback, TAG_SIGNAL_ID);
+      const accountId = sesFeedbackTag(feedback, TAG_ACCOUNT_ID) ?? sesFeedbackTag(feedback, "accountId");
+      const tagThreadId = sesFeedbackTag(feedback, TAG_THREAD_ID);
       let sentSignal: AnySignal | null = null;
       if (signalId && accountId && tagThreadId) {
         const sentSignalResult = await this.signalStore.getSignalById(accountId, signalId, tagThreadId);
@@ -145,7 +144,7 @@ export class SesFeedbackProcessor {
         suppressionReason: isPermanent ? "hard_bounce" : "soft_bounce",
         ...(userSend ? { linkedSend: { linkedSignalId: userSend.id, signalLookupId: userSend.signalLookupId, ...(tagThreadId || userSend.threadId ? { threadId: tagThreadId || userSend.threadId! } : {}) } } : {}),
         revertToDraft,
-        disableForwardingRules: accountId !== undefined && feedback.mail.tags?.[TAG_TYPE] === "forward",
+        disableForwardingRules: accountId !== undefined && sesFeedbackTag(feedback, TAG_TYPE) === "forward",
         feedback,
       });
     } else if (type === "Complaint" && feedback.complaint) {

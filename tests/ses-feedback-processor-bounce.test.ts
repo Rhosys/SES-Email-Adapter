@@ -53,7 +53,7 @@ function makeBounceFeedback(overrides: Partial<SesFeedback> = {}): SesFeedback {
     mail: {
       messageId: "ses-msg-abc",
       source: "me@example.com",
-      tags: { [TAG_ACCOUNT_ID]: "acct-001", [TAG_SIGNAL_ID]: "sgn-signal001", [TAG_THREAD_ID]: "arc-001" },
+      tags: { [TAG_ACCOUNT_ID]: ["acct-001"], [TAG_SIGNAL_ID]: ["sgn-signal001"], [TAG_THREAD_ID]: ["arc-001"] },
     },
     ...overrides,
   };
@@ -99,7 +99,7 @@ describe("SesFeedbackProcessor — bounce handling for user-sent signals", () =>
     vi.mocked(signalStore.getSignalById).mockResolvedValueOnce(ok(makeSentSignal({ source: "email" })));
 
     const result = await processor.processNotification(makeBounceFeedback({
-      mail: { messageId: "ses-msg-abc", source: "me@example.com", tags: { [TAG_ACCOUNT_ID]: "acct-001", [TAG_SIGNAL_ID]: "sgn-signal001", [TAG_THREAD_ID]: "arc-001" } },
+      mail: { messageId: "ses-msg-abc", source: "me@example.com", tags: { [TAG_ACCOUNT_ID]: ["acct-001"], [TAG_SIGNAL_ID]: ["sgn-signal001"], [TAG_THREAD_ID]: ["arc-001"] } },
     }));
 
     expect(result.isOk()).toBe(true);
@@ -111,7 +111,7 @@ describe("SesFeedbackProcessor — bounce handling for user-sent signals", () =>
     vi.mocked(signalStore.getSignalById).mockResolvedValueOnce(ok(null));
 
     const result = await processor.processNotification(makeBounceFeedback({
-      mail: { messageId: "ses-msg-abc", source: "me@example.com", tags: { [TAG_ACCOUNT_ID]: "acct-001", [TAG_SIGNAL_ID]: "sgn-signal001", [TAG_THREAD_ID]: "arc-001" } },
+      mail: { messageId: "ses-msg-abc", source: "me@example.com", tags: { [TAG_ACCOUNT_ID]: ["acct-001"], [TAG_SIGNAL_ID]: ["sgn-signal001"], [TAG_THREAD_ID]: ["arc-001"] } },
     }));
 
     expect(result.isOk()).toBe(true);
@@ -210,7 +210,7 @@ describe("SesFeedbackProcessor — prefixed tag reading", () => {
       mail: {
         messageId: "ses-msg-abc",
         source: "me@example.com",
-        tags: { [TAG_ACCOUNT_ID]: "acct-001", [TAG_TYPE]: "forward" },
+        tags: { [TAG_ACCOUNT_ID]: ["acct-001"], [TAG_TYPE]: ["forward"] },
       },
     });
 
@@ -230,7 +230,7 @@ describe("SesFeedbackProcessor — prefixed tag reading", () => {
       mail: {
         messageId: "ses-msg-abc",
         source: "me@example.com",
-        tags: { [TAG_TYPE]: "forward" },
+        tags: { [TAG_TYPE]: ["forward"] },
       },
     });
 
@@ -252,7 +252,7 @@ describe("SesFeedbackProcessor — prefixed tag reading", () => {
       mail: {
         messageId: "ses-msg-abc",
         source: "me@example.com",
-        tags: { [TAG_ACCOUNT_ID]: "acct-001", [TAG_SIGNAL_ID]: "sgn-signal001", [TAG_THREAD_ID]: "thr-abc" },
+        tags: { [TAG_ACCOUNT_ID]: ["acct-001"], [TAG_SIGNAL_ID]: ["sgn-signal001"], [TAG_THREAD_ID]: ["thr-abc"] },
       },
     });
 
@@ -270,9 +270,9 @@ describe("SesFeedbackProcessor — prefixed tag reading", () => {
         messageId: "ses-msg-abc",
         source: "me@example.com",
         tags: {
-          [TAG_ACCOUNT_ID]: "acct-001",
-          [TAG_SIGNAL_ID]: "sgn-signal001",
-          [TAG_THREAD_ID]: "arc-from-tag",
+          [TAG_ACCOUNT_ID]: ["acct-001"],
+          [TAG_SIGNAL_ID]: ["sgn-signal001"],
+          [TAG_THREAD_ID]: ["arc-from-tag"],
         },
       },
     });
@@ -301,7 +301,7 @@ describe("SesFeedbackProcessor — origin/process logging", () => {
 
   it("logs a healthcheck bounce at error level with the healthcheck process + id", async () => {
     await processor.processNotification(makeBounceFeedback({
-      mail: { messageId: "ses-hc", source: "s", tags: { [TAG_HEALTHCHECK_ID]: "healthcheck-2026-07-08", purpose: "healthcheck" } },
+      mail: { messageId: "ses-hc", source: "s", tags: { [TAG_HEALTHCHECK_ID]: ["healthcheck-2026-07-08"], purpose: ["healthcheck"] } },
     }));
 
     const log = logger.calls.find(c => (c.context as Record<string, unknown>)?.code === "feedback.system_bounce");
@@ -311,12 +311,12 @@ describe("SesFeedbackProcessor — origin/process logging", () => {
     const feedback = ctx.feedback as Record<string, unknown>;
     const mail = feedback.mail as Record<string, unknown>;
     const tags = mail.tags as Record<string, unknown>;
-    expect(tags[TAG_HEALTHCHECK_ID]).toBe("healthcheck-2026-07-08");
+    expect(tags[TAG_HEALTHCHECK_ID]).toEqual(["healthcheck-2026-07-08"]);
   });
 
   it("logs a non-system (forward) bounce at track level with the forward process", async () => {
     await processor.processNotification(makeBounceFeedback({
-      mail: { messageId: "ses-fwd", source: "s", tags: { [TAG_TYPE]: "forward", [TAG_ACCOUNT_ID]: "acct-001" } },
+      mail: { messageId: "ses-fwd", source: "s", tags: { [TAG_TYPE]: ["forward"], [TAG_ACCOUNT_ID]: ["acct-001"] } },
     }));
 
     const log = logger.calls.find(c => (c.context as Record<string, unknown>)?.code === "feedback.bounce");
@@ -326,14 +326,14 @@ describe("SesFeedbackProcessor — origin/process logging", () => {
     const feedback = ctx.feedback as Record<string, unknown>;
     const mail = feedback.mail as Record<string, unknown>;
     const tags = mail.tags as Record<string, unknown>;
-    expect(tags[TAG_TYPE]).toBe("forward");
+    expect(tags[TAG_TYPE]).toEqual(["forward"]);
   });
 
   it("logs a healthcheck complaint at error level", async () => {
     await processor.processNotification({
       notificationType: "Complaint",
       complaint: { complainedRecipients: [{ emailAddress: "x@y.com" }], timestamp: "2024-06-01T00:00:00.000Z" },
-      mail: { messageId: "ses-hc-c", source: "s", tags: { [TAG_HEALTHCHECK_ID]: "healthcheck-2026-07-08" } },
+      mail: { messageId: "ses-hc-c", source: "s", tags: { [TAG_HEALTHCHECK_ID]: ["healthcheck-2026-07-08"] } },
     } as SesFeedback);
 
     const log = logger.calls.find(c => (c.context as Record<string, unknown>)?.code === "feedback.system_complaint");
@@ -343,7 +343,7 @@ describe("SesFeedbackProcessor — origin/process logging", () => {
     const feedback = ctx.feedback as Record<string, unknown>;
     const mail = feedback.mail as Record<string, unknown>;
     const tags = mail.tags as Record<string, unknown>;
-    expect(tags[TAG_HEALTHCHECK_ID]).toBe("healthcheck-2026-07-08");
+    expect(tags[TAG_HEALTHCHECK_ID]).toEqual(["healthcheck-2026-07-08"]);
   });
 });
 
@@ -413,5 +413,40 @@ describe("SesFeedbackProcessor — eventType vs notificationType resolution", ()
     const log = logger.calls.find(c => (c.context as Record<string, unknown>)?.code === "feedback.unknown_type");
     expect(log).toBeDefined();
     expect(log!.method).toBe("error");
+  });
+});
+
+describe("SesFeedbackProcessor — SES delivers tag values as arrays", () => {
+  it("passes scalar ids (not arrays) to getSignalById for a real calendar-rsvp bounce payload", async () => {
+    const signalStore = makeSignalStore();
+    vi.mocked(signalStore.getSignalById).mockResolvedValueOnce(ok(null));
+    const processingDb = makeProcessingDb();
+    const processor = new SesFeedbackProcessor(processingDb, makeAccountDb(), createMockLogger(), signalStore);
+
+    // Shape copied from a production SES event-publishing Bounce notification.
+    const result = await processor.processNotification(JSON.parse(JSON.stringify({
+      eventType: "Bounce",
+      bounce: {
+        bounceType: "Permanent",
+        bounceSubType: "OnTenantSuppressionList",
+        bouncedRecipients: [{ emailAddress: "info@example.com", action: "failed", status: "5.1.1" }],
+        timestamp: "2026-12-11T17:40:39.476Z",
+      },
+      mail: {
+        messageId: "010701a2663156e5",
+        source: "meetup@example.net",
+        tags: {
+          "ses:operation": ["SendRawEmail"],
+          [TAG_TYPE]: ["calendar-rsvp"],
+          [TAG_THREAD_ID]: ["thr-1Chv8LdCxe33RH6ogUhRiw3c4"],
+          [TAG_SIGNAL_ID]: ["sgn-1ChvK2VhHqPvRdLqqBCPoucf6"],
+          [TAG_ACCOUNT_ID]: ["acc-t8cmlkkck3vtm"],
+        },
+      },
+    })) as unknown);
+
+    expect(result.isOk()).toBe(true);
+    expect(signalStore.getSignalById).toHaveBeenCalledWith("acc-t8cmlkkck3vtm", "sgn-1ChvK2VhHqPvRdLqqBCPoucf6", "thr-1Chv8LdCxe33RH6ogUhRiw3c4");
+    expect(processingDb.suppressAddress).toHaveBeenCalledTimes(1);
   });
 });
