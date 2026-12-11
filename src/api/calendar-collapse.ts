@@ -38,7 +38,7 @@ export interface CalendarEnrichment {
   previousValues?: CalendarPreviousValues;
   // Whether the collapsed (latest) state of this event solicits an RSVP from the user.
   // True only when the winning signal is a scheduling REQUEST carrying an ORGANIZER to
-  // reply to. A PUBLISH (informational), a CANCEL (withdrawn), a REPLY/COUNTER, or a
+  // reply to, and the invite asked our alias to respond (rsvpRequested). A PUBLISH (informational), a CANCEL (withdrawn), a REPLY/COUNTER, or a
   // REQUEST with no organizer are all non-rsvpable. This is the single authoritative
   // eligibility signal the client renders its RSVP control from — the client never sees
   // `method` and never reasons about iTIP semantics.
@@ -126,9 +126,9 @@ export function collapseCalendarSignals(calendarSignals: Signal<CalendarEventDat
     // display fields so the client can strike them through rather than blank them.
     const winnerIsCancel = winner.data.method === "CANCEL";
     // rsvpable is the single eligibility rule: the latest state must be a scheduling REQUEST
-    // with an organizer to reply to. A cancelled winner is a CANCEL, so it is never rsvpable.
+    // with an organizer to reply to, that asked our alias to respond. A cancelled winner is a CANCEL, so it is never rsvpable.
     const enrichment: CalendarEnrichment = {
-      rsvpable: winner.data.method.toUpperCase() === "REQUEST" && !!winner.data.organizer,
+      rsvpable: winner.data.method.toUpperCase() === "REQUEST" && !!winner.data.organizer && winner.data.rsvpRequested !== false,
     };
 
     if (winnerIsCancel) {

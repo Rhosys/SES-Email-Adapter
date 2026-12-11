@@ -48,7 +48,7 @@
         {{/description}}
         <mj-divider border-color="{{theme.divider}}" border-width="1px" padding="16px 0 12px" />
         <mj-text font-size="13px" color="{{theme.subtext}}">
-          Numaeel forwarded this invitation, sent to your alias <strong style="color: {{theme.text}};">{{aliasAddress}}</strong>, to your calendar.{{^cancelled}} Use your calendar's RSVP controls to respond.{{/cancelled}}
+          Numaeel forwarded this invitation, sent to your alias <strong style="color: {{theme.text}};">{{aliasAddress}}</strong>, to your calendar.{{#rsvpRequested}} Use your calendar's RSVP controls to respond.{{/rsvpRequested}}
         </mj-text>
       </mj-column>
     </mj-section>

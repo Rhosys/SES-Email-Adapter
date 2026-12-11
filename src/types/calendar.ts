@@ -9,6 +9,8 @@ export interface CalendarAttendee {
   cn?: string;
   partstat?: string;
   role?: string;
+  /** The ATTENDEE's RSVP parameter (RFC 5545 §3.2.17). Absent when the invite omits it (meaning FALSE). */
+  rsvp?: boolean;
 }
 
 export interface CalendarEventData {
@@ -36,6 +38,12 @@ export interface CalendarEventData {
   linkedSignalId: string;
   /** The account's latest RSVP to this event, from the dashboard or a native calendar reply. */
   rsvpResponse?: CalendarRsvpResponse;
+  /**
+   * Whether the invite asked the receiving alias to respond (it lists the alias as an ATTENDEE with
+   * RSVP=TRUE). False means it is informational — no RSVP is offered or relayed to the organizer.
+   * Absent on records stored before this field existed; treated as requested (the old behaviour).
+   */
+  rsvpRequested?: boolean;
   /**
    * SES messageId of the most recent RSVP reply relayed to the organizer. A bounce of that reply
    * comes back as an inbound DSN whose In-Reply-To is this id (formatted as an amazonses.com

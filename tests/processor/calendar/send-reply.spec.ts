@@ -228,3 +228,28 @@ describe("CalendarForwarder.sendRsvpToOrganizer — permanent SES error", () => 
     expect(logger.calls.some(c => c.method === "warn" && c.context?.code === "rsvp.send_permanent")).toBe(true);
   });
 });
+
+describe("CalendarForwarder.sendRsvpToOrganizer — invite did not request a response", () => {
+  it("accepts but does not relay an RSVP the organizer never asked for", async () => {
+    const emailService = makeEmailService();
+    const forwarder = makeForwarder(emailService);
+    const logger = createMockLogger();
+
+    const result = await forwarder.sendRsvpToOrganizer(
+      {
+        decision: "accepted",
+        originalCalendarMeetingInvite: makeCalendarData({ rsvpRequested: false }),
+        cancelled: false,
+        aliasAddress: "alias@proxy.com",
+        fromAddress: "alias@proxy.com",
+        accountId: "acct-test",
+        calendarSignalId: "sgn-cal-1",
+        threadId: "thr-1",
+      },
+      logger,
+    );
+
+    expect(result.isOk() && result.value.messageId).toBe("");
+    expect(emailService.sendRaw).not.toHaveBeenCalled();
+  });
+});

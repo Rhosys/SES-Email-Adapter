@@ -94,10 +94,48 @@ describe("buildForwardIcs — METHOD:CANCEL handling", () => {
     expect(forward(makeCalendarData({ method: "CANCEL" }))).toContain("METHOD:CANCEL");
   });
 
-  it("an invite (non-cancel) still solicits an RSVP: attendee has NEEDS-ACTION and RSVP=TRUE", () => {
-    const attendee = parseVevent(forward(makeCalendarData({ method: "REQUEST" }))).getFirstProperty("attendee")!;
+  it("a cancel never solicits an RSVP, even when the alias was asked to respond", () => {
+    const ics = buildForwardIcs({
+      calendarData: makeCalendarData({ method: "CANCEL" }),
+      proxyUid: "acc.arc.uid-original-123.hmac@platform.email.rhosys.cloud",
+      proxyOrganizer: "mailto:arc@acc.platform.email.rhosys.cloud",
+      organizerCn: "Alice Smith",
+      attendeeAddress: "user@gmail.com",
+      aliasAttendee: { address: "alias@domain.com", partstat: "NEEDS-ACTION", rsvp: true },
+    });
+    const attendee = parseVevent(ics).getFirstProperty("attendee")!;
+    expect(attendee.getParameter("partstat")).toBeUndefined();
+    expect(attendee.getParameter("rsvp")).toBeUndefined();
+  });
+});
+
+describe("buildForwardIcs — ATTENDEE passes through the alias's own entry", () => {
+  const forwardWith = (aliasAttendee?: CalendarEventData["attendees"][number]) => parseVevent(buildForwardIcs({
+    calendarData: makeCalendarData({ method: "REQUEST" }),
+    proxyUid: "acc.arc.uid-original-123.hmac@platform.email.rhosys.cloud",
+    proxyOrganizer: "mailto:arc@acc.platform.email.rhosys.cloud",
+    organizerCn: "Alice Smith",
+    attendeeAddress: "user@gmail.com",
+    aliasAttendee,
+  })).getFirstProperty("attendee")!;
+
+  it("solicits an RSVP when the organizer asked the alias to respond", () => {
+    const attendee = forwardWith({ address: "alias@domain.com", partstat: "NEEDS-ACTION", rsvp: true });
+    expect(attendee.getFirstValue()).toBe("mailto:user@gmail.com");
     expect(attendee.getParameter("partstat")).toBe("NEEDS-ACTION");
     expect(attendee.getParameter("rsvp")).toBe("TRUE");
+  });
+
+  it("keeps the alias's existing PARTSTAT (e.g. already accepted elsewhere)", () => {
+    const attendee = forwardWith({ address: "alias@domain.com", partstat: "ACCEPTED", rsvp: false });
+    expect(attendee.getParameter("partstat")).toBe("ACCEPTED");
+    expect(attendee.getParameter("rsvp")).toBe("FALSE");
+  });
+
+  it("does not solicit an RSVP when the invite does not list the alias (a notification)", () => {
+    const attendee = forwardWith(undefined);
+    expect(attendee.getParameter("partstat")).toBeUndefined();
+    expect(attendee.getParameter("rsvp")).toBe("FALSE");
   });
 });
 

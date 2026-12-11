@@ -153,6 +153,7 @@ export interface ReplySender {
 }
 
 import type { SESReceiptStatus } from "aws-lambda";
+import { isRsvpRequested } from "./calendar/rsvp-request.js";
 
 /** Re-exported for external consumers that need the verdict status type. */
 export type SesVerdictStatus = SESReceiptStatus["status"];
@@ -2088,6 +2089,7 @@ export class IncomingEmailProcessor {
         data: {
           ...calendarData,
           ...(organizerCn !== undefined ? { organizerCn } : {}),
+          rsvpRequested: isRsvpRequested(calendarData, signal.data.recipientAddress),
           linkedSignalId: signal.id,
         },
       };

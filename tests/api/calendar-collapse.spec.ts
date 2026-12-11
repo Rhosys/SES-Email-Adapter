@@ -40,6 +40,16 @@ function cal(overrides: {
 }
 
 describe("collapseCalendarSignals", () => {
+  it("an invite that did not ask the alias to respond is not rsvpable", () => {
+    const result = collapseCalendarSignals([cal({ id: "s1", data: { rsvpRequested: false } })]);
+    expect(result.winners.get("s1")).toEqual({ rsvpable: false });
+  });
+
+  it("an invite stored before rsvpRequested existed stays rsvpable", () => {
+    const result = collapseCalendarSignals([cal({ id: "s1", data: { rsvpRequested: undefined } })]);
+    expect(result.winners.get("s1")).toEqual({ rsvpable: true });
+  });
+
   it("single invite: winner with no enrichment, nothing superseded, no orphans", () => {
     const result = collapseCalendarSignals([cal({ id: "s1" })]);
     expect(result.winners.get("s1")).toEqual({ rsvpable: true });

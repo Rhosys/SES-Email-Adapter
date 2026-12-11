@@ -25,6 +25,7 @@ import { ok, err, dbError } from "../../errors.js";
 import type { Logger } from "../../logger.js";
 import { buildProxyUid, validateProxyUid } from "./proxy-uid.js";
 import { buildForwardIcs, buildReplyIcs } from "./ics-builder.js";
+import { findAliasAttendee, isRsvpRequested } from "./rsvp-request.js";
 import { buildMimeMessage } from "../../email/mime-builder.js";
 import { formatAddress } from "../../email/address.js";
 import { buildOutboundMsgId } from "../message-id.js";
@@ -225,6 +226,7 @@ export class CalendarForwarder {
       proxyOrganizer,
       organizerCn: organizerName,
       attendeeAddress: calendarForwardingAddress,
+      aliasAttendee: findAliasAttendee(calendarData, aliasAddress),
     });
 
     // Sender: the alias itself when the account has verified the alias's domain for sending
@@ -246,7 +248,8 @@ export class CalendarForwarder {
 
     const cancelled = calendarData.method.toUpperCase() === "CANCEL";
     const subject = cancelled ? `Cancelled: ${calendarData.title}` : `Invitation: ${calendarData.title}`;
-    const body = await this.buildForwardBody(calendarData, { aliasAddress, organizerName, cancelled, timezone: timezone ?? "UTC" });
+    const rsvpRequested = !cancelled && isRsvpRequested(calendarData, aliasAddress);
+    const body = await this.buildForwardBody(calendarData, { aliasAddress, organizerName, cancelled, rsvpRequested, timezone: timezone ?? "UTC" });
 
     const sendResult = await this.sendCalendarMessage({
       from,
@@ -309,6 +312,15 @@ export class CalendarForwarder {
     if (originalCalendarMeetingInvite.method.toUpperCase() !== "REQUEST") {
       logger.info("RSVP for a non-REQUEST calendar invite — not RSVP-eligible. Dropping.", {
         code: "rsvp.not_rsvpable_method", accountId, veventUid, method: originalCalendarMeetingInvite.method,
+      });
+      return ok({ messageId: "", outboundMsgId: "" });
+    }
+
+    // The organizer never asked this alias to respond (no ATTENDEE entry for it with RSVP=TRUE) —
+    // typically a notification from a no-reply address. Relaying a REPLY there only bounces.
+    if (originalCalendarMeetingInvite.rsvpRequested === false) {
+      logger.info("RSVP for an invite that did not request a response from this alias — accepted but not relayed to the organizer.", {
+        code: "rsvp.not_requested", accountId, veventUid,
       });
       return ok({ messageId: "", outboundMsgId: "" });
     }
@@ -392,7 +404,7 @@ export class CalendarForwarder {
   /** Human-readable text (and, with a renderer, HTML) describing a forwarded invite. */
   private async buildForwardBody(
     calendarData: CalendarEventData,
-    ctx: { aliasAddress: string; organizerName: string; cancelled: boolean; timezone: string },
+    ctx: { aliasAddress: string; organizerName: string; cancelled: boolean; rsvpRequested: boolean; timezone: string },
   ): Promise<{ text: string; html?: string }> {
     const when = formatEventWhen(calendarData.startTime, calendarData.endTime, ctx.timezone);
     // The event URL comes from the inbound invite — only ever link http(s).
@@ -406,6 +418,7 @@ export class CalendarForwarder {
       description: calendarData.description?.trim() || undefined,
       aliasAddress: ctx.aliasAddress,
       cancelled: ctx.cancelled,
+      rsvpRequested: ctx.rsvpRequested,
     };
 
     const text = [
@@ -417,7 +430,7 @@ export class CalendarForwarder {
       ...(url ? [`Event page: ${url}`] : []),
       ...(fields.description ? ["", fields.description] : []),
       "",
-      `Numaeel forwarded this invitation, sent to your alias ${ctx.aliasAddress}, to your calendar.${ctx.cancelled ? "" : " Use your calendar's RSVP controls to respond."}`,
+      `Numaeel forwarded this invitation, sent to your alias ${ctx.aliasAddress}, to your calendar.${ctx.rsvpRequested ? " Use your calendar's RSVP controls to respond." : ""}`,
     ].join("\n");
 
     if (!this.renderTemplate) return { text };
