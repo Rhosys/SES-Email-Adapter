@@ -21,6 +21,9 @@ function makeNoopAdapters(): Record<EmxPlatform, ProviderAdapter> {
 }
 
 /** Provides sensible no-op defaults for all AppDeps fields that tests don't exercise. */
+/** Controls what the stubbed EmailContentStore.getRawEmailUrl resolves to; null simulates an expired original. */
+export const rawEmailUrlStub: { value: string | null } = { value: "https://signed.test/key" };
+
 export function makeAppDeps(overrides: Partial<AppDeps>): AppDeps {
   return {
     threadDb: {} as never,
@@ -46,7 +49,7 @@ export function makeAppDeps(overrides: Partial<AppDeps>): AppDeps {
     calendarForwarder: { forwardInvite: async () => ok(undefined), sendReply: async () => ok({ messageId: "stub" }) } as never,
     postApprovalCalendarDeps: { threadDb: {} as never, accountDb: {} as never, emailService: {} as never, serviceDomain: "platform.email.rhosys.cloud" } as never,
     schedulerClient: { scheduleMessage: async () => ok(undefined), deleteSchedule: async () => ok(undefined) } as never,
-    emailContentStore: { createReadUrl: async () => "https://signed.test/key", getRawEmailUrl: async () => "https://signed.test/key" } as never,
+    emailContentStore: { createReadUrl: async () => "https://signed.test/key", getRawEmailUrl: async () => rawEmailUrlStub.value } as never,
     triggerDigest: async () => {},
     embeddingGenerator: {} as never,
     threadMatcher: {} as never,

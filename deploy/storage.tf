@@ -10,23 +10,7 @@ resource "aws_s3_bucket" "emails" {
 resource "aws_s3_bucket_lifecycle_configuration" "emails" {
   bucket = aws_s3_bucket.emails.id
 
-  # Rule 1: free-tier 1-year expiry (only applies to objects tagged retention-tier=P1Y)
-  rule {
-    id     = "emails-free-tier-1yr"
-    status = "Enabled"
-    filter {
-      and {
-        prefix = "emails/"
-        tags = {
-          "retention-tier" = "P1Y"
-        }
-      }
-    }
-    expiration { days = 365 }
-  }
-
-  # Rule 2: default 5-year expiry on the emails/ prefix (applies to all emails/ objects)
-  # When both rules apply, S3 takes the shorter expiration — so free-tier objects (tagged) expire at 365 days, paid-tier (untagged) at 1825 days.
+  # Every raw inbound email expires after 5 years, unconditionally — no plan tiers, no tagging.
   rule {
     id     = "emails-default-5yr"
     status = "Enabled"
@@ -35,8 +19,6 @@ resource "aws_s3_bucket_lifecycle_configuration" "emails" {
     }
     expiration { days = 1825 }
   }
-
-  # No rule for saved/ — objects there have no lifecycle expiration.
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "emails" {

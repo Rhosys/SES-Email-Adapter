@@ -10,13 +10,14 @@ import type { RsvpReminderMessage } from "./scheduler/rsvp-reminder.js";
 import type { IDigestSendMessage } from "./digest/digest-worker.js";
 import type { ReindexSegmentMessage } from "./jobs/reindex/reindex-dispatcher.js";
 import type { DraftSendPayload } from "./processor/draft-send-dispatcher.js";
+import type { ThreadSavedStatePayload } from "./processor/thread-saved-state-worker.js";
 import { DateTime } from "luxon";
 import type { CompositeRoot } from "./composite-root.js";
 import type { Logger } from "./logger.js";
 import { isRsvpReplyAddress } from "./processor/inbound-router.js";
 import type { WsClientFrame, WsConnectedFrame } from "./notifier/types.js";
 
-const [MSG_TYPE_REINDEX, MSG_TYPE_SIDE_EFFECT, MSG_TYPE_DRAFT_SEND, MSG_TYPE_SIGNAL_FOLLOWUP, MSG_TYPE_RSVP_REMINDER, MSG_TYPE_DIGEST_DISPATCH, MSG_TYPE_DIGEST_SEND, MSG_TYPE_EMX_INBOUND, MSG_TYPE_EMX_DISPATCH, MSG_TYPE_EMX_IDLE] = SQS_MESSAGE_TYPES;
+const [MSG_TYPE_REINDEX, MSG_TYPE_SIDE_EFFECT, MSG_TYPE_DRAFT_SEND, MSG_TYPE_SIGNAL_FOLLOWUP, MSG_TYPE_RSVP_REMINDER, MSG_TYPE_DIGEST_DISPATCH, MSG_TYPE_DIGEST_SEND, MSG_TYPE_EMX_INBOUND, MSG_TYPE_EMX_DISPATCH, MSG_TYPE_EMX_IDLE, MSG_TYPE_THREAD_SAVED_STATE] = SQS_MESSAGE_TYPES;
 // Not a retry limit: the signals queue has no redrive policy/DLQ, so a failing message is
 // redelivered until its 14-day retention expires. Past this receive count the failure is
 // logged at ERROR instead of INFO, because it is clearly not a transient problem.
@@ -79,7 +80,7 @@ type HttpAuthorizerResponse = {
 // ---------------------------------------------------------------------------
 
 export function createHandler(root: HandlerDependencies) {
-  const { logger, processor, rsvpProcessor, mailDomain, onboardingHandler, domainHealthJob, healthcheckJob, reindexWorker, draftSendWorker, followupHandler, rsvpReminderHandler, digestDispatcher, digestWorker, sesFeedbackProcessor, authService, deviceStore, emxInboundWorker, emxDispatchWorker, emxIdleWorker, wsDeliverer, app } = root;
+  const { logger, processor, rsvpProcessor, mailDomain, onboardingHandler, domainHealthJob, healthcheckJob, reindexWorker, draftSendWorker, threadSavedStateWorker, followupHandler, rsvpReminderHandler, digestDispatcher, digestWorker, sesFeedbackProcessor, authService, deviceStore, emxInboundWorker, emxDispatchWorker, emxIdleWorker, wsDeliverer, app } = root;
 
   // ---------------------------------------------------------------------------
   // Lambda entry point
@@ -255,6 +256,15 @@ export function createHandler(root: HandlerDependencies) {
 
     if (messageType === MSG_TYPE_DRAFT_SEND) {
       return draftSendWorker.process(body as DraftSendPayload);
+    }
+
+    if (messageType === MSG_TYPE_THREAD_SAVED_STATE) {
+      const message = body as ThreadSavedStatePayload;
+      if (!message.accountId || !message.threadId || typeof message.saved !== "boolean") {
+        logger.error("Malformed thread_saved_state payload — missing required fields. Dropping message.", { code: "handler.sqs.malformed_thread_saved_state", sqsMessageId });
+        return ok(undefined);
+      }
+      return threadSavedStateWorker.process(message);
     }
 
     if (messageType === MSG_TYPE_SIGNAL_FOLLOWUP) {

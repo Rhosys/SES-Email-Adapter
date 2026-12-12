@@ -216,7 +216,6 @@ describe("Quarantine response — handler + real processor", () => {
       logger: processorLogger,
       notifier: notifier as never,
       forwardingService: { forward: vi.fn().mockResolvedValue(ok(undefined)), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) } as never,
-      retentionService: { applyPlanRetention: vi.fn().mockResolvedValue({ s3Key: "retained/test.eml" }) } as never,
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply" })) } as never,
       sqsDispatcher: sqsDispatcher as never,
       draftSendDispatcher: { dispatch: async () => ok(undefined) } as never,

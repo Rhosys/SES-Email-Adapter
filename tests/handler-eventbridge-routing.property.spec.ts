@@ -143,10 +143,6 @@ vi.mock("../src/database/thread-matcher.js", () => ({
   createSearchDatabase: () => ({ upsertEmbedding: vi.fn().mockResolvedValue({ isOk: () => true, value: undefined }) }),
 }));
 
-vi.mock("../src/embedding/s3-retention-service.js", () => ({
-  S3RetentionServiceImpl: vi.fn().mockImplementation(() => ({})),
-}));
-
 vi.mock("../src/jobs/reindex/reindex-worker.js", () => ({
   ReindexWorker: vi.fn().mockImplementation(() => ({})),
 }));

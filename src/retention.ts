@@ -103,3 +103,38 @@ export function resolveRetention(
   if (accountCtx.retentionDuration) return accountCtx.retentionDuration;
   return "P3M";
 }
+
+/** Luxon (and the UI) count a month as 30 days when converting a duration to seconds. */
+const MONTH_SECONDS = 30 * 24 * 60 * 60;
+
+/** An unsaved thread never lands closer than this to expiry. */
+const MINIMUM_REMAINING_AFTER_UNSAVE_SECONDS = MONTH_SECONDS;
+
+/**
+ * The retention an item gets when it is unsaved: the account's CURRENT retention (not whatever the item last
+ * recorded — a saved item is exactly the kind that stopped receiving mail, so its stored value may be long
+ * stale), lengthened if needed so at least a month remains. A thread that sat saved for years would otherwise
+ * come back with an expiry already in the past and be swept almost immediately.
+ *
+ * The floor is expressed as a longer retentionDuration (whole months, rounded up) rather than a separate
+ * ttl, so `ttl = createdAt + retentionDuration` still holds for the item — the UI and Aurora both derive
+ * expiry from exactly that. A retention that already leaves a month is returned untouched.
+ */
+export function retentionAfterUnsave(
+  accountRetention: RetentionDuration | undefined,
+  createdAt: string,
+  now: Date = new Date(),
+): { retentionDuration: RetentionDuration; ttl: number | undefined } {
+  const resolved = resolveRetention({ ...(accountRetention ? { retentionDuration: accountRetention } : {}) }, null);
+  const seconds = durationToSeconds(resolved);
+  if (seconds === null) return { retentionDuration: resolved, ttl: undefined };
+
+  const createdMs = new Date(createdAt).getTime();
+  const naturalExpiryMs = createdMs + seconds * 1000;
+  const earliestExpiryMs = now.getTime() + MINIMUM_REMAINING_AFTER_UNSAVE_SECONDS * 1000;
+  if (naturalExpiryMs >= earliestExpiryMs) return { retentionDuration: resolved, ttl: retentionTtl(resolved, createdAt) };
+
+  const months = Math.ceil((earliestExpiryMs - createdMs) / (MONTH_SECONDS * 1000));
+  const retentionDuration = `P${months}M`;
+  return { retentionDuration, ttl: retentionTtl(retentionDuration, createdAt) };
+}

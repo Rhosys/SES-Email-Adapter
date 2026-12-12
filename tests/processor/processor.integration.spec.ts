@@ -14,7 +14,6 @@ import type { ContentSanitizerClient } from "../../src/processor/content-sanitiz
 import type { SignalClassifier, ClassificationOutput } from "../../src/classifier/classifier.js";
 import type { EmbeddingGenerator, EmbeddingResult } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
-import type { S3RetentionService } from "../../src/embedding/s3-retention-service.js";
 import type { Signal, Thread, Alias } from "../../src/types/index.js";
 import type { EmailService } from "../../src/email/email-service.js";
 import { dbError } from "../../src/errors.js";
@@ -138,12 +137,6 @@ function makeArcMatcher(): ThreadMatcherPort {
   };
 }
 
-function makeRetentionService(): S3RetentionService {
-  return {
-    applyPlanRetention: vi.fn().mockResolvedValue({ s3Key: `emails/${SES_MESSAGE_ID}` }),
-  };
-}
-
 function makeSqsDispatcher(): SqsDispatcher {
   return {
     sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))),
@@ -262,7 +255,6 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
   let embeddingGenerator: EmbeddingGenerator;
   let auroraWriter: MultiClusterAuroraWriter;
   let threadMatcher: ThreadMatcherPort;
-  let retentionService: S3RetentionService;
   let sqsDispatcher: SqsDispatcher;
   let notifier: Notifier;
   let forwardingService: IForwardingService;
@@ -280,7 +272,6 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
     embeddingGenerator = makeEmbeddingGenerator();
     auroraWriter = makeAuroraWriter();
     threadMatcher = makeArcMatcher();
-    retentionService = makeRetentionService();
     sqsDispatcher = makeSqsDispatcher();
     notifier = makeNotifier();
     forwardingService = makeForwarder();
@@ -295,7 +286,6 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
       threadMatcher,
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
-      retentionService,
       sqsDispatcher,
       notifier,
       forwardingService,
@@ -345,7 +335,6 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
       expect(arcOrder).toBeLessThan(signalOrder);
 
       // S3 retention was attempted
-      expect(retentionService.applyPlanRetention).toHaveBeenCalledOnce();
 
       // Aurora upsert ran after signal save
       expect(auroraWriter.upsertEmbedding).toHaveBeenCalledOnce();
@@ -409,7 +398,6 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
       expect(threadDb.saveSignal).not.toHaveBeenCalled();
 
       // S3 retention was attempted (idempotent, always runs)
-      expect(retentionService.applyPlanRetention).toHaveBeenCalledOnce();
 
       // Aurora upsert ran (idempotent)
       expect(auroraWriter.upsertEmbedding).toHaveBeenCalledOnce();
@@ -449,7 +437,6 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
       expect(sqsDispatcher.sendMessage).not.toHaveBeenCalled();
 
       // S3 retention still ran (fire-and-forget, before Aurora)
-      expect(retentionService.applyPlanRetention).toHaveBeenCalledOnce();
     });
   });
 

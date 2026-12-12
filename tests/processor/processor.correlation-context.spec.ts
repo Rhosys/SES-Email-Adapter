@@ -121,7 +121,6 @@ describe("processSideEffect — correlation context", () => {
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       notifier: mock<Notifier>(),
       forwardingService: opts.forwardingService,
-      retentionService: { applyPlanRetention: vi.fn().mockResolvedValue({ s3Key: "retained/test.eml" }) },
       replySender: opts.replySender,
       sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) },
       logger: mockLogger,

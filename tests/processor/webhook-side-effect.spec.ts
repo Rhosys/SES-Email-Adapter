@@ -13,7 +13,6 @@ import type { ContentSanitizerClient } from "../../src/processor/content-sanitiz
 import type { SignalClassifier } from "../../src/classifier/classifier.js";
 import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
-import type { S3RetentionService } from "../../src/embedding/s3-retention-service.js";
 import type { Signal, Thread, Alias } from "../../src/types/index.js";
 import { BillingHandler } from "../../src/billing/billing-handler.js";
 import type { EmailService } from "../../src/email/email-service.js";
@@ -146,7 +145,6 @@ function makeProcessor(opts: { store: ReturnType<typeof makeStore>; logger: Mock
     threadMatcher: { findMatch: vi.fn(), upsertEmbedding: vi.fn(), deleteEmbeddingsForThread: vi.fn() } as unknown as ThreadMatcherPort,
     ruleEvaluator: makeRuleEvaluator3(opts.logger),
     logger: opts.logger,
-    retentionService: { applyPlanRetention: vi.fn() } as unknown as S3RetentionService,
     sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) } as unknown as SqsDispatcher,
     notifier: mock<Notifier>(),
     forwardingService: opts.forwardingService ?? { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) } as unknown as IForwardingService,
@@ -190,7 +188,6 @@ describe("processSideEffect — forward dispatches to ForwardingService", () => 
       threadMatcher: { findMatch: vi.fn(), upsertEmbedding: vi.fn(), deleteEmbeddingsForThread: vi.fn() } as unknown as ThreadMatcherPort,
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
-      retentionService: { applyPlanRetention: vi.fn() } as unknown as S3RetentionService,
       sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) } as unknown as SqsDispatcher,
       notifier: notifier,
       forwardingService: forwarder as unknown as IForwardingService,
@@ -318,7 +315,6 @@ describe("processSideEffect — pong eligibility (sender ownership)", () => {
       threadMatcher: { findMatch: vi.fn(), upsertEmbedding: vi.fn(), deleteEmbeddingsForThread: vi.fn() } as unknown as ThreadMatcherPort,
       ruleEvaluator: makeRuleEvaluator3(opts.logger),
       logger: opts.logger,
-      retentionService: { applyPlanRetention: vi.fn() } as unknown as S3RetentionService,
       sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) } as unknown as SqsDispatcher,
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) } as unknown as IForwardingService,

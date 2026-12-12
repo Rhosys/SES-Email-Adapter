@@ -79,6 +79,7 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
   public readonly healthcheckJob = notWired<HandlerDependencies['healthcheckJob']>('healthcheckJob');
   public readonly reindexWorker = notWired<HandlerDependencies['reindexWorker']>('reindexWorker');
   public readonly draftSendWorker = notWired<HandlerDependencies['draftSendWorker']>('draftSendWorker');
+  public readonly threadSavedStateWorker = notWired<HandlerDependencies['threadSavedStateWorker']>('threadSavedStateWorker');
   public readonly followupHandler = notWired<HandlerDependencies['followupHandler']>('followupHandler');
   public readonly rsvpReminderHandler = notWired<HandlerDependencies['rsvpReminderHandler']>('rsvpReminderHandler');
   public readonly digestDispatcher = notWired<HandlerDependencies['digestDispatcher']>('digestDispatcher');
@@ -174,7 +175,6 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
       ruleEvaluator: new JsonLogicRuleEvaluator(logger, userCodeExecutor, { annotateRuleError: async () => ok(undefined) }),
       notifier: { notifySignal: async () => ok(undefined), notifyThread: async () => ok(undefined), notifyBlocked: async () => ok(undefined) },
       forwardingService,
-      retentionService: { applyPlanRetention: async (s3Key, _input) => ({ s3Key }) },
       replySender: { sendReply: async () => ok({ messageId: 'stub-reply' }) },
       sqsDispatcher: { sendMessage: async () => ok(undefined) },
       draftSendDispatcher,

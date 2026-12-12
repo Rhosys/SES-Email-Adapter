@@ -1,4 +1,4 @@
-import { GetObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, PutObjectTaggingCommand, type S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { ok, err, type Result } from "./errors.js";
@@ -68,6 +68,11 @@ export type S3UploadError = { kind: "s3_upload_failed"; reason: string };
 
 const uploadError = (reason: string): S3UploadError => ({ kind: "s3_upload_failed", reason });
 
+/** True when an S3 error means the object does not exist (GetObject → NoSuchKey, HeadObject → NotFound), e.g. expired by its lifecycle rule. */
+export function isObjectMissingError(e: unknown): boolean {
+  return e instanceof Error && (e.name === "NoSuchKey" || e.name === "NotFound");
+}
+
 export class S3ObjectStorage {
   constructor(
     private readonly s3Client: S3Client,
@@ -80,11 +85,39 @@ export class S3ObjectStorage {
     return res.Body!.transformToByteArray();
   }
 
+  /** Whether the object still exists. Any failure other than "missing" propagates. */
+  async objectExists(key: string): Promise<boolean> {
+    try {
+      await this.s3Client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
+      return true;
+    } catch (e) {
+      if (isObjectMissingError(e)) return false;
+      throw e;
+    }
+  }
+
   /** A short-lived (30s) presigned GET URL for reading a single object. */
   async createReadUrl(key: string): Promise<string> {
     return getSignedUrl(this.s3Client as unknown as Parameters<typeof getSignedUrl>[0], new GetObjectCommand({ Bucket: this.bucket, Key: key }), {
       expiresIn: 30,
     });
+  }
+
+  /**
+   * Replace an existing object's `retention` lifecycle tag after upload. A null tag leaves the
+   * object untagged — the state the bucket's lifecycle rules treat as "never expires". An object
+   * that is already gone is not an error.
+   */
+  async setRetentionTag(key: string, retentionTag: string | null): Promise<void> {
+    try {
+      await this.s3Client.send(new PutObjectTaggingCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Tagging: { TagSet: retentionTag ? [{ Key: "retention", Value: retentionTag }] : [] },
+      }));
+    } catch (e) {
+      if (!isObjectMissingError(e)) throw e;
+    }
   }
 
   /** Write an object directly (SDK PutObject). */

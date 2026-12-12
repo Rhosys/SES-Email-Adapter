@@ -3,33 +3,13 @@ import { getRetentionForPlan, getUserDisplayedRetention, type BillingPlan } from
 
 const ALL_PLANS: BillingPlan[] = ["Free", "Beta", "Paid", "Lifetime", "Premium", "Internal", "Enterprise"];
 
-describe("Retention tier on S3 tag and DynamoDB record always agree", () => {
+describe("Plan-to-retention mapping and displayed retention always agree", () => {
   it.each(ALL_PLANS.map((plan) => ({ plan })))("plan=$plan — retentionDuration matches plan-to-retention mapping", ({ plan }) => {
     const retention = getRetentionForPlan(plan);
 
-    if (plan === "Free" || plan === "Beta") {
-      expect(retention.retentionDuration).toBe("P1Y");
-      expect(retention.s3Tag).toBe("retention-tier=P1Y");
-    }
-    if (plan === "Paid" || plan === "Lifetime") {
-      expect(retention.retentionDuration).toBe("P5Y");
-      expect(retention.s3Tag).toBeNull();
-    }
-    if (plan === "Premium" || plan === "Internal" || plan === "Enterprise") {
-      expect(retention.retentionDuration).toBe("P1000Y");
-      expect(retention.s3Tag).toBeNull();
-      expect(retention.copyToSaved).toBe(true);
-    }
-  });
-
-  it.each(ALL_PLANS.map((plan) => ({ plan })))("plan=$plan — S3 tag presence correlates with retention duration", ({ plan }) => {
-    const retention = getRetentionForPlan(plan);
-
-    if (plan === "Free" || plan === "Beta") {
-      expect(retention.s3Tag).not.toBeNull();
-    } else {
-      expect(retention.s3Tag).toBeNull();
-    }
+    if (plan === "Free" || plan === "Beta") expect(retention.retentionDuration).toBe("P1Y");
+    if (plan === "Paid" || plan === "Lifetime") expect(retention.retentionDuration).toBe("P5Y");
+    if (plan === "Premium" || plan === "Internal" || plan === "Enterprise") expect(retention.retentionDuration).toBe("P1000Y");
   });
 
   it.each(ALL_PLANS.map((plan) => ({ plan })))("plan=$plan — deterministic (same plan → same result)", ({ plan }) => {
