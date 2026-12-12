@@ -16,7 +16,6 @@ import type { SignalClassifier, ClassificationOutput } from "../../src/classifie
 import type { EmbeddingGenerator, EmbeddingResult } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
 import type { ThreadMatcherPort } from "../../src/processor/incoming-email-processor.js";
-import type { S3RetentionService } from "../../src/embedding/s3-retention-service.js";
 import type { Thread, Alias, EmailTemplate, Rule } from "../../src/types/index.js";
 import type { InboundSignalMessage, ReplySender } from "../../src/processor/incoming-email-processor.js";
 import type { EmailService } from "../../src/email/email-service.js";
@@ -177,10 +176,6 @@ describe("Single createThread call with complete mutations", () => {
       sendReply: vi.fn().mockResolvedValue(ok({ messageId: "pong-msg-001" })),
     };
 
-    const retentionService: S3RetentionService | undefined = testCase.hasRetention
-      ? { applyPlanRetention: vi.fn().mockResolvedValue({ s3Key: "emails/test-ses-id" }) }
-      : undefined;
-
     const mockLogger = createMockLogger();
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       threadDb, accountDb, processingDb,
@@ -195,7 +190,6 @@ describe("Single createThread call with complete mutations", () => {
       logger: mockLogger,
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
-      retentionService: retentionService ?? { applyPlanRetention: vi.fn().mockResolvedValue({ s3Key: "emails/test-ses-id" }) },
       draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
       calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
     });

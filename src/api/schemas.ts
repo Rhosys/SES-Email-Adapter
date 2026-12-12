@@ -542,6 +542,7 @@ export const Thread = z.object({
   createdAt: z.string().readonly(),
   updatedAt: z.string().readonly(),
   retentionDuration: RetentionDuration.optional().readonly(),
+  saved: z.boolean().readonly(),
   urgency: ThreadUrgency.optional(),
   followupAt: z.iso.datetime().optional().readonly(),
   sender: z.object({ address: z.string(), name: z.string().optional() }),

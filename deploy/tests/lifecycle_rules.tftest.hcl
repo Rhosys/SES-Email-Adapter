@@ -146,35 +146,18 @@ override_resource {
   }
 }
 
-# Verify exactly 2 lifecycle rules exist on the emails bucket
+# Verify exactly 1 lifecycle rule exists on the emails bucket
 run "lifecycle_rules_count" {
   command = plan
 
   assert {
-    condition     = length(aws_s3_bucket_lifecycle_configuration.emails.rule) == 2
-    error_message = "Email bucket must have exactly 2 lifecycle rules"
+    condition     = length(aws_s3_bucket_lifecycle_configuration.emails.rule) == 1
+    error_message = "Email bucket must have exactly 1 lifecycle rule"
   }
 }
 
-# Rule 1: emails/ prefix + tag retention-tier=P1Y → expire after 365 days
-run "lifecycle_rule_free_tier" {
-  command = plan
-
-  assert {
-    condition     = anytrue([
-      for rule in aws_s3_bucket_lifecycle_configuration.emails.rule :
-      rule.id == "emails-free-tier-1yr" &&
-      rule.status == "Enabled" &&
-      rule.filter[0].and[0].prefix == "emails/" &&
-      rule.filter[0].and[0].tags["retention-tier"] == "P1Y" &&
-      rule.expiration[0].days == 365
-    ])
-    error_message = "Free-tier rule must have id='emails-free-tier-1yr', prefix='emails/', tag retention-tier=P1Y, expiration=365 days"
-  }
-}
-
-# Rule 2: emails/ prefix (no tag filter) → expire after 1825 days
-run "lifecycle_rule_paid_default" {
+# The single rule: emails/ prefix (no tag filter) → expire after 1825 days, for every object
+run "lifecycle_rule_flat_5yr" {
   command = plan
 
   assert {
@@ -185,23 +168,6 @@ run "lifecycle_rule_paid_default" {
       rule.filter[0].prefix == "emails/" &&
       rule.expiration[0].days == 1825
     ])
-    error_message = "Paid default rule must have id='emails-default-5yr', prefix='emails/', no tag filter, expiration=1825 days"
-  }
-}
-
-# No rule covers saved/ prefix
-run "lifecycle_rule_no_saved_prefix" {
-  command = plan
-
-  assert {
-    condition     = alltrue([
-      for rule in aws_s3_bucket_lifecycle_configuration.emails.rule :
-      !anytrue([
-        for filter in rule.filter :
-        filter.prefix == "saved/" ||
-        (filter.and != null && anytrue([for t in filter.and : t.prefix == "saved/"]))
-      ])
-    ])
-    error_message = "No lifecycle rule must cover the saved/ prefix"
+    error_message = "Rule must have id='emails-default-5yr', prefix='emails/', no tag filter, expiration=1825 days"
   }
 }

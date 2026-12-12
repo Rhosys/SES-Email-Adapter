@@ -1,7 +1,6 @@
 import type { S3Client } from "@aws-sdk/client-s3";
 import { S3ObjectStorage, type PresignedPost, type UploadField } from "./s3-object-storage.js";
-import { effectiveEmailKey } from "./embedding/retention-tier.js";
-import type { Signal, EmailSignalData } from "./types/index.js";
+import type { EmailSignalData } from "./types/index.js";
 
 const EMAIL_BUCKET = process.env["EMAIL_BUCKET"] ?? "";
 const CONTENT_BUCKET = process.env["CONTENT_BUCKET"] ?? "";
@@ -43,9 +42,10 @@ export class EmailContentStore {
     return this.storage.createReadUrl(s3Key);
   }
 
-  /** Short-lived read URL for a signal's raw email, resolving the retention-tier storage key. */
-  async getRawEmailUrl(signal: Pick<Signal<EmailSignalData>, "createdAt"> & { data: Pick<EmailSignalData, "s3Key"> }): Promise<string> {
-    return this.storage.createReadUrl(effectiveEmailKey(signal.data.s3Key, signal.createdAt));
+  /** Short-lived read URL for a signal's raw email, or null once the object has expired from the bucket (flat 5-year lifecycle). */
+  async getRawEmailUrl(signal: { data: Pick<EmailSignalData, "s3Key"> }): Promise<string | null> {
+    if (!(await this.storage.objectExists(signal.data.s3Key))) return null;
+    return this.storage.createReadUrl(signal.data.s3Key);
   }
 }
 
@@ -60,6 +60,11 @@ export class ContentStore {
   /** Read raw bytes back for an extracted-content key. */
   async getContent(s3Key: string): Promise<Uint8Array> {
     return this.storage.getObject(s3Key);
+  }
+
+  /** Re-tag an already-uploaded object's retention tier (null = untagged = never expires). */
+  async setRetentionTag(s3Key: string, retentionTag: string | null): Promise<void> {
+    await this.storage.setRetentionTag(s3Key, retentionTag);
   }
 
   /**

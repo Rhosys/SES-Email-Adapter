@@ -15,7 +15,6 @@ import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
 import type { Notifier } from "../../src/notifier/types.js";
 import type { IForwardingService } from "../../src/forwarding/forwarding-service.js";
-import type { S3RetentionService } from "../../src/embedding/s3-retention-service.js";
 import type { DraftSendDispatch } from "../../src/processor/draft-send-dispatcher.js";
 import { BillingHandler } from "../../src/billing/billing-handler.js";
 import type { HandlerRegistry } from "../../src/workflow/registry.js";
@@ -260,7 +259,6 @@ interface Harness {
   threadMatcher: MockProxy<ThreadMatcherPort>;
   ruleEvaluator: MockProxy<RuleEvaluator>;
   notifier: MockProxy<Notifier>;
-  retentionService: MockProxy<S3RetentionService>;
   sqsDispatcher: MockProxy<SqsDispatcher>;
   schedulerClient: MockProxy<SchedulerClient>;
   emailContentStore: MockProxy<EmailContentStore>;
@@ -280,7 +278,6 @@ function makeHarness(): Harness {
   const threadMatcher = mock<ThreadMatcherPort>();
   const ruleEvaluator = mock<RuleEvaluator>();
   const notifier = mock<Notifier>();
-  const retentionService = mock<S3RetentionService>();
   const sqsDispatcher = mock<SqsDispatcher>();
   const schedulerClient = mock<SchedulerClient>();
   const emailContentStore = mock<EmailContentStore>();
@@ -327,7 +324,6 @@ function makeHarness(): Harness {
   threadMatcher.findMatch.mockResolvedValue(ok(null));
   ruleEvaluator.evaluate.mockResolvedValue({ matched: false, dynamicActions: [], warnings: [] });
   notifier.notifySignal.mockResolvedValue(ok(undefined));
-  retentionService.applyPlanRetention.mockResolvedValue({ s3Key: S3_KEY });
   sqsDispatcher.sendMessage.mockResolvedValue(ok(undefined));
   schedulerClient.createFollowupSchedule.mockResolvedValue(ok(undefined));
   schedulerClient.createRsvpReminderSchedule.mockResolvedValue(ok(undefined));
@@ -347,7 +343,6 @@ function makeHarness(): Harness {
     logger,
     notifier,
     forwardingService: mock<IForwardingService>(),
-    retentionService,
     replySender: mock<ReplySender>(),
     sqsDispatcher,
     draftSendDispatcher: mock<DraftSendDispatch>(),
@@ -361,7 +356,7 @@ function makeHarness(): Harness {
     platformTenantName: "test-platform",
   });
 
-  return { processor, logger, threadDb, accountDb, processingDb, resourceDb, contentSanitizer, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, retentionService, sqsDispatcher, schedulerClient, emailContentStore, contentStore };
+  return { processor, logger, threadDb, accountDb, processingDb, resourceDb, contentSanitizer, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, sqsDispatcher, schedulerClient, emailContentStore, contentStore };
 }
 
 function run(h: Harness, msg: InboundSignalMessage = makeMessage(), receiveCount = 1, opts?: ProcessInboundOptions) {
@@ -400,7 +395,6 @@ function expectNoIngestBeyondSave(h: Harness): void {
   expect(h.threadDb.updateThread).not.toHaveBeenCalled();
   expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
   expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
-  expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
 }
 
 // ===========================================================================
@@ -519,7 +513,7 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
   });
 
-  it.each([2, 31])("on redelivery %i of a saved active signal, resumes retention, Aurora, and dispatch without re-ingesting", async (receiveCount) => {
+  it.each([2, 31])("on redelivery %i of a saved active signal, resumes Aurora and dispatch without re-ingesting", async (receiveCount) => {
     const h = makeHarness();
     const saved = makeSavedSignal();
     const thread = makeThread({ id: "thr-saved" });
@@ -529,7 +523,6 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(result.isOk()).toBe(true);
     expect(logCodes(h, "info")).toContain("processor.retry_signal_found");
     expect(h.threadDb.getThread).toHaveBeenCalledWith(ACCOUNT_ID, "thr-saved");
-    expect(h.retentionService.applyPlanRetention).toHaveBeenCalledWith(S3_KEY, expect.anything());
     expect(h.auroraWriter.upsertEmbedding).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thr-saved", signalId: "sgn-saved", embedding: [0.5, 0.5] }));
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledWith({ signal: saved, thread });
     expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
@@ -592,16 +585,6 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(result.isErr() && result.error.kind === "db_error" && result.error.message).toBe("thread not found on retry");
   });
 
-  it("on redelivery, returns the account lookup error", async () => {
-    const h = makeHarness();
-    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
-    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
-    h.accountDb.getAccount.mockResolvedValue(err(dbError("account down")));
-    const result = await run(h, makeMessage(), 2);
-    expect(result.isErr() && result.error.kind).toBe("db_error");
-    expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
-  });
-
   it("on redelivery, fails and does not dispatch when the Aurora upsert fails", async () => {
     const h = makeHarness();
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
@@ -623,15 +606,6 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(logCodes(h, "error")).toContain("processor.side_effect_dispatch_failed");
   });
 
-  it("on redelivery with a null account, still applies retention using the default plan", async () => {
-    const h = makeHarness();
-    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
-    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
-    h.accountDb.getAccount.mockResolvedValue(ok(null));
-    const result = await run(h, makeMessage(), 2);
-    expect(result.isOk()).toBe(true);
-    expect(h.retentionService.applyPlanRetention).toHaveBeenCalledTimes(1);
-  });
 });
 
 // ===========================================================================
@@ -1254,7 +1228,6 @@ describe("processInbound — embeddings", () => {
     const signal = onlySavedEmailSignal(h);
     expect(signal.data.workflow).toBe("healthcheck");
     expect(signal.data.workflowData).toEqual({ workflow: "healthcheck" });
-    expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
   });
 });
 
@@ -1883,7 +1856,6 @@ describe("processInbound — active thread and signal persistence", () => {
     const result = await run(h);
     expect(result.isErr()).toBe(true);
     expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, IDEMPOTENCY_KEY);
-    expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
     expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
   });
@@ -1952,21 +1924,6 @@ describe("processInbound — active post-save steps", () => {
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
-  it("applies S3 retention for the account's billing plan", async () => {
-    const h = makeHarness();
-    await run(h);
-    expect(h.retentionService.applyPlanRetention).toHaveBeenCalledWith(S3_KEY, expect.objectContaining({ copyToSaved: expect.any(Boolean) }));
-  });
-
-  it("warns and continues when S3 retention throws", async () => {
-    const h = makeHarness();
-    h.retentionService.applyPlanRetention.mockRejectedValue(new Error("s3 down"));
-    const result = await run(h);
-    expect(result.isOk()).toBe(true);
-    expect(logCodes(h, "warn")).toContain("processor.s3_retention_failed");
-    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
-  });
-
   it("upserts the embedding to Aurora for the saved signal and its thread", async () => {
     const h = makeHarness();
     await run(h);
@@ -2028,15 +1985,14 @@ describe("processInbound — active post-save steps", () => {
     expect(logCodes(h, "error")).toContain("processor.side_effect_dispatch_failed");
   });
 
-  it("runs the post-save steps in order: stats, retention, Aurora, dispatch", async () => {
+  it("runs the post-save steps in order: stats, Aurora, dispatch", async () => {
     const h = makeHarness();
     const order: string[] = [];
     h.accountDb.incrementStatMetric.mockImplementation(async () => { order.push("stats"); return ok(undefined); });
-    h.retentionService.applyPlanRetention.mockImplementation(async () => { order.push("retention"); return { s3Key: S3_KEY }; });
     h.auroraWriter.upsertEmbedding.mockImplementation(async () => { order.push("aurora"); return ok(undefined); });
     h.sqsDispatcher.sendMessage.mockImplementation(async () => { order.push("dispatch"); return ok(undefined); });
     await run(h);
-    expect(order).toEqual(["stats", "retention", "aurora", "dispatch"]);
+    expect(order).toEqual(["stats", "aurora", "dispatch"]);
   });
 });
 

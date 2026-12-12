@@ -78,6 +78,7 @@ export function toApiThread(thread: DbThread): Api.Thread {
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
     ...(thread.retentionDuration ? { retentionDuration: thread.retentionDuration as Api.Thread["retentionDuration"] } : {}),
+    saved: thread.saved === true,
     ...(thread.urgency ? { urgency: thread.urgency as Api.Thread["urgency"] } : {}),
     ...(thread.followupAt ? { followupAt: thread.followupAt } : {}),
     sender: { address: thread.sender?.address ?? "", ...(thread.sender?.name ? { name: thread.sender.name } : {}) },

@@ -285,13 +285,29 @@ export class ThreadsApi {
         }
       }
 
+      if (body.saved !== undefined) {
+        // Flip the thread's own flag now, so the response and any mail arriving in the meantime see
+        // the new state, then hand the signals and attachments to the worker. Dispatched on every
+        // request (not only a change) so a retry after a failed enqueue still completes the cascade.
+        const savedResult = await threadDb.setThreadSavedState(accountId, thread.id, { saved: body.saved });
+        if (savedResult.isErr()) {
+          logger.error(`Failed to set thread saved state: ${savedResult.error.message}`, { code: "api.thread.set_saved_failed", error: savedResult.error });
+          return err(c, 500, "Internal Server Error");
+        }
+        const enqueueResult = await signalQueue.send("thread_saved_state", { accountId, threadId: thread.id, saved: body.saved });
+        if (enqueueResult.isErr()) {
+          logger.error(`Failed to enqueue thread saved-state change: ${enqueueResult.error.message}`, { code: "api.thread.saved_state_enqueue_failed", error: enqueueResult.error });
+          return err(c, 500, "Failed to apply saved state");
+        }
+      }
+
       const updateResult = await threadDb.updateThread(accountId, thread.id, status, lastSignalAt, fields);
       if (updateResult.isErr()) {
         logger.error(`Failed to update thread: ${updateResult.error.message}`, { code: "api.thread.update_failed", error: updateResult.error });
         return err(c, 500, "Internal Server Error");
       }
 
-      const changedFields = Object.keys(fields).concat(statusChanged ? ["status"] : []);
+      const changedFields = Object.keys(fields).concat(statusChanged ? ["status"] : [], body.saved !== undefined ? ["saved"] : []);
       logger.info("Thread updated", { code: "api.threads.patched", accountId, threadId, changedFields });
       return c.json(toApiThread(updateResult.value), 200);
     });
@@ -851,6 +867,7 @@ export class ThreadsApi {
       // the original — viewing never does.
       if (type === "original") {
         const url = await emailContentStore.getRawEmailUrl(signal);
+        if (!url) return err(c, 404, "Raw email not available", "SIGNAL_NOT_FOUND");
         return c.redirect(url, 307);
       }
 
