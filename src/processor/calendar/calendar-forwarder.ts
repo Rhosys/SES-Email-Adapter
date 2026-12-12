@@ -19,7 +19,9 @@
 // ---------------------------------------------------------------------------
 
 import type { EmailService, EmailServiceError } from "../../email/email-service.js";
-import type { Signal, CalendarEventData, Domain } from "../../types/index.js";
+import type { Signal, CalendarEventData } from "../../types/index.js";
+import type { AccountDatabase } from "../../database/account-database.js";
+import type { renderTemplate } from "../../email/template-renderer.js";
 import type { DbError, Result } from "../../errors.js";
 import { ok, err, dbError } from "../../errors.js";
 import type { Logger } from "../../logger.js";
@@ -157,27 +159,25 @@ interface CalendarSend {
   logContext: Record<string, unknown>;
 }
 
-export interface CalendarForwarderDeps {
-  emailService: EmailService;
-  serviceDomain: string;
-  hmac: HmacSecretGenerator;
-  /**
-   * Looks up the alias's domain so a forward can be sent as the alias itself when the account has
-   * verified that domain for sending. Without it, forwards always go from the platform proxy address.
-   */
-  accountDb?: { getDomainByName(accountId: string, domainName: string): Promise<Result<Domain | null, DbError>> };
-  /** Renders the HTML body of a forwarded invite. Without it, forwards carry a text body only. */
-  renderTemplate?: (name: string, data: Record<string, unknown>) => Promise<string>;
-}
-
 export class CalendarForwarder {
   private readonly emailService: EmailService;
   private readonly serviceDomain: string;
   private readonly hmac: HmacSecretGenerator;
-  private readonly accountDb: CalendarForwarderDeps["accountDb"];
-  private readonly renderTemplate: CalendarForwarderDeps["renderTemplate"];
+  /**
+   * Looks up the alias's domain so a forward can be sent as the alias itself when the account has
+   * verified that domain for sending. Without it, forwards always go from the platform proxy address.
+   */
+  private readonly accountDb: AccountDatabase | undefined;
+  /** Renders the HTML body of a forwarded invite. Without it, forwards carry a text body only. */
+  private readonly renderTemplate: typeof renderTemplate | undefined;
 
-  constructor(deps: CalendarForwarderDeps) {
+  constructor(deps: {
+    emailService: EmailService;
+    serviceDomain: string;
+    hmac: HmacSecretGenerator;
+    accountDb?: AccountDatabase;
+    renderTemplate?: typeof renderTemplate;
+  }) {
     this.emailService = deps.emailService;
     this.serviceDomain = deps.serviceDomain;
     this.hmac = deps.hmac;

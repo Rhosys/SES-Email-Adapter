@@ -7,6 +7,7 @@ import { EmailService } from "../../src/email/email-service.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 import { checkDomain } from "../../src/dns/dns-checker.js";
 import type { ThreadMatcher } from "../../src/database/thread-matcher.js";
+import type { SesDomainIdentityService } from "../../src/email/domain-identity-service.js";
 
 // ---------------------------------------------------------------------------
 // Component test: Healthcheck Send Pipeline
@@ -101,8 +102,8 @@ describe("Healthcheck send pipeline — SES interface contract", () => {
     const validator = new HealthcheckValidator({
       threadDb: { listActiveThreadsSince: vi.fn().mockResolvedValue(ok(threads)) } as never,
       searchDatabase: { hasEmbedding: vi.fn().mockResolvedValue(ok(true)) } as unknown as ThreadMatcher,
-      domainIdentityService: { canSendFrom: vi.fn().mockResolvedValue({ verified: true, dkimEnabled: true, accountSendingEnabled: true }) },
-      dnsChecker: { checkDomain },
+      domainIdentityService: { canSendFrom: vi.fn().mockResolvedValue({ verified: true, dkimEnabled: true, accountSendingEnabled: true }) } as unknown as SesDomainIdentityService,
+      checkDomain,
       mailDomain: MAIL_DOMAIN,
       emailBucket: "test-emails-bucket",
       logGroupName: "/aws/lambda/test-function",

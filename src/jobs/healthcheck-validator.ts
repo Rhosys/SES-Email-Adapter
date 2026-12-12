@@ -1,13 +1,14 @@
 import dns from "node:dns/promises";
 import { DateTime } from "luxon";
 import type { Logger } from "../logger.js";
-import type { Domain, DnsRecord } from "../types/index.js";
+import type { Domain } from "../types/index.js";
 import { SYSTEM_ACCOUNT_ID } from "../database/system-account-db.js";
 import { S3Client, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { CloudWatchLogsClient, StartQueryCommand, GetQueryResultsCommand } from "@aws-sdk/client-cloudwatch-logs";
 import type { ThreadDatabase } from "../database/thread-database.js";
 import type { ThreadMatcher } from "../database/thread-matcher.js";
-import type { SesSendability } from "../email/domain-identity-service.js";
+import type { SesDomainIdentityService } from "../email/domain-identity-service.js";
+import type { checkDomain } from "../dns/dns-checker.js";
 
 // ---------------------------------------------------------------------------
 // Healthcheck validation
@@ -79,8 +80,8 @@ export interface ValidationChecks {
 export interface HealthcheckValidatorDeps {
   threadDb: ThreadDatabase;
   searchDatabase: ThreadMatcher;
-  domainIdentityService: { canSendFrom(domain: string): Promise<SesSendability> };
-  dnsChecker: { checkDomain(domain: Domain): Promise<DnsRecord[]> };
+  domainIdentityService: SesDomainIdentityService;
+  checkDomain: typeof checkDomain;
   mailDomain: string;
   emailBucket: string;
   logGroupName: string;
@@ -632,7 +633,7 @@ export class HealthcheckValidator {
     };
 
     try {
-      const records = await this.deps.dnsChecker.checkDomain(healthcheckDomain);
+      const records = await this.deps.checkDomain(healthcheckDomain);
       return records.map(record => ({
         id: `delegation-${record.type.toLowerCase()}-${record.name.split(".")[0]}`,
         label: `Delegation ${record.type}: ${record.name}`,

@@ -19,6 +19,7 @@ import type { EmailService } from "../email/email-service.js";
 import type { Result } from "neverthrow";
 import type { AuthressServiceError } from "../errors.js";
 import type { AppEnv, RouteHelpers } from "./route-helpers.js";
+import type { AccountCreationStarter } from "../onboarding/account-creation-starter.js";
 
 function toApiAccount(account: DbAccount): Api.Account {
   return {
@@ -90,7 +91,7 @@ export class AccountsApi {
     private readonly accountDb: AccountDatabase,
     private readonly access: AccessService,
     private readonly logger: Logger,
-    private readonly accountCreationStarter: { start(accountId: string, email: string): Promise<void> },
+    private readonly accountCreationStarter: AccountCreationStarter,
     private readonly emailService: EmailService,
     private readonly triggerDigest: (accountId: string) => Promise<void>,
   ) {}

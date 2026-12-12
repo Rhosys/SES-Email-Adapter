@@ -14,6 +14,7 @@ import { createMockLogger } from "../../helpers/mock-logger.js";
 
 import { makeHmacGeneratorFake } from "../../helpers/hmac-generator-fake.js";
 import { mimeCalendarPart, mimeLeafParts, mimeTopHeaders } from "../../helpers/mime.js";
+import type { AccountDatabase } from "../../../src/database/account-database.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -378,7 +379,7 @@ describe("CalendarForwarder.forwardInvite — sender identity", () => {
       emailService,
       serviceDomain: "platform.email.rhosys.cloud",
       hmac: makeHmacGeneratorFake(),
-      accountDb: { getDomainByName },
+      accountDb: { getDomainByName } as unknown as AccountDatabase,
     });
     return { forwarder, getDomainByName };
   }
@@ -417,7 +418,7 @@ describe("CalendarForwarder.forwardInvite — sender identity", () => {
       emailService,
       serviceDomain: "platform.email.rhosys.cloud",
       hmac: makeHmacGeneratorFake(),
-      accountDb: { getDomainByName: vi.fn().mockResolvedValue(err({ kind: "db_error", message: "boom" })) },
+      accountDb: { getDomainByName: vi.fn().mockResolvedValue(err({ kind: "db_error", message: "boom" })) } as unknown as AccountDatabase,
     });
 
     const result = await forwarder.forwardInvite(makeOpts(), makeLogger());
