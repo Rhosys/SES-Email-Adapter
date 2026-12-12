@@ -1,5 +1,5 @@
 import ICAL from "ical.js";
-import type { CalendarEventData } from "../../types/calendar.js";
+import type { CalendarAttendee, CalendarEventData } from "../../types/calendar.js";
 
 /**
  * Parse an ISO 8601 date-time string into an ICAL.Time in UTC.
@@ -17,8 +17,9 @@ function isoToIcalTime(iso: string): InstanceType<typeof ICAL.Time> {
  * Construction rules:
  * - UID: proxyUid
  * - ORGANIZER: proxyOrganizer with CN from organizerCn
- * - ATTENDEE: mailto:{attendeeAddress}; for an invite/update PARTSTAT=NEEDS-ACTION;RSVP=TRUE,
- *   for a METHOD:CANCEL listed without RSVP solicitation
+ * - ATTENDEE: mailto:{attendeeAddress}; for an invite/update, the alias's PARTSTAT and RSVP from
+ *   the source invite (RSVP=FALSE when the alias is not listed); for a METHOD:CANCEL listed
+ *   without RSVP solicitation
  * - STATUS: forced to CANCELLED for a METHOD:CANCEL; otherwise passed through from source
  * - Preserves: SEQUENCE, DTSTART, DTEND, SUMMARY, LOCATION, DESCRIPTION, METHOD
  * - Strips: all VALARM components (none are added)
@@ -29,8 +30,10 @@ export function buildForwardIcs(opts: {
   proxyOrganizer: string;
   organizerCn: string;
   attendeeAddress: string;
+  /** The source invite's ATTENDEE entry for the alias, if listed — passed through to the forward. */
+  aliasAttendee?: CalendarAttendee | undefined;
 }): string {
-  const { calendarData, proxyUid, proxyOrganizer, organizerCn, attendeeAddress } = opts;
+  const { calendarData, proxyUid, proxyOrganizer, organizerCn, attendeeAddress, aliasAttendee } = opts;
 
   // A METHOD:CANCEL forward must unambiguously remove the event from the target calendar.
   // Luma (and others) send CANCEL without a STATUS property and with the attendee still
@@ -95,13 +98,15 @@ export function buildForwardIcs(opts: {
   organizer.setParameter("cn", organizerCn);
   vevent.addProperty(organizer);
 
-  // ATTENDEE — a cancel lists the attendee but must not solicit an RSVP (no NEEDS-ACTION,
-  // no RSVP=TRUE); an invite/update asks the forwarding target to respond.
+  // ATTENDEE — the forwarding target stands in for the alias, carrying the alias's own entry from
+  // the source invite: its PARTSTAT, and RSVP=TRUE only if the organizer asked the alias to
+  // respond. An invite that does not list the alias (a notification) solicits no response, so the
+  // calendar shows no RSVP controls. A cancel never solicits an RSVP.
   const attendee = new ICAL.Property("attendee");
   attendee.setValue(`mailto:${attendeeAddress}`);
   if (!isCancel) {
-    attendee.setParameter("partstat", "NEEDS-ACTION");
-    attendee.setParameter("rsvp", "TRUE");
+    if (aliasAttendee?.partstat) attendee.setParameter("partstat", aliasAttendee.partstat);
+    attendee.setParameter("rsvp", aliasAttendee?.rsvp === true ? "TRUE" : "FALSE");
   }
   vevent.addProperty(attendee);
 

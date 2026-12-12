@@ -13,6 +13,8 @@ import { createMockLogger } from "../../helpers/mock-logger.js";
 // ---------------------------------------------------------------------------
 
 import { makeHmacGeneratorFake } from "../../helpers/hmac-generator-fake.js";
+import { mimeCalendarPart, mimeLeafParts, mimeTopHeaders } from "../../helpers/mime.js";
+import type { AccountDatabase } from "../../../src/database/account-database.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -48,10 +50,9 @@ function makeEmailService(overrides: Partial<EmailService> = {}): EmailService {
 /** Decode a raw MIME message's body and headers for assertions. */
 function parseRawSend(emailService: EmailService): { headerBlock: string; icsContent: string } {
   const rawData: Uint8Array = (emailService.sendRaw as ReturnType<typeof vi.fn>).mock.calls[0]![0].rawData;
-  const message = Buffer.from(rawData).toString("utf8");
-  const [headerBlock, ...rest] = message.split("\r\n\r\n");
-  const icsContent = Buffer.from(rest.join("\r\n\r\n").trim(), "base64").toString("utf8");
-  return { headerBlock: headerBlock!, icsContent };
+  const calendarPart = mimeCalendarPart(rawData);
+  // Top-level headers plus the calendar part's own headers, so assertions on either keep working.
+  return { headerBlock: `${mimeTopHeaders(rawData)}\r\n${calendarPart.headers}`, icsContent: calendarPart.body };
 }
 
 function makeCalendarSignal(method: string): Signal<CalendarEventData> {
@@ -215,9 +216,9 @@ describe("CalendarForwarder.forwardInvite — proxy organizer address", () => {
     await forwarder.forwardInvite(makeOpts(), makeLogger());
 
     const sendCall = (emailService.sendRaw as ReturnType<typeof vi.fn>).mock.calls[0]![0];
-    expect(sendCall.fromSender).toBe(`Alice Smith <${PROXY}>`);
+    expect(sendCall.fromSender).toBe(`"Alice Smith via alias@domain.com" <${PROXY}>`);
     const { headerBlock, icsContent } = parseRawSend(emailService);
-    expect(headerBlock).toContain(`From: Alice Smith <${PROXY}>`);
+    expect(headerBlock).toContain(`From: "Alice Smith via alias@domain.com" <${PROXY}>`);
     const organizerLine = icsContent.replace(/\r\n[ \t]/g, "").split("\r\n").find(l => l.startsWith("ORGANIZER"));
     expect(organizerLine).toMatch(/CN="?Alice Smith"?/);
     expect(organizerLine).toContain(`:mailto:${PROXY}`);
@@ -232,7 +233,7 @@ describe("CalendarForwarder.forwardInvite — proxy organizer address", () => {
     await forwarder.forwardInvite(makeOpts({ calendarSignal: signal }), makeLogger());
 
     const sendCall = (emailService.sendRaw as ReturnType<typeof vi.fn>).mock.calls[0]![0];
-    expect(sendCall.fromSender).toBe(`"alice@example.com" <${PROXY}>`);
+    expect(sendCall.fromSender).toBe(`"alice@example.com via alias@domain.com" <${PROXY}>`);
   });
 });
 
@@ -363,5 +364,128 @@ describe("CalendarForwarder.sendRsvpToOrganizer — eligibility validation", () 
 
     expect(result.isOk()).toBe(true);
     expect(emailService.sendRaw).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Forward sender identity + human-readable body
+// ---------------------------------------------------------------------------
+
+describe("CalendarForwarder.forwardInvite — sender identity", () => {
+  const PROXY = "alias@acc-abc123.platform.email.rhosys.cloud";
+  function forwarderWithDomain(emailService: EmailService, domain: { senderSetupComplete: boolean } | null) {
+    const getDomainByName = vi.fn().mockResolvedValue(ok(domain));
+    const forwarder = new CalendarForwarder({
+      emailService,
+      serviceDomain: "platform.email.rhosys.cloud",
+      hmac: makeHmacGeneratorFake(),
+      accountDb: { getDomainByName } as unknown as AccountDatabase,
+    });
+    return { forwarder, getDomainByName };
+  }
+
+  it("sends as the alias under the customer tenant when the alias domain is verified for sending", async () => {
+    const emailService = makeEmailService();
+    const { forwarder, getDomainByName } = forwarderWithDomain(emailService, { senderSetupComplete: true });
+
+    await forwarder.forwardInvite(makeOpts(), makeLogger());
+
+    expect(getDomainByName).toHaveBeenCalledWith("acc-abc123", "domain.com");
+    const sendCall = (emailService.sendRaw as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(sendCall.fromSender).toBe(`"Alice Smith via alias@domain.com" <alias@domain.com>`);
+    expect(sendCall.accountId).toBe("acc-abc123");
+    // The ORGANIZER stays the proxy address so RSVPs still route back to us.
+    expect(parseRawSend(emailService).icsContent.replace(/\r\n[ \t]/g, "")).toContain(`mailto:${PROXY}`);
+  });
+
+  it.each([
+    { name: "domain not verified for sending", domain: { senderSetupComplete: false } },
+    { name: "alias on a domain the account does not own (platform alias)", domain: null },
+  ])("falls back to the platform proxy address when $name", async ({ domain }) => {
+    const emailService = makeEmailService();
+    const { forwarder } = forwarderWithDomain(emailService, domain);
+
+    await forwarder.forwardInvite(makeOpts(), makeLogger());
+
+    const sendCall = (emailService.sendRaw as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(sendCall.fromSender).toBe(`"Alice Smith via alias@domain.com" <${PROXY}>`);
+    expect(sendCall.accountId).toBe(PLATFORM_TENANT);
+  });
+
+  it("returns the error (so the forward is retried) when the domain lookup fails", async () => {
+    const emailService = makeEmailService();
+    const forwarder = new CalendarForwarder({
+      emailService,
+      serviceDomain: "platform.email.rhosys.cloud",
+      hmac: makeHmacGeneratorFake(),
+      accountDb: { getDomainByName: vi.fn().mockResolvedValue(err({ kind: "db_error", message: "boom" })) } as unknown as AccountDatabase,
+    });
+
+    const result = await forwarder.forwardInvite(makeOpts(), makeLogger());
+
+    expect(result.isErr()).toBe(true);
+    expect(emailService.sendRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe("CalendarForwarder.forwardInvite — human-readable body", () => {
+  function sentParts(emailService: EmailService) {
+    const rawData: Uint8Array = (emailService.sendRaw as ReturnType<typeof vi.fn>).mock.calls[0]![0].rawData;
+    return { top: mimeTopHeaders(rawData), parts: mimeLeafParts(rawData) };
+  }
+
+  it("carries a text body, the rendered HTML, the calendar part and an invite.ics attachment", async () => {
+    const emailService = makeEmailService();
+    const renderTemplate = vi.fn().mockResolvedValue("<html>card</html>");
+    const forwarder = new CalendarForwarder({ emailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake(), renderTemplate });
+    const signal = makeCalendarSignal("REQUEST");
+    signal.data.location = "Rämistrasse 101, Zürich";
+    signal.data.url = "https://www.meetup.com/rust-zurich/events/1/";
+
+    await forwarder.forwardInvite(makeOpts({ calendarSignal: signal, timezone: "Europe/Zurich" }), makeLogger());
+
+    const { top, parts } = sentParts(emailService);
+    expect(top).toContain("Subject: Invitation: Team Standup");
+    expect(top).toContain("Content-Type: multipart/mixed");
+    const text = parts.find((p) => p.headers.includes("text/plain"))!.body;
+    expect(text).toContain("When: Sat, Mar 15, 2025, 11:00 AM – 12:00 PM (Europe/Zurich)");
+    expect(text).toContain("Where: Rämistrasse 101, Zürich");
+    expect(text).toContain("Organizer: Alice Smith");
+    expect(text).toContain("alias alias@domain.com");
+    expect(parts.find((p) => p.headers.includes("text/html"))!.body).toBe("<html>card</html>");
+    expect(parts.find((p) => p.headers.includes("text/calendar; method=REQUEST"))!.body).toContain("BEGIN:VCALENDAR");
+    expect(parts.find((p) => p.headers.includes('filename="invite.ics"'))!.body).toContain("BEGIN:VCALENDAR");
+    expect(renderTemplate).toHaveBeenCalledWith("calendar-invite", expect.objectContaining({
+      title: "Team Standup",
+      url: "https://www.meetup.com/rust-zurich/events/1/",
+      aliasAddress: "alias@domain.com",
+      cancelled: false,
+    }));
+  });
+
+  it("never links a non-http(s) event URL", async () => {
+    const emailService = makeEmailService();
+    const renderTemplate = vi.fn().mockResolvedValue("<html/>");
+    const forwarder = new CalendarForwarder({ emailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake(), renderTemplate });
+    const signal = makeCalendarSignal("REQUEST");
+    signal.data.url = "javascript:alert(1)";
+
+    await forwarder.forwardInvite(makeOpts({ calendarSignal: signal }), makeLogger());
+
+    expect(renderTemplate.mock.calls[0]![1].url).toBeUndefined();
+    expect(sentParts(emailService).parts.find((p) => p.headers.includes("text/plain"))!.body).not.toContain("javascript:");
+  });
+
+  it("marks a cancellation in the subject and body", async () => {
+    const emailService = makeEmailService();
+    const forwarder = makeForwarder(emailService);
+
+    await forwarder.forwardInvite(makeOpts({ calendarSignal: makeCalendarSignal("CANCEL") }), makeLogger());
+
+    const { top, parts } = sentParts(emailService);
+    expect(top).toContain("Subject: Cancelled: Team Standup");
+    const text = parts.find((p) => p.headers.includes("text/plain"))!.body;
+    expect(text.startsWith("Cancelled: Team Standup")).toBe(true);
+    expect(text).not.toContain("RSVP");
   });
 });

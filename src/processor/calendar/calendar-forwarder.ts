@@ -20,16 +20,20 @@
 
 import type { EmailService, EmailServiceError } from "../../email/email-service.js";
 import type { Signal, CalendarEventData } from "../../types/index.js";
+import type { AccountDatabase } from "../../database/account-database.js";
+import type { renderTemplate } from "../../email/template-renderer.js";
 import type { DbError, Result } from "../../errors.js";
 import { ok, err, dbError } from "../../errors.js";
 import type { Logger } from "../../logger.js";
 import { buildProxyUid, validateProxyUid } from "./proxy-uid.js";
 import { buildForwardIcs, buildReplyIcs } from "./ics-builder.js";
+import { findAliasAttendee, isRsvpRequested } from "./rsvp-request.js";
 import { buildMimeMessage } from "../../email/mime-builder.js";
 import { formatAddress } from "../../email/address.js";
 import { buildOutboundMsgId } from "../message-id.js";
 import { TAG_SIGNAL_ID, TAG_THREAD_ID, TAG_ACCOUNT_ID } from "../../email/ses-tags.js";
 import type { HmacSecretGenerator } from "./hmac-secret-generator.js";
+import { DateTime } from "luxon";
 
 // ---------------------------------------------------------------------------
 // Options for a single forwarding invocation
@@ -41,6 +45,8 @@ export interface ForwardInviteOpts {
   accountId: string;
   threadId: string;
   aliasAddress: string;
+  /** IANA timezone the human-readable body shows the event times in. Defaults to UTC. */
+  timezone?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -133,6 +139,9 @@ interface CalendarSend {
   to: string;
   subject: string;
   icsContent: string;
+  /** Human-readable body. When present the message carries text/plain (+ text/html) alongside
+   *  the calendar part; when absent it is a bare iMIP message (RSVP replies). */
+  body?: { text: string; html?: string };
   method: string;
   tenant: string;
   /**
@@ -154,11 +163,26 @@ export class CalendarForwarder {
   private readonly emailService: EmailService;
   private readonly serviceDomain: string;
   private readonly hmac: HmacSecretGenerator;
+  /**
+   * Looks up the alias's domain so a forward can be sent as the alias itself when the account has
+   * verified that domain for sending. Without it, forwards always go from the platform proxy address.
+   */
+  private readonly accountDb: AccountDatabase | undefined;
+  /** Renders the HTML body of a forwarded invite. Without it, forwards carry a text body only. */
+  private readonly renderTemplate: typeof renderTemplate | undefined;
 
-  constructor(deps: { emailService: EmailService; serviceDomain: string; hmac: HmacSecretGenerator }) {
+  constructor(deps: {
+    emailService: EmailService;
+    serviceDomain: string;
+    hmac: HmacSecretGenerator;
+    accountDb?: AccountDatabase;
+    renderTemplate?: typeof renderTemplate;
+  }) {
     this.emailService = deps.emailService;
     this.serviceDomain = deps.serviceDomain;
     this.hmac = deps.hmac;
+    this.accountDb = deps.accountDb;
+    this.renderTemplate = deps.renderTemplate;
   }
 
   /**
@@ -167,7 +191,7 @@ export class CalendarForwarder {
    * swallowed (logged WARN, returns ok) so a bad invite is never retried.
    */
   async forwardInvite(opts: ForwardInviteOpts, logger: Logger): Promise<Result<void, DbError | EmailServiceError>> {
-    const { calendarSignal, calendarForwardingAddress, accountId, threadId, aliasAddress } = opts;
+    const { calendarSignal, calendarForwardingAddress, accountId, threadId, aliasAddress, timezone } = opts;
     const calendarData = calendarSignal.data;
 
     if (!calendarForwardingAddress) {
@@ -202,17 +226,39 @@ export class CalendarForwarder {
       proxyOrganizer,
       organizerCn: organizerName,
       attendeeAddress: calendarForwardingAddress,
+      aliasAttendee: findAliasAttendee(calendarData, aliasAddress),
     });
 
+    // Sender: the alias itself when the account has verified the alias's domain for sending
+    // (DKIM-aligned on the customer's domain, with its own bounce MAIL FROM), otherwise the
+    // platform proxy address. The ICS ORGANIZER is the proxy address either way, so RSVPs still
+    // route back to us. The display name says this is a forward — the organizer's name alone on
+    // an unrelated domain reads as brand impersonation to spam filters.
+    const aliasDomain = aliasAddress.slice(aliasAddress.lastIndexOf("@") + 1);
+    let sendAsAlias = false;
+    if (this.accountDb && aliasDomain) {
+      const domainResult = await this.accountDb.getDomainByName(accountId, aliasDomain);
+      if (domainResult.isErr()) return err(domainResult.error);
+      sendAsAlias = domainResult.value?.senderSetupComplete === true;
+    }
+    const senderName = `${organizerName} via ${aliasAddress}`;
+    const from = sendAsAlias
+      ? formatAddress({ address: aliasAddress, name: senderName })
+      : formatAddress({ address: proxyAddress, name: senderName });
+
+    const cancelled = calendarData.method.toUpperCase() === "CANCEL";
+    const subject = cancelled ? `Cancelled: ${calendarData.title}` : `Invitation: ${calendarData.title}`;
+    const rsvpRequested = !cancelled && isRsvpRequested(calendarData, aliasAddress);
+    const body = await this.buildForwardBody(calendarData, { aliasAddress, organizerName, cancelled, rsvpRequested, timezone: timezone ?? "UTC" });
+
     const sendResult = await this.sendCalendarMessage({
-      // Sent under the platform tenant from the proxy organizer address (a subdomain of the
-      // platform domain) — NOT the customer tenant, so mail and calendar show one sender.
-      from: formatAddress({ address: proxyAddress, name: organizerName }),
+      from,
       to: calendarForwardingAddress,
-      subject: calendarData.title,
+      subject,
       icsContent,
+      body,
       method: calendarData.method,
-      tenant: this.emailService.platformTenant,
+      tenant: sendAsAlias ? accountId : this.emailService.platformTenant,
       sendType: "calendar-forward",
       headers: [{ Name: "X-Numaeel-Calendar-Signal-Id", Value: calendarSignal.id }],
       permanentLogCode: "calendar_forwarder.send_permanent",
@@ -266,6 +312,15 @@ export class CalendarForwarder {
     if (originalCalendarMeetingInvite.method.toUpperCase() !== "REQUEST") {
       logger.info("RSVP for a non-REQUEST calendar invite — not RSVP-eligible. Dropping.", {
         code: "rsvp.not_rsvpable_method", accountId, veventUid, method: originalCalendarMeetingInvite.method,
+      });
+      return ok({ messageId: "", outboundMsgId: "" });
+    }
+
+    // The organizer never asked this alias to respond (no ATTENDEE entry for it with RSVP=TRUE) —
+    // typically a notification from a no-reply address. Relaying a REPLY there only bounces.
+    if (originalCalendarMeetingInvite.rsvpRequested === false) {
+      logger.info("RSVP for an invite that did not request a response from this alias — accepted but not relayed to the organizer.", {
+        code: "rsvp.not_requested", accountId, veventUid,
       });
       return ok({ messageId: "", outboundMsgId: "" });
     }
@@ -346,6 +401,43 @@ export class CalendarForwarder {
     return ok({ decision, accountId, threadId, originalVeventUid, organizerAddress: calendarData.organizer });
   }
 
+  /** Human-readable text (and, with a renderer, HTML) describing a forwarded invite. */
+  private async buildForwardBody(
+    calendarData: CalendarEventData,
+    ctx: { aliasAddress: string; organizerName: string; cancelled: boolean; rsvpRequested: boolean; timezone: string },
+  ): Promise<{ text: string; html?: string }> {
+    const when = formatEventWhen(calendarData.startTime, calendarData.endTime, ctx.timezone);
+    // The event URL comes from the inbound invite — only ever link http(s).
+    const url = calendarData.url && /^https?:\/\//i.test(calendarData.url) ? calendarData.url : undefined;
+    const fields = {
+      title: calendarData.title,
+      when,
+      location: calendarData.location,
+      organizer: ctx.organizerName,
+      url,
+      description: calendarData.description?.trim() || undefined,
+      aliasAddress: ctx.aliasAddress,
+      cancelled: ctx.cancelled,
+      rsvpRequested: ctx.rsvpRequested,
+    };
+
+    const text = [
+      ctx.cancelled ? `Cancelled: ${fields.title}` : fields.title,
+      "",
+      `When: ${when}`,
+      ...(fields.location ? [`Where: ${fields.location}`] : []),
+      `Organizer: ${fields.organizer}`,
+      ...(url ? [`Event page: ${url}`] : []),
+      ...(fields.description ? ["", fields.description] : []),
+      "",
+      `Numaeel forwarded this invitation, sent to your alias ${ctx.aliasAddress}, to your calendar.${ctx.rsvpRequested ? " Use your calendar's RSVP controls to respond." : ""}`,
+    ].join("\n");
+
+    if (!this.renderTemplate) return { text };
+    const html = await this.renderTemplate("calendar-invite", { ...fields, domain: this.emailService.appDomain, emailType: "calendar-invite" });
+    return { text, html };
+  }
+
   /**
    * The one place a calendar message reaches SES. Builds a raw text/calendar MIME
    * message (Simple content cannot carry a calendar part) and sends it via sendRaw.
@@ -357,8 +449,9 @@ export class CalendarForwarder {
       from: send.from,
       to: send.to,
       subject: send.subject,
-      textBody: send.icsContent,
-      calendar: { method: send.method },
+      ...(send.body
+        ? { textBody: send.body.text, ...(send.body.html ? { htmlBody: send.body.html } : {}), calendar: { method: send.method, ics: send.icsContent } }
+        : { textBody: send.icsContent, calendar: { method: send.method } }),
       ...(send.headers ? { headers: send.headers } : {}),
     });
 
@@ -396,4 +489,16 @@ export class CalendarForwarder {
       return err(dbError(e));
     }
   }
+}
+
+/** "Tue, Jan 19, 2027, 6:30 PM – 9:30 PM (Europe/Zurich)" — the end date is repeated only when it differs. */
+function formatEventWhen(startTime: string, endTime: string | undefined, timezone: string): string {
+  const zone = DateTime.local().setZone(timezone).isValid ? timezone : "UTC";
+  const start = DateTime.fromISO(startTime, { zone: "utc" }).setZone(zone);
+  if (!start.isValid) return startTime;
+  const startText = start.toFormat("ccc, LLL d, yyyy, h:mm a");
+  const end = endTime ? DateTime.fromISO(endTime, { zone: "utc" }).setZone(zone) : null;
+  if (!end?.isValid) return `${startText} (${zone})`;
+  const endText = end.hasSame(start, "day") ? end.toFormat("h:mm a") : end.toFormat("ccc, LLL d, yyyy, h:mm a");
+  return `${startText} – ${endText} (${zone})`;
 }

@@ -36,6 +36,7 @@ import ICAL from "ical.js";
 // ---------------------------------------------------------------------------
 
 import { makeHmacGeneratorFake } from "../../helpers/hmac-generator-fake.js";
+import { mimeCalendarPart } from "../../helpers/mime.js";
 
 const hmac = makeHmacGeneratorFake();
 
@@ -70,9 +71,7 @@ function makeEmailService(): EmailService {
 /** Decode the .ics body from a sendRaw call's raw MIME message. */
 function rawIcsOf(emailService: EmailService): string {
   const rawData: Uint8Array = (emailService.sendRaw as ReturnType<typeof vi.fn>).mock.calls[0]![0].rawData;
-  const message = Buffer.from(rawData).toString("utf8");
-  const body = message.split("\r\n\r\n").slice(1).join("\r\n\r\n").trim();
-  return Buffer.from(body, "base64").toString("utf8");
+  return mimeCalendarPart(rawData).body;
 }
 
 function makeCalendarSignal(overrides: Partial<CalendarEventData> = {}): Signal<CalendarEventData> {

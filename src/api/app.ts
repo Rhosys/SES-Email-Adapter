@@ -56,6 +56,7 @@ import { UserApi } from "./userApi.js";
 import { authorizationGuard, ROUTE_NOT_FOUND_KEY } from "./authorization-guard.js";
 import { createAuthorize } from "./authorization-middleware.js";
 import { ErrorResponse, ErrorCode } from "./schemas.js";
+import type { AccountCreationStarter } from "../onboarding/account-creation-starter.js";
 
 export type { AppEnv } from "./route-helpers.js";
 export type { EmailContentStore } from "./content-store.js";
@@ -96,7 +97,7 @@ export interface AppDeps {
   healthCheckValidator: HealthCheckValidatorPort;
   signalReprocessor: SignalReprocessor;
   draftSendDispatcher: DraftSendDispatcher;
-  accountCreationStarter: { start(accountId: string, email: string): Promise<void> };
+  accountCreationStarter: AccountCreationStarter;
   contentCdnBaseUrl: string;
   astValidator: UserCodeExecutorClient;
   billingHandler: BillingHandler;

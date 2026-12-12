@@ -19,6 +19,7 @@ import { generateId } from "../../utils/id.js";
 import type { CalendarAttachmentExtractionResult } from "./calendar-event-extraction.js";
 import { buildCalendarSignalLookupId } from "./signal-lookup.js";
 import type { CalendarForwarder } from "./calendar-forwarder.js";
+import { isRsvpRequested } from "./rsvp-request.js";
 
 // ---------------------------------------------------------------------------
 // Interface
@@ -90,6 +91,7 @@ export async function handlePostApprovalCalendar(
   const calendarForwardingAddress = accountResult.isOk()
     ? accountResult.value?.defaultCalendarInviteForwardingTargetId ?? ""
     : "";
+  const accountTimezone = accountResult.isOk() ? accountResult.value?.timezone : undefined;
 
   for (const { data: calendarData, rawIcsContent } of extraction.validEvents) {
     const calendarSignalId = generateId("sgn-");
@@ -123,6 +125,7 @@ export async function handlePostApprovalCalendar(
       createdAt: calendarTimestamp,
       data: {
         ...calendarData,
+        rsvpRequested: isRsvpRequested(calendarData, signal.data.recipientAddress),
         linkedSignalId: signal.id,
       },
     };
@@ -136,6 +139,7 @@ export async function handlePostApprovalCalendar(
         accountId,
         threadId: thread.id,
         aliasAddress: signal.data.recipientAddress,
+        ...(accountTimezone ? { timezone: accountTimezone } : {}),
       },
       logger,
     );

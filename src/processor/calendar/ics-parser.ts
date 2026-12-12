@@ -248,11 +248,14 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
     const cn = prop.getParameter("cn");
     const partstat = prop.getParameter("partstat");
     const role = prop.getParameter("role");
+    const rsvp = prop.getParameter("rsvp");
+    const rsvpValue = Array.isArray(rsvp) ? rsvp[0] : rsvp;
     attendees.push({
       address,
       ...(cn ? { cn: Array.isArray(cn) ? cn[0] : cn } : {}),
       ...(partstat ? { partstat: Array.isArray(partstat) ? partstat[0] : partstat } : {}),
       ...(role ? { role: Array.isArray(role) ? role[0] : role } : {}),
+      ...(typeof rsvpValue === "string" ? { rsvp: rsvpValue.toUpperCase() === "TRUE" } : {}),
     });
   }
 

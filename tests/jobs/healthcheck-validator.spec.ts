@@ -77,7 +77,7 @@ function makeDeps(overrides: {
     domainIdentityService: {
       canSendFrom: vi.fn().mockResolvedValue(sesResult),
     } as unknown as HealthcheckValidatorDeps["domainIdentityService"],
-    dnsChecker: { checkDomain },
+    checkDomain,
     mailDomain: "platform.email.rhosys.cloud",
     emailBucket: "test-emails-bucket",
     logGroupName: "/aws/lambda/test-function",
@@ -196,14 +196,12 @@ describe("HealthcheckValidator", () => {
 
   it("reports overall fail when delegation check returns a non-verified record", async () => {
     const { deps } = makeDeps({ threads: [makeThread()], hasEmbedding: true });
-    deps.dnsChecker = {
-      checkDomain: vi.fn().mockResolvedValue([
+    deps.checkDomain = vi.fn().mockResolvedValue([
         { name: "healthcheck.platform.email.rhosys.cloud", type: "MX", value: "10 mx.platform.email.rhosys.cloud", status: "verified" },
         { name: "mail._domainkey.healthcheck.platform.email.rhosys.cloud", type: "CNAME", value: "mail._domainkey.platform.email.rhosys.cloud", status: "failing", currentValue: "wrong.example.com" },
         { name: "bounce.healthcheck.platform.email.rhosys.cloud", type: "CNAME", value: "bounce.platform.email.rhosys.cloud", status: "verified" },
         { name: "_dmarc.healthcheck.platform.email.rhosys.cloud", type: "CNAME", value: "_dmarc.platform.email.rhosys.cloud", status: "verified" },
-      ]),
-    };
+      ]);
     const result = await new HealthcheckValidator(deps).validate("2026-07-08");
     expect(result.status).toBe("fail");
     const failedCheck = result.checks.find(c => c.id.includes("delegation") && c.status === "fail");
@@ -211,12 +209,12 @@ describe("HealthcheckValidator", () => {
     expect(failedCheck!.detail).toContain("wrong.example.com");
   });
 
-  it("uses a custom dnsChecker dep when provided", async () => {
+  it("uses a custom checkDomain dep when provided", async () => {
     const mockCheckDomain = vi.fn().mockResolvedValue([
       { name: "healthcheck.platform.email.rhosys.cloud", type: "MX", value: "10 mx.platform.email.rhosys.cloud", status: "verified" },
     ]);
     const { deps } = makeDeps({ threads: [makeThread()], hasEmbedding: true });
-    deps.dnsChecker = { checkDomain: mockCheckDomain };
+    deps.checkDomain = mockCheckDomain;
     await new HealthcheckValidator(deps).validate("2026-07-08");
     expect(mockCheckDomain).toHaveBeenCalledOnce();
     expect(mockCheckDomain.mock.calls[0]?.[0].domain).toBe("healthcheck.platform.email.rhosys.cloud");

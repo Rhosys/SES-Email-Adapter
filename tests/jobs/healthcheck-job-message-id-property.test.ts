@@ -21,8 +21,9 @@ vi.mock("../../src/dns/dns-checker.js", () => ({
 import { HealthcheckJob, type HealthcheckJobDeps } from "../../src/jobs/healthcheck-job.js";
 import { HealthcheckValidator } from "../../src/jobs/healthcheck-validator.js";
 import { checkDomain } from "../../src/dns/dns-checker.js";
+import type { SesDomainIdentityService } from "../../src/email/domain-identity-service.js";
 
-const okSesChecker = { canSendFrom: vi.fn().mockResolvedValue({ verified: true, dkimEnabled: true, accountSendingEnabled: true }) };
+const okSesChecker = { canSendFrom: vi.fn().mockResolvedValue({ verified: true, dkimEnabled: true, accountSendingEnabled: true }) } as unknown as SesDomainIdentityService;
 
 /**
  * Property 2: Deterministic per-day healthcheck identity
@@ -42,7 +43,7 @@ function createMockDeps(overrides: Partial<HealthcheckJobDeps> = {}): Healthchec
   const threadDb = { listThreads: vi.fn().mockResolvedValue(ok({ items: [] })) } as unknown as HealthcheckJobDeps["threadDb"];
   const logger = createMockLogger();
   const searchDatabase = { hasEmbedding: vi.fn().mockResolvedValue(ok(false)) } as unknown as ThreadMatcher;
-  const validator = new HealthcheckValidator({ threadDb, searchDatabase, domainIdentityService: okSesChecker, dnsChecker: { checkDomain }, mailDomain: MAIL_DOMAIN, emailBucket: "test-emails-bucket", logGroupName: "/aws/lambda/test-function", logger });
+  const validator = new HealthcheckValidator({ threadDb, searchDatabase, domainIdentityService: okSesChecker, checkDomain, mailDomain: MAIL_DOMAIN, emailBucket: "test-emails-bucket", logGroupName: "/aws/lambda/test-function", logger });
   return {
     threadDb,
     emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-123" })) } as unknown as HealthcheckJobDeps["emailService"],
