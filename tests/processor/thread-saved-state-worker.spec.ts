@@ -140,15 +140,22 @@ describe("ThreadSavedStateWorker", () => {
       expect(ttlFor("late")).toBe(Math.floor(Date.parse("2026-05-20T00:00:00Z") / 1000) + year);
     });
 
-    it("never leaves anything closer than a month from expiry when the restored window already lapsed", async () => {
-      const ancient = inboundSignal({ createdAt: "2020-01-01T00:00:00Z" });
-      const { worker, threadDb } = setup({ thread: makeThread({ saved: false, createdAt: "2020-01-01T00:00:00Z" }), signals: [ancient], accountRetention: "P1Y" });
+    it("lengthens the retention to whole months when the restored window already lapsed, so at least a month remains", async () => {
+      const created = "2020-01-01T00:00:00Z";
+      const ancient = inboundSignal({ createdAt: created });
+      const { worker, threadDb } = setup({ thread: makeThread({ saved: false, createdAt: created }), signals: [ancient], accountRetention: "P1Y" });
 
       await worker.process({ accountId: ACCOUNT_ID, threadId: THREAD_ID, saved: false });
 
-      const floor = NOW_SECONDS + THIRTY_DAYS;
-      expect(threadDb.setThreadSavedState).toHaveBeenCalledWith(ACCOUNT_ID, THREAD_ID, { saved: false, retention: { retentionDuration: "P1Y", ttl: floor } });
-      expect(threadDb.setSignalSavedState).toHaveBeenCalledWith(ACCOUNT_ID, "ses-1", { saved: false, retention: { retentionDuration: "P1Y", ttl: floor } });
+      const monthSeconds = 30 * 24 * 60 * 60;
+      const createdSeconds = Math.floor(Date.parse(created) / 1000);
+      const months = Math.ceil((NOW_SECONDS + THIRTY_DAYS - createdSeconds) / monthSeconds);
+      const expected = { saved: false, retention: { retentionDuration: `P${months}M`, ttl: createdSeconds + months * monthSeconds } };
+      expect(threadDb.setThreadSavedState).toHaveBeenCalledWith(ACCOUNT_ID, THREAD_ID, expected);
+      expect(threadDb.setSignalSavedState).toHaveBeenCalledWith(ACCOUNT_ID, "ses-1", expected);
+      // The invariant the UI and Aurora rely on: the expiry is the created time plus the stored duration.
+      expect(expected.retention.ttl).toBeGreaterThanOrEqual(NOW_SECONDS + THIRTY_DAYS);
+      expect(expected.retention.ttl).toBeLessThan(NOW_SECONDS + 2 * THIRTY_DAYS);
     });
 
     it("restores an infinite account retention as no ttl at all", async () => {

@@ -11,13 +11,13 @@ import { toApiThread, SignalTransformer } from "./signal-transforms.js";
 import { collapseCalendarSignals } from "./calendar-collapse.js";
 import type * as Api from "./schemas.js";
 import { buildScheduleName } from "../scheduler/schedule-name.js";
-import { durationToSeconds } from "../retention.js";
+import { durationToSeconds, retentionAfterUnsave } from "../retention.js";
 import { isCalendarEventSignal, isEmailSignal } from "../types/index.js";
 import type { AnySignal } from "../types/index.js";
 import type { EmailContentStore } from "./content-store.js";
 import type { Signal, PageParams, ThreadStatus, Workflow, OutboundEmailSignalData } from "../types/index.js";
 import type { DomainMisconfigurationData, Pagination } from "../types/index.js";
-import type { UpdateThreadFields, ThreadDatabase } from "../database/thread-database.js";
+import type { UpdateThreadFields, ThreadDatabase, SavedStateUpdate } from "../database/thread-database.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import type { Logger } from "../logger.js";
 import type { DraftSendDispatcher } from "../processor/draft-send-dispatcher.js";
@@ -289,7 +289,18 @@ export class ThreadsApi {
         // Flip the thread's own flag now, so the response and any mail arriving in the meantime see
         // the new state, then hand the signals and attachments to the worker. Dispatched on every
         // request (not only a change) so a retry after a failed enqueue still completes the cascade.
-        const savedResult = await threadDb.setThreadSavedState(accountId, thread.id, { saved: body.saved });
+        // An unsave restores the thread's own retention right here (not only in the worker) so the
+        // response is already current. Otherwise the thread would briefly be neither saved nor have any expiry.
+        let savedUpdate: SavedStateUpdate = { saved: true };
+        if (!body.saved) {
+          const accountResult = await accountDb.getAccount(accountId);
+          if (accountResult.isErr()) {
+            logger.error(`Failed to load account to restore thread retention: ${accountResult.error.message}`, { code: "api.thread.unsave_account_failed", error: accountResult.error });
+            return err(c, 500, "Internal Server Error");
+          }
+          savedUpdate = { saved: false, retention: retentionAfterUnsave(accountResult.value?.retentionDuration, thread.createdAt) };
+        }
+        const savedResult = await threadDb.setThreadSavedState(accountId, thread.id, savedUpdate);
         if (savedResult.isErr()) {
           logger.error(`Failed to set thread saved state: ${savedResult.error.message}`, { code: "api.thread.set_saved_failed", error: savedResult.error });
           return err(c, 500, "Internal Server Error");

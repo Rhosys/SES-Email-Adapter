@@ -37,10 +37,12 @@ function setup() {
     updateThread: vi.fn().mockImplementation((_a, _t, status, _l, _f) => Promise.resolve(ok(makeThread({ status })))),
     setThreadSavedState: vi.fn().mockResolvedValue(ok(undefined)),
   };
+  const accountDb = { getAccount: vi.fn().mockResolvedValue(ok({ retentionDuration: "P2Y" })) };
   const signalQueue = { send: vi.fn().mockResolvedValue(ok(undefined)), sendBatch: vi.fn(), sendToLongPoller: vi.fn() };
   const auth: AuthService = { verify: vi.fn().mockResolvedValue(ok({ userId: "user-001" })) };
   const app = createApp(makeAppDeps({
     threadDb: threadDb as unknown as ThreadDatabase,
+    accountDb: accountDb as never,
     auth,
     logger: createMockLogger(),
     signalQueue: signalQueue as never,
@@ -50,7 +52,7 @@ function setup() {
     headers: { "Content-Type": "application/json", Authorization: "Bearer valid-token" },
     body: JSON.stringify(body),
   }));
-  return { threadDb, signalQueue, patch };
+  return { threadDb, accountDb, signalQueue, patch };
 }
 
 describe("PATCH /accounts/:accountId/threads/:threadId — saved", () => {
@@ -68,15 +70,44 @@ describe("PATCH /accounts/:accountId/threads/:threadId — saved", () => {
     expect(((await res.json()) as { saved: boolean }).saved).toBe(true);
   });
 
-  it("saved: false clears the flag now and enqueues the retention restore", async () => {
-    ctx.threadDb.getThread.mockResolvedValue(ok(makeThread({ saved: true })));
+  it("saved: false restores the thread's retention now (so the response is current) and enqueues the cascade", async () => {
+    ctx.threadDb.getThread.mockResolvedValue(ok(makeThread({ saved: true, createdAt: new Date().toISOString() })));
 
     const res = await ctx.patch({ saved: false });
 
     expect(res.status).toBe(200);
-    expect(ctx.threadDb.setThreadSavedState).toHaveBeenCalledWith(ACCOUNT_ID, THREAD_ID, { saved: false });
+    expect(ctx.accountDb.getAccount).toHaveBeenCalledWith(ACCOUNT_ID);
+    expect(ctx.threadDb.setThreadSavedState).toHaveBeenCalledWith(ACCOUNT_ID, THREAD_ID, {
+      saved: false,
+      retention: { retentionDuration: "P2Y", ttl: expect.any(Number) },
+    });
     expect(ctx.signalQueue.send).toHaveBeenCalledWith("thread_saved_state", { accountId: ACCOUNT_ID, threadId: THREAD_ID, saved: false });
     expect(((await res.json()) as { saved: boolean }).saved).toBe(false);
+  });
+
+  it("a saved thread's response carries no retentionDuration", async () => {
+    ctx.threadDb.updateThread.mockResolvedValue(ok(makeThread({ saved: true, retentionDuration: "P1Y" })));
+
+    const body = (await (await ctx.patch({ saved: true })).json()) as Record<string, unknown>;
+
+    expect(body["saved"]).toBe(true);
+    expect(body).not.toHaveProperty("retentionDuration");
+  });
+
+  it("an unsaved thread's response keeps its retentionDuration", async () => {
+    const body = (await (await ctx.patch({ labels: [] })).json()) as Record<string, unknown>;
+
+    expect(body["retentionDuration"]).toBe("P1Y");
+  });
+
+  it("returns 500 and writes nothing when the account cannot be loaded for an unsave", async () => {
+    ctx.accountDb.getAccount.mockResolvedValue(err(dbError(new Error("boom"))));
+
+    const res = await ctx.patch({ saved: false });
+
+    expect(res.status).toBe(500);
+    expect(ctx.threadDb.setThreadSavedState).not.toHaveBeenCalled();
+    expect(ctx.signalQueue.send).not.toHaveBeenCalled();
   });
 
   it("re-enqueues even when the thread is already in the requested state, so a failed enqueue can be retried", async () => {

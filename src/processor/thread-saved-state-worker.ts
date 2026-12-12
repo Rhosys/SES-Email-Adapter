@@ -1,4 +1,3 @@
-import { DateTime } from "luxon";
 import type { AnySignal, Thread } from "../types/index.js";
 import { isEmailSignal } from "../types/index.js";
 import type { Account } from "../types/index.js";
@@ -6,7 +5,7 @@ import type { DbError, Result } from "../errors.js";
 import { ok, err } from "../errors.js";
 import type { Logger } from "../logger.js";
 import type { SavedStateUpdate } from "../database/thread-database.js";
-import { resolveRetention, retentionToS3Tag, retentionTtl } from "./retention.js";
+import { resolveRetention, retentionAfterUnsave, retentionToS3Tag } from "./retention.js";
 import type { RetentionDuration } from "./retention.js";
 
 export interface ThreadSavedStatePayload {
@@ -30,10 +29,6 @@ export interface IThreadSavedStateAccountDb {
 export interface IThreadSavedStateContentStore {
   setRetentionTag(s3Key: string, retentionTag: string | null): Promise<void>;
 }
-
-// An unsaved thread never lands closer than this to expiry — a thread that sat saved for years would
-// otherwise come back with a ttl already in the past and be swept almost immediately.
-const MIN_TTL_AFTER_UNSAVE_SECONDS = 30 * 24 * 60 * 60;
 
 /**
  * Applies a thread's save/unsave to everything under it: the thread item, every signal (which mirrors
@@ -73,16 +68,14 @@ export class ThreadSavedStateWorker {
       return ok(undefined);
     }
 
-    let resolved: RetentionDuration | undefined;
+    let accountRetention: RetentionDuration | undefined;
     if (!saved) {
-      // Unsave restores the account's CURRENT retention, not whatever the thread last recorded: a saved
-      // thread is exactly the kind that stopped receiving mail, so its stored duration may be long stale.
       const accountResult = await this.accountDb.getAccount(accountId);
       if (accountResult.isErr()) return err(accountResult.error);
-      resolved = resolveRetention({ ...(accountResult.value?.retentionDuration ? { retentionDuration: accountResult.value.retentionDuration } : {}) }, null);
+      accountRetention = accountResult.value?.retentionDuration;
     }
 
-    const threadUpdate = this.buildUpdate(saved, resolved, thread.createdAt);
+    const threadUpdate = this.buildUpdate(saved, accountRetention, thread.createdAt);
     const threadWrite = await this.threadDb.setThreadSavedState(accountId, threadId, threadUpdate);
     if (threadWrite.isErr()) return err(threadWrite.error);
 
@@ -96,7 +89,7 @@ export class ThreadSavedStateWorker {
     for (const signal of signalsResult.value) {
       // Signals that never carried a retention (drafts) never had a ttl — unsaving only clears the flag.
       const update = saved || signal.retentionDuration
-        ? this.buildUpdate(saved, resolved, signal.createdAt)
+        ? this.buildUpdate(saved, accountRetention, signal.createdAt)
         : { saved: false as const };
       const signalWrite = await this.threadDb.setSignalSavedState(accountId, signal.signalLookupId, update);
       if (signalWrite.isErr()) return err(signalWrite.error);
@@ -110,11 +103,9 @@ export class ThreadSavedStateWorker {
     return ok(undefined);
   }
 
-  private buildUpdate(saved: boolean, resolved: RetentionDuration | undefined, createdAt: string): SavedStateUpdate {
-    if (saved || resolved === undefined) return { saved: true };
-    const derived = retentionTtl(resolved, createdAt);
-    const floor = Math.floor(DateTime.utc().toSeconds()) + MIN_TTL_AFTER_UNSAVE_SECONDS;
-    return { saved: false, retention: { retentionDuration: resolved, ttl: derived === undefined ? undefined : Math.max(derived, floor) } };
+  private buildUpdate(saved: boolean, accountRetention: RetentionDuration | undefined, createdAt: string): SavedStateUpdate {
+    if (saved) return { saved: true };
+    return { saved: false, retention: retentionAfterUnsave(accountRetention, createdAt) };
   }
 }
 

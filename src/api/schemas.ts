@@ -52,6 +52,10 @@ export const RetentionDuration = z.enum([
   "P1Y", "P2Y", "P5Y", "P10Y", "P100Y", "Infinity",
 ]);
 
+// What a thread/signal can carry once it has been unsaved: the account's duration, lengthened to whole months
+// so at least a month remains (see retentionAfterUnsave). Requests keep the stricter RetentionDuration enum.
+export const StoredRetentionDuration = z.union([RetentionDuration, z.string().regex(/^P\d+[MY]$/)]);
+
 export const ErrorCode = z.enum([
   "ACCOUNT_EXISTS",
   "ACCOUNT_NOT_FOUND",
@@ -541,7 +545,7 @@ export const Thread = z.object({
   deletedAt: z.string().optional().readonly(),
   createdAt: z.string().readonly(),
   updatedAt: z.string().readonly(),
-  retentionDuration: RetentionDuration.optional().readonly(),
+  retentionDuration: StoredRetentionDuration.optional().readonly(),
   saved: z.boolean().readonly(),
   urgency: ThreadUrgency.optional(),
   followupAt: z.iso.datetime().optional().readonly(),

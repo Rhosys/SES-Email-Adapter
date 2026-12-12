@@ -77,7 +77,8 @@ export function toApiThread(thread: DbThread): Api.Thread {
     ...(thread.deletedAt ? { deletedAt: thread.deletedAt } : {}),
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
-    ...(thread.retentionDuration ? { retentionDuration: thread.retentionDuration as Api.Thread["retentionDuration"] } : {}),
+    // A saved thread has no retention to speak of — clients read `saved` instead.
+    ...(thread.retentionDuration && !thread.saved ? { retentionDuration: thread.retentionDuration as Api.Thread["retentionDuration"] } : {}),
     saved: thread.saved === true,
     ...(thread.urgency ? { urgency: thread.urgency as Api.Thread["urgency"] } : {}),
     ...(thread.followupAt ? { followupAt: thread.followupAt } : {}),
