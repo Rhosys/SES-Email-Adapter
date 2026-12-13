@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Thread, Signal, View, Label, Rule, Domain, DnsRecord, Account, Alias, ForwardingTarget, EmailTemplate, InboundEmailSignalData } from "../../src/types/index.js";
 import { createApp } from "../../src/api/app.js";
-import { makeAppDeps } from "../helpers/app-deps.js";
+import { makeAppDeps, rawEmailUrlStub } from "../helpers/app-deps.js";
 import type { AuthService, AccessService, AccountUser, IForwardingService } from "../../src/api/app.js";
 import type { ThreadDatabase } from "../../src/database/thread-database.js";
 import type { AccountDatabase } from "../../src/database/account-database.js";
@@ -599,6 +599,18 @@ describe("API", () => {
       const res = await req(app, "GET", `${A}/threads/arc-001/signals/SES%23msg-001/raw?type=original`);
       expect(res.status).toBe(307);
       expect(res.headers.get("location")).toBe("https://signed.test/key");
+    });
+
+    it("type=original returns 404 'Raw email not available' once the original has expired from storage", async () => {
+      vi.mocked(threadDb.getSignalById).mockResolvedValueOnce(ok(makeSignal()));
+      rawEmailUrlStub.value = null;
+      try {
+        const res = await req(app, "GET", `${A}/threads/arc-001/signals/SES%23msg-001/raw?type=original`);
+        expect(res.status).toBe(404);
+        expect(await res.json()).toMatchObject({ title: "Raw email not available", errorCode: "SIGNAL_NOT_FOUND" });
+      } finally {
+        rawEmailUrlStub.value = "https://signed.test/key";
+      }
     });
 
     it("returns 404 for an unknown signal", async () => {

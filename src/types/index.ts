@@ -610,6 +610,9 @@ export interface SignalBase {
   // of the domain type. It also drives S3 lifecycle tagging.
   // userDisplayedRetention is NEVER stored — derived at API response time via getUserDisplayedRetention().
   retentionDuration?: import("../processor/retention.js").RetentionDuration;
+  // Mirrors the parent Thread's `saved` pin. When true the signal never expires: saveSignal omits
+  // the DynamoDB ttl regardless of retentionDuration. Absent = normal retention.
+  saved?: boolean;
 }
 
 export type Signal<T = EmailSignalData> = SignalBase & { data: T };
@@ -676,6 +679,10 @@ export interface Thread {
   // The DynamoDB TTL attribute is derived from this at write time (thread-factory/saveThread) and
   // is NEVER part of the domain type.
   retentionDuration?: import("../processor/retention.js").RetentionDuration;
+  // User-pinned: the thread and every signal under it are exempt from retention expiry (no ttl),
+  // independent of retentionDuration, which keeps reflecting the resolved retention policy.
+  // Absent = not saved.
+  saved?: boolean;
   // Message-IDs of emails the user sent on this thread
   sentMessageIds?: string[];
   urgency?: ThreadUrgency;

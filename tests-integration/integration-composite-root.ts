@@ -174,7 +174,6 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
       ruleEvaluator: new JsonLogicRuleEvaluator(logger, userCodeExecutor, { annotateRuleError: async () => ok(undefined) }),
       notifier: { notifySignal: async () => ok(undefined), notifyThread: async () => ok(undefined), notifyBlocked: async () => ok(undefined) },
       forwardingService,
-      retentionService: { applyPlanRetention: async (s3Key, _input) => ({ s3Key }) },
       replySender: { sendReply: async () => ok({ messageId: 'stub-reply' }) },
       sqsDispatcher: { sendMessage: async () => ok(undefined) },
       draftSendDispatcher,

@@ -38,7 +38,6 @@ import { createApp } from "./api/app.js";
 import { EmailContentStore, ContentStore } from "./content-store.js";
 import { BedrockEmbeddingGenerator } from "./embedding/embedding-generator.js";
 import { createSearchDatabase } from "./database/thread-matcher.js";
-import { S3RetentionServiceImpl } from "./embedding/s3-retention-service.js";
 import { ReindexWorker } from "./jobs/reindex/reindex-worker.js";
 import { AuthWorkflowHandler } from "./workflow/auth-handler.js";
 import { HandlerRegistry } from "./workflow/registry.js";
@@ -58,6 +57,7 @@ import { BillingHandler } from "./billing/billing-handler.js";
 import { ReindexDispatcher } from "./jobs/reindex/reindex-dispatcher.js";
 import { DraftSendDispatcher } from "./processor/draft-send-dispatcher.js";
 import { DraftSendWorker } from "./processor/draft-send-worker.js";
+import { ThreadSavedStateService } from "./thread-saved-state-service.js";
 import { CalendarForwarder } from "./processor/calendar/calendar-forwarder.js";
 import { IncomingCalendarRsvpProcessor } from "./processor/incoming-calendar-rsvp-processor.js";
 import type { PostApprovalCalendarHandlerDeps } from "./processor/calendar/post-approval-handler.js";
@@ -277,7 +277,6 @@ export class CompositeRoot {
         logger,
       }),
       forwardingService,
-      retentionService: new S3RetentionServiceImpl(s3),
       replySender: externalEmailHandler,
       sqsDispatcher: new SqsDispatcherImpl(signalQueue, logger),
       draftSendDispatcher,
@@ -312,6 +311,8 @@ export class CompositeRoot {
       new ContentStore(s3),
       logger,
     );
+
+    const threadSavedState = new ThreadSavedStateService({ threadDb, accountDb, contentStore: new ContentStore(s3), logger });
 
     const domainHealthJob = new DomainHealthJob(accountDb, threadDb, domainVerifier, logger);
 
@@ -450,6 +451,7 @@ export class CompositeRoot {
       healthCheckValidator: healthcheckValidator,
       signalReprocessor: processor,
       draftSendDispatcher,
+      threadSavedState,
       accountCreationStarter,
       contentCdnBaseUrl: CONTENT_CDN_BASE_URL,
       astValidator: new LambdaUserCodeExecutor(lambda, USER_CODE_EXECUTOR_ARN, logger),

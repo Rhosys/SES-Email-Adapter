@@ -28,9 +28,6 @@ import type { AccountDatabase } from "../database/account-database.js";
 import type { ProcessingDatabase } from "../database/processing-database.js";
 import type { ResourceDatabase } from "../resource/resource-database.js";
 import { deriveResourceInfo } from "../resource/resource-info.js";
-import type { S3RetentionService } from "../embedding/s3-retention-service.js";
-import { getRetentionForPlan } from "../embedding/retention-tier.js";
-import type { BillingPlan } from "../embedding/retention-tier.js";
 import { resolveRetention, retentionToS3Tag } from "./retention.js";
 import type { RetentionDuration } from "./retention.js";
 import { buildActiveThread } from "./thread-factory.js";
@@ -420,7 +417,6 @@ interface IncomingEmailProcessorOptions {
   logger: Logger;
   notifier: Notifier;
   forwardingService: IForwardingService;
-  retentionService: S3RetentionService;
   replySender: ReplySender;
   sqsDispatcher: SqsDispatcher;
   draftSendDispatcher: DraftSendDispatch;
@@ -450,7 +446,6 @@ export class IncomingEmailProcessor {
   private readonly notifier: Notifier;
   private readonly forwardingService: IForwardingService;
   private readonly replySender: ReplySender;
-  private readonly retentionService: S3RetentionService;
   private readonly sqsDispatcher: SqsDispatcher;
   private readonly draftSendDispatcher: DraftSendDispatch;
   private readonly billingHandler: BillingHandler;
@@ -479,7 +474,6 @@ export class IncomingEmailProcessor {
     this.notifier = opts.notifier;
     this.forwardingService = opts.forwardingService;
     this.replySender = opts.replySender;
-    this.retentionService = opts.retentionService;
     this.sqsDispatcher = opts.sqsDispatcher;
     this.draftSendDispatcher = opts.draftSendDispatcher;
     this.billingHandler = opts.billingHandler;
@@ -1118,12 +1112,6 @@ export class IncomingEmailProcessor {
           const thread = threadResult.value;
           if (!thread) return err(dbError("thread not found on retry"));
 
-          const accountResult = await this.accountDb.getAccount(accountId);
-          if (accountResult.isErr()) return err(accountResult.error);
-          const billingPlan = accountResult.value?.billingPlan ?? "Paid";
-
-          await this.attemptS3Retention(existing, billingPlan, thread);
-
           const auroraResult = await this.executeAuroraUpserts(existing, thread);
           if (auroraResult.isErr()) return err(auroraResult.error);
 
@@ -1202,7 +1190,6 @@ export class IncomingEmailProcessor {
     const account = accountResult.value;
     const configuredRetentionDuration = account?.retentionDuration ?? "P3M";
     const filtering = account?.filtering ?? null;
-    const billingPlan: BillingPlan = account?.billingPlan ?? "Paid";
 
     // Alias invariant: any accepted inbound email is addressed to a real address on a registered
     // domain, so its alias record must exist regardless of the disposition (active / quarantine /
@@ -1752,7 +1739,9 @@ export class IncomingEmailProcessor {
     const signalUrgency = outcome.urgency ?? thread.urgency ?? "normal";
     if (!matchedThread) thread.urgency = signalUrgency;
 
-    const signal: Signal<InboundEmailSignalData> = { ...signalShell, threadId: thread.id, data: { ...signalShell.data, matchedRules, urgency: signalUrgency } };
+    // A signal joining a saved thread is saved too: saveSignal then omits its ttl, so DynamoDB can't
+    // expire it out from under a thread the user pinned.
+    const signal: Signal<InboundEmailSignalData> = { ...signalShell, threadId: thread.id, ...(matchedThread?.saved ? { saved: true } : {}), data: { ...signalShell.data, matchedRules, urgency: signalUrgency } };
     this.logger.trackPoint("thread_updated", { threadId: thread.id });
 
     // 12. Pong — handled entirely in side-effect SQS handler (processSideEffect)
@@ -1857,9 +1846,6 @@ export class IncomingEmailProcessor {
     // Unexpected exceptions propagate to the caller (SQS retry). Only IcsParseError is caught.
     await this.processCalendarAttachment(signal, thread, accountId, calendarExtraction, signal.retentionDuration);
 
-    // 13. S3 retention — best-effort (idempotent, failure means default lifecycle applies instead of plan-specific)
-    await this.attemptS3Retention(signal, billingPlan, thread);
-
     // 14. Aurora upserts — gates side-effect dispatch. All clusters must succeed.
     const auroraResult = await this.executeAuroraUpserts(signal, thread);
     if (auroraResult.isErr()) return err(dbError(new Error("Aurora upsert failed")));
@@ -1948,43 +1934,6 @@ export class IncomingEmailProcessor {
   }
 
   /**
-   * Best-effort S3 retention. Always attempted on every delivery (idempotent).
-   * Errors are logged at warn level and never propagate — S3 retention failure
-   * means the default 5-year lifecycle rule applies instead of the plan-specific policy.
-   */
-  async attemptS3Retention(signal: Signal, billingPlan: BillingPlan, thread: Thread): Promise<void> {
-    // The SYSTEM account only ever holds throwaway healthcheck emails, expired by
-    // the P7D TTL and the default lifecycle rule. Never tag or copy-to-saved them —
-    // preserving daily healthcheck mail indefinitely is pure junk accumulation.
-    if (isSystemAccount(signal.accountId)) return;
-
-    this.logger.trackPoint("s3_retention_start");
-    try {
-      const retention = getRetentionForPlan(billingPlan);
-      let retentionApplyResult: Result<{ s3Key: string }, DbError>;
-      try {
-        const retentionValue = await this.retentionService.applyPlanRetention(signal.data.s3Key, {
-          s3Tag: retention.s3Tag,
-          copyToSaved: retention.copyToSaved,
-        });
-        retentionApplyResult = ok(retentionValue);
-      } catch (e) {
-        retentionApplyResult = err(dbError(e));
-      }
-      if (retentionApplyResult.isErr()) {
-        this.logger.warn("Failed to apply S3 retention policy to signal object. The S3 tagging or copy operation returned an error. The signal is saved but will use the default 5-year lifecycle rule instead of the plan-specific retention.", { code: "processor.s3_retention_failed", signal, thread, error: retentionApplyResult.error });
-        return;
-      }
-
-      // The stored s3Key always points at emails/{key}; copy-to-saved keeps a
-      // durable saved/ copy that readers resolve by age. No signal write needed.
-      this.logger.trackPoint("s3_retention_complete");
-    } catch (e) {
-      this.logger.warn("S3 retention threw an unexpected error. The signal will use the default lifecycle rule. Processing continues unaffected.", { code: "processor.s3_retention_unexpected", signal, thread, error: e });
-    }
-  }
-
-  /**
    * Detect and process calendar (.ics) attachments on an email signal.
    *
    * Takes the extraction the caller already ran (before the thread's single write, so the
@@ -2016,8 +1965,9 @@ export class IncomingEmailProcessor {
         status: "active",
         labels: [],
         createdAt: invalidTimestamp,
-        // Inherits the parent email's retention; saveSignal derives the ttl from it.
+        // Inherits the parent email's retention (and saved pin); saveSignal derives the ttl from them.
         ...(retentionDuration !== undefined ? { retentionDuration } : {}),
+        ...(signal.saved ? { saved: true } : {}),
         data: {
           reason: invalid.reason,
           linkedSignalId: signal.id,
@@ -2062,8 +2012,9 @@ export class IncomingEmailProcessor {
         status: "active",
         labels: [],
         createdAt: calendarTimestamp,
-        // Inherits the parent email's retention; saveSignal derives the ttl from it.
+        // Inherits the parent email's retention (and saved pin); saveSignal derives the ttl from them.
         ...(retentionDuration !== undefined ? { retentionDuration } : {}),
+        ...(signal.saved ? { saved: true } : {}),
         data: {
           ...calendarData,
           ...(organizerCn !== undefined ? { organizerCn } : {}),

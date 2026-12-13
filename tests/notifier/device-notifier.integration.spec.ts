@@ -12,7 +12,6 @@ import type { ContentSanitizerClient } from "../../src/processor/content-sanitiz
 import type { SignalClassifier } from "../../src/classifier/classifier.js";
 import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
-import type { S3RetentionService } from "../../src/embedding/s3-retention-service.js";
 import type { Signal, Thread, Alias, ThreadUrgency } from "../../src/types/index.js";
 import type { EmailService } from "../../src/email/email-service.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
@@ -138,10 +137,6 @@ function makeArcMatcher(): ThreadMatcherPort {
   };
 }
 
-function makeRetentionService(): S3RetentionService {
-  return { applyPlanRetention: vi.fn().mockResolvedValue({ s3Key: "emails/msg-001" }) };
-}
-
 function makeSqsDispatcher(): SqsDispatcher {
   return { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) };
 }
@@ -232,7 +227,6 @@ describe("DeviceNotifier wiring: processor invokes notifier with urgency", () =>
       threadMatcher: makeArcMatcher(),
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
-      retentionService: makeRetentionService(),
       sqsDispatcher: makeSqsDispatcher(),
       notifier,
       forwardingService: makeForwarder(),
@@ -356,7 +350,6 @@ describe("DeviceNotifier wiring: handler instantiates with correct dependencies"
       threadMatcher: makeArcMatcher(),
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
-      retentionService: makeRetentionService(),
       sqsDispatcher: makeSqsDispatcher(),
       notifier,
       forwardingService: makeForwarder(),

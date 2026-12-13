@@ -37,6 +37,33 @@ export interface UpdateThreadFields {
 }
 
 /**
+ * A save/unsave applied to a thread or signal item. `retention` accompanies an unsave that restores
+ * a retention policy: the resolved duration and the ttl derived from it (undefined ⇒ infinite).
+ */
+export type SavedStateUpdate =
+  | { saved: true }
+  | { saved: false; retention?: { retentionDuration: string; ttl: number | undefined } };
+
+function savedStateExpression(update: SavedStateUpdate): { UpdateExpression: string; ExpressionAttributeNames?: Record<string, string>; ExpressionAttributeValues?: Record<string, unknown> } {
+  if (update.saved) {
+    return {
+      UpdateExpression: "SET saved = :saved REMOVE #ttl",
+      ExpressionAttributeNames: { "#ttl": "ttl" },
+      ExpressionAttributeValues: { ":saved": true },
+    };
+  }
+  if (!update.retention) return { UpdateExpression: "REMOVE saved" };
+  const { retentionDuration, ttl } = update.retention;
+  return {
+    UpdateExpression: ttl === undefined
+      ? "SET retentionDuration = :rd REMOVE saved, #ttl"
+      : "SET retentionDuration = :rd, #ttl = :ttl REMOVE saved",
+    ExpressionAttributeNames: { "#ttl": "ttl" },
+    ExpressionAttributeValues: { ":rd": retentionDuration, ...(ttl === undefined ? {} : { ":ttl": ttl }) },
+  };
+}
+
+/**
  * Narrow projection returned by findSignalByEmailMessageId — a Message-ID lookup resolves to the
  * thread a reply belongs on, so callers only need the signal's threading identity, not its body.
  */
@@ -87,8 +114,8 @@ function signalItem(signal: AnySignal): Record<string, unknown> {
   }
   // TTL is derived state: always createdAt + retentionDuration. Compute it here at the write
   // boundary and assign it last so it is authoritative. Absent/infinite retention → no ttl
-  // attribute → the item never expires.
-  const ttl = retentionTtl(signal.retentionDuration, signal.createdAt);
+  // attribute → the item never expires. A saved (pinned) signal never expires either.
+  const ttl = signal.saved ? undefined : retentionTtl(signal.retentionDuration, signal.createdAt);
   return {
     ...signal,
     pk: sigPk(signal.accountId, signal.signalLookupId),
@@ -408,8 +435,9 @@ export class ThreadDatabase {
 
   private buildThreadItem(thread: Thread): Record<string, unknown> {
     // TTL is derived state, computed here from the thread's retention. Per the product invariant it
-    // is set once at creation and never refreshed (updateThread deliberately leaves it untouched).
-    const ttl = retentionTtl(thread.retentionDuration, thread.createdAt);
+    // is set once at creation and never refreshed (updateThread deliberately leaves it untouched) —
+    // the one exception is a save/unsave, which setThreadSavedState applies. A saved thread has no ttl.
+    const ttl = thread.saved ? undefined : retentionTtl(thread.retentionDuration, thread.createdAt);
     const item: Record<string, unknown> = {
       ...thread,
       threadId: thread.id,
@@ -535,9 +563,73 @@ export class ThreadDatabase {
         TableName: SIGNALS_TABLE,
         Key: { pk: threadPk(accountId, threadId), sk: ITEM_SK },
         UpdateExpression: "SET #ttl = if_not_exists(#ttl, :fallback)",
-        ConditionExpression: "attribute_exists(pk)",
+        // A saved thread is also ttl-less, but deliberately — it must never be given a sweep ttl.
+        ConditionExpression: "attribute_exists(pk) AND attribute_not_exists(saved)",
         ExpressionAttributeNames: { "#ttl": "ttl" },
         ExpressionAttributeValues: { ":fallback": fallbackTtl },
+      }));
+      return ok(undefined);
+    } catch (e) {
+      if (e instanceof Error && e.name === "ConditionalCheckFailedException") return ok(undefined);
+      return err(dbError(e));
+    }
+  }
+
+  /**
+   * Every signal under a thread, following DynamoDB's own pagination to the end. Unlike listSignals
+   * (a user-facing page with a limit+1 cursor), a caller that must touch ALL signals cannot afford a
+   * page boundary that skips an item.
+   */
+  async listAllThreadSignals(accountId: string, threadId: string): Promise<Result<AnySignal[], DbError>> {
+    const signals: AnySignal[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    try {
+      do {
+        const res = await dynamo.send(new QueryCommand({
+          TableName: SIGNALS_TABLE,
+          IndexName: "gsi1",
+          KeyConditionExpression: "gsi1pk = :pk",
+          ExpressionAttributeValues: { ":pk": threadPk(accountId, threadId) },
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }));
+        for (const item of res.Items ?? []) signals.push(hydrateSignal(item as AnySignal));
+        exclusiveStartKey = res.LastEvaluatedKey;
+      } while (exclusiveStartKey);
+      return ok(signals);
+    } catch (e) {
+      return err(dbError(e));
+    }
+  }
+
+  /**
+   * Applies a save/unsave to the thread item. Saving pins it (no ttl). Unsaving restores retention:
+   * the caller supplies the resolved retentionDuration and the ttl it derives (undefined ⇒ the resolved
+   * retention is infinite, so there is still no ttl). `saved` is removed rather than set false —
+   * absent means not saved. Conditioned on the thread existing so a vanished thread is never vivified.
+   */
+  async setThreadSavedState(accountId: string, threadId: string, update: SavedStateUpdate): Promise<Result<void, DbError>> {
+    try {
+      await dynamo.send(new UpdateCommand({
+        TableName: SIGNALS_TABLE,
+        Key: { pk: threadPk(accountId, threadId), sk: ITEM_SK },
+        ConditionExpression: "attribute_exists(pk)",
+        ...savedStateExpression(update),
+      }));
+      return ok(undefined);
+    } catch (e) {
+      if (e instanceof Error && e.name === "ConditionalCheckFailedException") return ok(undefined);
+      return err(dbError(e));
+    }
+  }
+
+  /** Signal counterpart of setThreadSavedState. An unsave without `retention` only clears `saved` — used for signals that carry no retention (e.g. drafts) and so never had a ttl. */
+  async setSignalSavedState(accountId: string, signalLookupId: string, update: SavedStateUpdate): Promise<Result<void, DbError>> {
+    try {
+      await dynamo.send(new UpdateCommand({
+        TableName: SIGNALS_TABLE,
+        Key: { pk: sigPk(accountId, signalLookupId), sk: ITEM_SK },
+        ConditionExpression: "attribute_exists(pk)",
+        ...savedStateExpression(update),
       }));
       return ok(undefined);
     } catch (e) {

@@ -21,6 +21,7 @@ import type { UpdateThreadFields, ThreadDatabase } from "../database/thread-data
 import type { AccountDatabase } from "../database/account-database.js";
 import type { Logger } from "../logger.js";
 import type { DraftSendDispatcher } from "../processor/draft-send-dispatcher.js";
+import type { ThreadSavedStateService } from "../thread-saved-state-service.js";
 import type { EmailService } from "../email/email-service.js";
 import type { CalendarForwarder } from "../processor/calendar/calendar-forwarder.js";
 import type { PostApprovalCalendarHandlerDeps } from "../processor/calendar/post-approval-handler.js";
@@ -72,10 +73,11 @@ export class ThreadsApi {
     private readonly embeddingGenerator: EmbeddingGenerator,
     private readonly threadMatcher: ThreadMatcher,
     private readonly signalQueue: SignalQueue,
+    private readonly threadSavedState: ThreadSavedStateService,
   ) {}
 
   register(app: OpenAPIHono<AppEnv>, { authz, err, route }: RouteHelpers): void {
-    const { threadDb, accountDb, logger, draftSendDispatcher, schedulerClient, emailService, calendarForwarder, signalReprocessor, emailContentStore, contentCdnBaseUrl, embeddingGenerator, threadMatcher, signalQueue } = this;
+    const { threadDb, accountDb, logger, draftSendDispatcher, schedulerClient, emailService, calendarForwarder, signalReprocessor, emailContentStore, contentCdnBaseUrl, embeddingGenerator, threadMatcher, signalQueue, threadSavedState } = this;
     const signalTransformer = new SignalTransformer(logger);
 
     // A single-signal endpoint cannot represent a signal whose type has no API transform, so it
@@ -291,9 +293,23 @@ export class ThreadsApi {
         return err(c, 500, "Internal Server Error");
       }
 
-      const changedFields = Object.keys(fields).concat(statusChanged ? ["status"] : []);
+      let updatedThread = updateResult.value;
+      if (body.saved !== undefined) {
+        // Runs inline, after every other field is written: attachments, then signals, then the thread's
+        // own `saved` last. A failure leaves the thread's flag unchanged, so the client's retry redoes it.
+        const savedResult = await threadSavedState.apply(thread, body.saved);
+        if (savedResult.isErr()) {
+          logger.error(`Failed to apply thread saved state: ${savedResult.error.message}`, { code: "api.thread.saved_state_failed", accountId, threadId, saved: body.saved, error: savedResult.error });
+          return err(c, 500, "Failed to update saved state");
+        }
+        // Respond with the real final state (saved, and the restored retention on an unsave).
+        const refreshed = await threadDb.getThread(accountId, thread.id);
+        if (refreshed.isOk() && refreshed.value) updatedThread = refreshed.value;
+      }
+
+      const changedFields = Object.keys(fields).concat(statusChanged ? ["status"] : [], body.saved !== undefined ? ["saved"] : []);
       logger.info("Thread updated", { code: "api.threads.patched", accountId, threadId, changedFields });
-      return c.json(toApiThread(updateResult.value), 200);
+      return c.json(toApiThread(updatedThread), 200);
     });
 
     // -------------------------------------------------------------------------
@@ -851,6 +867,7 @@ export class ThreadsApi {
       // the original — viewing never does.
       if (type === "original") {
         const url = await emailContentStore.getRawEmailUrl(signal);
+        if (!url) return err(c, 404, "Raw email not available", "SIGNAL_NOT_FOUND");
         return c.redirect(url, 307);
       }
 
