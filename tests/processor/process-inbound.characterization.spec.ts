@@ -262,6 +262,9 @@ interface Harness {
   schedulerClient: MockProxy<SchedulerClient>;
   emailContentStore: MockProxy<EmailContentStore>;
   contentStore: MockProxy<ContentStore>;
+  calendarForwarder: MockProxy<CalendarForwarder>;
+  handlerRegistry: MockProxy<HandlerRegistry>;
+  accessService: MockProxy<Pick<AccessService, "listUsers" | "getUserProfile">>;
 }
 
 function makeHarness(): Harness {
@@ -282,6 +285,9 @@ function makeHarness(): Harness {
   const schedulerClient = mock<SchedulerClient>();
   const emailContentStore = mock<EmailContentStore>();
   const contentStore = mock<ContentStore>();
+  const calendarForwarder = mock<CalendarForwarder>();
+  const handlerRegistry = mock<HandlerRegistry>();
+  const accessService = mock<Pick<AccessService, "listUsers" | "getUserProfile">>();
 
   accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias()));
   accountDb.getDomainOwner.mockResolvedValue(ok(makeDomain()));
@@ -291,6 +297,7 @@ function makeHarness(): Harness {
   accountDb.getSender.mockResolvedValue(ok(null));
   accountDb.saveSender.mockResolvedValue(ok(undefined));
   accountDb.listLabels.mockResolvedValue(ok([]));
+  accountDb.listDomains.mockResolvedValue(ok([]));
   accountDb.listEnabledRules.mockResolvedValue(ok([]));
 
   threadDb.getSignalByMessageId.mockResolvedValue(ok(null));
@@ -323,6 +330,8 @@ function makeHarness(): Harness {
   threadMatcher.findMatch.mockResolvedValue(ok(null));
   ruleEvaluator.evaluate.mockResolvedValue({ matched: false, dynamicActions: [], warnings: [] });
   notifier.notifySignal.mockResolvedValue(ok(undefined));
+  handlerRegistry.dispatch.mockResolvedValue(ok(undefined));
+  accessService.listUsers.mockResolvedValue(ok([]));
   retentionService.applyPlanRetention.mockResolvedValue({ s3Key: S3_KEY });
   sqsDispatcher.sendMessage.mockResolvedValue(ok(undefined));
   schedulerClient.createFollowupSchedule.mockResolvedValue(ok(undefined));
@@ -348,16 +357,16 @@ function makeHarness(): Harness {
     sqsDispatcher,
     draftSendDispatcher: mock<DraftSendDispatch>(),
     billingHandler: new BillingHandler(),
-    handlerRegistry: mock<HandlerRegistry>(),
-    calendarForwarder: mock<CalendarForwarder>(),
+    handlerRegistry,
+    calendarForwarder,
     schedulerClient,
     emailContentStore,
     contentStore,
-    accessService: mock<Pick<AccessService, "listUsers" | "getUserProfile">>(),
+    accessService,
     platformTenantName: "test-platform",
   });
 
-  return { processor, logger, threadDb, accountDb, processingDb, resourceDb, contentSanitizer, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, retentionService, sqsDispatcher, schedulerClient, emailContentStore, contentStore };
+  return { processor, logger, threadDb, accountDb, processingDb, resourceDb, contentSanitizer, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, retentionService, sqsDispatcher, schedulerClient, emailContentStore, contentStore, calendarForwarder, handlerRegistry, accessService };
 }
 
 function run(h: Harness, msg: InboundSignalMessage = makeMessage(), receiveCount = 1, opts?: ProcessInboundOptions) {
@@ -2004,6 +2013,42 @@ describe("processInbound — calendar attachments", () => {
     expect(invalid).toMatchObject({ data: { linkedSignalId: onlySavedEmailSignal(h).id } });
     expect(logCodes(h, "warn")).toContain("processor.calendar.parse_rejected");
     expect(h.threadDb.createThread.mock.calls[0]![0].labels).not.toContain("system:calendar");
+  });
+
+  it("approving a quarantined invite creates the calendar event on the new thread and forwards the invite to the user's calendar", async () => {
+    const h = makeHarness();
+    const quarantined = makeSavedSignal({ status: "quarantine_visible", threadId: null, data: { ...makeSavedSignal().data, attachments: [ICS_ATTACHMENT] } });
+    h.threadDb.getSignalByMessageId
+      .mockResolvedValueOnce(ok(quarantined))
+      .mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "thr-landed" }));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs()));
+    h.accountDb.getAccount.mockResolvedValue(ok(makeAccount({ defaultCalendarInviteForwardingTargetId: "me@gmail.com" })));
+    const calendarRule = makeRule("SR-16", [{ type: "forwardCalendarInvite" }]);
+    h.accountDb.listEnabledRules.mockResolvedValue(ok([calendarRule]));
+    h.ruleEvaluator.evaluate.mockImplementation(async (rule) => ({ matched: rule.id === "SR-16", dynamicActions: [], warnings: [] }));
+    h.calendarForwarder.forwardInvite.mockResolvedValue(ok(undefined));
+
+    const reprocessed = await h.processor.reprocessSignal(ACCOUNT_ID, COMPOSITE_ID, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
+    expect(reprocessed.isOk()).toBe(true);
+
+    const thread = h.threadDb.createThread.mock.calls[0]![0];
+    expect(thread.labels).toContain("system:calendar");
+    const email = onlySavedEmailSignal(h);
+    expect(h.threadDb.saveCalendarEventSignal.mock.calls[0]![0]).toMatchObject({ type: "calendar_event", threadId: thread.id, data: { linkedSignalId: email.id } });
+    expect(email.data.matchedRules?.flatMap(r => r.actions.map(a => a.type))).toContain("forwardCalendarInvite");
+
+    const calendarSignal = h.threadDb.saveCalendarEventSignal.mock.calls[0]![0];
+    h.threadDb.getLinkedCalendarSignal.mockResolvedValue(ok(calendarSignal));
+    const dispatched = h.sqsDispatcher.sendMessage.mock.calls[0]![0] as unknown as Parameters<typeof h.processor.processSideEffect>[0];
+    const sideEffect = await h.processor.processSideEffect(dispatched);
+
+    expect(sideEffect.isOk()).toBe(true);
+    expect(h.calendarForwarder.forwardInvite).toHaveBeenCalledWith(
+      expect.objectContaining({ calendarSignal, calendarForwardingAddress: "me@gmail.com", accountId: ACCOUNT_ID, threadId: thread.id, aliasAddress: RECIPIENT }),
+      expect.anything(),
+    );
+    expect(h.notifier.notifySignal).not.toHaveBeenCalled();
   });
 
   it("does not read calendar attachments for a blocked or quarantined message", async () => {

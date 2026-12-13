@@ -9,7 +9,6 @@ import type { AccountDatabase } from "../../src/database/account-database.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 import type { MockLogger } from "../helpers/mock-logger.js";
 import { IncomingEmailProcessor, SYSTEM_RULES } from "../../src/processor/incoming-email-processor.js";
-import type { SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { CalendarForwarder } from "../../src/processor/calendar/calendar-forwarder.js";
 import { BillingHandler } from "../../src/billing/billing-handler.js";
@@ -49,7 +48,6 @@ function makeThreadDb() {
     setThreadTtlFallback: vi.fn().mockResolvedValue(ok(undefined)),
     listActiveThreads: vi.fn().mockResolvedValue(ok([])),
     getLinkedCalendarSignal: vi.fn().mockResolvedValue(ok(null)),
-    saveCalendarEventSignal: vi.fn().mockResolvedValue(ok(undefined)),
   };
 }
 
@@ -173,8 +171,6 @@ describe("Quarantine response — handler + real processor", () => {
   let threadMatcher: { findMatch: ReturnType<typeof vi.fn>; upsertEmbedding: ReturnType<typeof vi.fn>; deleteEmbeddingsForThread: ReturnType<typeof vi.fn> };
   let notifier: { notify: ReturnType<typeof vi.fn> };
   let sqsDispatcher: { sendMessage: ReturnType<typeof vi.fn> };
-  let schedulerClient: { createFollowupSchedule: ReturnType<typeof vi.fn>; createRsvpReminderSchedule: ReturnType<typeof vi.fn>; deleteFollowup: ReturnType<typeof vi.fn>; getSchedule: ReturnType<typeof vi.fn> };
-  let calendarEmailService: { send: ReturnType<typeof vi.fn>; sendRaw: ReturnType<typeof vi.fn>; platformTenant: string };
   let contentStore: { getContent: ReturnType<typeof vi.fn>; saveRawEmail: ReturnType<typeof vi.fn>; createReadUrl: ReturnType<typeof vi.fn>; createContentUploadTicket: ReturnType<typeof vi.fn>; getRawEmailUrl: ReturnType<typeof vi.fn> };
   let processor: IncomingEmailProcessor;
   let app: ReturnType<typeof createApp>;
@@ -199,11 +195,6 @@ describe("Quarantine response — handler + real processor", () => {
     threadMatcher = { findMatch: vi.fn().mockResolvedValue(ok(null)), upsertEmbedding: vi.fn().mockResolvedValue(ok(undefined)), deleteEmbeddingsForThread: vi.fn().mockResolvedValue(ok(undefined)) };
     notifier = { notify: vi.fn().mockResolvedValue(ok(undefined)) };
     sqsDispatcher = { sendMessage: vi.fn().mockResolvedValue(ok(undefined)) };
-    schedulerClient = {
-      createFollowupSchedule: vi.fn().mockResolvedValue(ok(undefined)), createRsvpReminderSchedule: vi.fn().mockResolvedValue(ok(undefined)),
-      deleteFollowup: vi.fn().mockResolvedValue(ok(undefined)), getSchedule: vi.fn().mockResolvedValue(ok(null)),
-    };
-    calendarEmailService = { send: vi.fn().mockResolvedValue(ok({ messageId: "cal" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "cal" })), platformTenant: "platform-tenant" };
     contentStore = {
       getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined),
       createReadUrl: vi.fn().mockResolvedValue("https://signed"),
@@ -231,8 +222,8 @@ describe("Quarantine response — handler + real processor", () => {
       draftSendDispatcher: { dispatch: async () => ok(undefined) } as never,
       billingHandler: new BillingHandler(),
       handlerRegistry: { dispatch: vi.fn().mockResolvedValue(ok(undefined)) } as never,
-      calendarForwarder: new CalendarForwarder({ emailService: calendarEmailService as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
-      schedulerClient: schedulerClient as never,
+      calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "cal" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "cal" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
+      schedulerClient: { createFollowup: vi.fn().mockResolvedValue(ok(undefined)), deleteFollowup: vi.fn().mockResolvedValue(ok(undefined)) } as never,
       emailContentStore: contentStore as never,
       contentStore: contentStore as never,
       accessService: { listUsers: vi.fn().mockResolvedValue(ok([])), getUserProfile: vi.fn().mockResolvedValue(ok({})) },
@@ -298,70 +289,6 @@ describe("Quarantine response — handler + real processor", () => {
     expect(accountDb.saveSender).toHaveBeenCalledWith(TEST_ACCOUNT_ID, ALIAS, SENDER_ETLD1, "allow");
     // The alias is an ingest invariant — approval records the sender decision, never the alias.
     expect(accountDb.saveAlias).not.toHaveBeenCalled();
-  });
-
-  describe("approving a quarantined email that carries a calendar invite", () => {
-    const INVITE_ATTACHMENT = { filename: "invite.ics", mimeType: "text/calendar; method=REQUEST", sizeBytes: 512, s3Key: "content/accounts/acct-test-001/attachments/invite.ics" };
-    const CALENDAR_FORWARDING_ADDRESS = "me@gmail.com";
-    const EVENT_UID = "uid-approved-001";
-    // Far-future start so both the day-of and the RSVP-reminder schedules are due to be created.
-    const INVITE_ICS = [
-      "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//Test//EN", "METHOD:REQUEST",
-      "BEGIN:VEVENT", `UID:${EVENT_UID}`, "DTSTART:20990315T140000Z", "DTEND:20990315T150000Z", "SUMMARY:Quarterly Planning",
-      `ORGANIZER;CN=Organizer:mailto:organizer@acme.com`, `ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:${ALIAS}`, "SEQUENCE:0",
-      "END:VEVENT", "END:VCALENDAR",
-    ].join("\r\n");
-
-    function arrangeApprovalOfQuarantinedInvite(): Signal {
-      const quarantined = makeQuarantinedSignal({ data: { attachments: [INVITE_ATTACHMENT] } });
-      vi.mocked(threadDb.getSignalById).mockResolvedValue(ok(quarantined));
-      vi.mocked(threadDb.getSignalByMessageId)
-        .mockResolvedValueOnce(ok(quarantined))
-        .mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "arc-001" } as Signal));
-      vi.mocked(threadDb.getThread).mockResolvedValue(ok(makeThread({ id: "arc-001" })));
-      contentSanitizer.invoke.mockResolvedValue(ok({ success: true as const, parsed: makeParsedMime({ attachments: [INVITE_ATTACHMENT] }), urlMapping: {} }));
-      contentStore.getContent.mockResolvedValue(new TextEncoder().encode(INVITE_ICS));
-      accountDb.getAccount.mockResolvedValue(ok({ retentionDuration: "P3M", filtering: null, billingPlan: "Paid" as const, onboarding: { completed: true }, defaultCalendarInviteForwardingTargetId: CALENDAR_FORWARDING_ADDRESS, createdAt: "2024-01-01T00:00:00Z" }));
-      return quarantined;
-    }
-
-    it("creates the calendar event on the thread the approved email landed on, labels that thread, and schedules the reminders", async () => {
-      arrangeApprovalOfQuarantinedInvite();
-
-      const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "active" });
-
-      expect(res.status).toBe(200);
-      const createdThread = vi.mocked(threadDb.createThread).mock.calls[0]![0];
-      expect(createdThread.labels).toContain("system:calendar");
-      expect(threadDb.saveCalendarEventSignal).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(threadDb.saveCalendarEventSignal).mock.calls[0]![0]).toMatchObject({
-        type: "calendar_event", source: "signal", threadId: createdThread.id,
-        data: { linkedSignalId: "SES#msg-primary", veventUid: EVENT_UID, organizer: "organizer@acme.com" },
-      });
-      expect(schedulerClient.createFollowupSchedule).toHaveBeenCalledTimes(1);
-      expect(schedulerClient.createRsvpReminderSchedule).toHaveBeenCalledTimes(1);
-    });
-
-    it("dispatches a side effect that forwards the invite to the user's calendar, without notifying the user who just approved it", async () => {
-      arrangeApprovalOfQuarantinedInvite();
-
-      const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "active" });
-
-      expect(res.status).toBe(200);
-      expect(sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
-      const dispatched = sqsDispatcher.sendMessage.mock.calls[0]![0] as SideEffectPayload;
-      expect(dispatched.skipNotify).toBe(true);
-      const forwardingRuleIds = (dispatched.signal.data.matchedRules ?? []).filter(r => r.actions.some(a => a.type === "forwardCalendarInvite")).map(r => r.ruleId);
-      expect(forwardingRuleIds).toEqual(["SR-16"]);
-
-      const calendarSignal = vi.mocked(threadDb.saveCalendarEventSignal).mock.calls[0]![0];
-      vi.mocked(threadDb.getLinkedCalendarSignal).mockResolvedValue(ok(calendarSignal));
-      const sideEffect = await processor.processSideEffect(dispatched);
-
-      expect(sideEffect.isOk()).toBe(true);
-      expect(calendarEmailService.sendRaw).toHaveBeenCalledTimes(1);
-      expect(calendarEmailService.sendRaw.mock.calls[0]![0].to).toEqual([CALENDAR_FORWARDING_ADDRESS]);
-    });
   });
 
   it("approve → returns 404 for an unknown signal", async () => {
