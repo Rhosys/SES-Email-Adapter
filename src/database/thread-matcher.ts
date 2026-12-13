@@ -168,8 +168,8 @@ async function withRetry<T>(fn: () => Promise<T>, logger: Logger, operation: str
       }
 
       if (attempt === maxAttempts - 1) {
-        logger.error(`Aurora query failed after all retry attempts exhausted: ${errorReason(e)}`, { code: "aurora.retries_exhausted", operation, attempts: maxAttempts, error: e });
-        return err(dbError(e, { operation }));
+        logger.warn(`Aurora query failed after all retry attempts exhausted: ${errorReason(e)}`, { code: "aurora.retries_exhausted", operation, attempts: maxAttempts, error: e });
+        return err(dbError(e, { operation, transient: true }));
       }
 
       const delayMs = Math.min(baseDelay * Math.pow(2, attempt), 8000);

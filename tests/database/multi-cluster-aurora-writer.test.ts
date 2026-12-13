@@ -70,10 +70,12 @@ const rdsMock = mockClient(RDSDataClient);
 
 describe("MultiClusterAuroraWriterImpl", () => {
   let writer: MultiClusterAuroraWriterImpl;
+  let logger: ReturnType<typeof createMockLogger>;
 
   beforeEach(() => {
     rdsMock.reset();
-    writer = new MultiClusterAuroraWriterImpl(createMockLogger());
+    logger = createMockLogger();
+    writer = new MultiClusterAuroraWriterImpl(logger);
   });
 
   describe("upsertEmbedding", () => {
@@ -217,11 +219,13 @@ describe("MultiClusterAuroraWriterImpl", () => {
         signalId: "sig_1",
       });
 
-      expect(result.isErr()).toBe(true);
+      expect(result.isErr() && result.error.transient).toBe(true);
 
       // 3 attempts total (initial + 2 retries)
       const beginCalls = rdsMock.commandCalls(BeginTransactionCommand);
       expect(beginCalls).toHaveLength(3);
+      const exhausted = logger.calls.filter(c => c.context?.["code"] === "aurora.retries_exhausted");
+      expect(exhausted.map(c => c.method)).toEqual(["warn"]);
     });
 
     it("returns err for non-transient errors", async () => {
@@ -238,11 +242,13 @@ describe("MultiClusterAuroraWriterImpl", () => {
         signalId: "sig_1",
       });
 
-      expect(result.isErr()).toBe(true);
+      expect(result.isErr() && result.error.transient).toBeUndefined();
 
       // Only 1 call — no retries
       const beginCalls = rdsMock.commandCalls(BeginTransactionCommand);
       expect(beginCalls).toHaveLength(1);
+      const nonTransient = logger.calls.filter(c => c.context?.["code"] === "aurora.non_transient");
+      expect(nonTransient.map(c => c.method)).toEqual(["error"]);
     });
   });
 

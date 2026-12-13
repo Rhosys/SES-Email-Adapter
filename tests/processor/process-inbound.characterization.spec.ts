@@ -610,7 +610,7 @@ describe("processInbound — dedup and retry-resume", () => {
     const h = makeHarness();
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
     h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
-    h.auroraWriter.upsertEmbedding.mockResolvedValue(err(dbError("aurora down")));
+    h.auroraWriter.upsertEmbedding.mockResolvedValue(err(dbError("aurora down", { transient: true })));
     const result = await run(h, makeMessage(), 2);
     expect(result.isErr()).toBe(true);
     expect(logCodes(h, "warn")).toContain("processor.aurora_upsert_failed");
@@ -1947,7 +1947,8 @@ describe("processInbound — active post-save steps", () => {
   });
 
   it.each([
-    { label: "a generic failure", error: dbError("aurora down"), code: "processor.aurora_upsert_failed", level: "warn" as const },
+    { label: "a transient infrastructure failure (timeout, throttling)", error: dbError("aurora down", { transient: true }), code: "processor.aurora_upsert_failed", level: "warn" as const },
+    { label: "a non-transient request failure", error: dbError("invalid input syntax for type vector"), code: "processor.aurora_upsert_failed", level: "error" as const },
     { label: "a schema mismatch", error: { ...dbError("column missing"), schemaMismatch: true }, code: "processor.aurora_upsert_schema_mismatch", level: "error" as const },
   ])("fails without dispatching when the Aurora upsert hits $label, logging at $level", async ({ error, code, level }) => {
     const h = makeHarness();
