@@ -219,15 +219,15 @@ function makeRule(id: string, actions: RuleAction[]): Rule {
   return { id, accountId: ACCOUNT_ID, name: `Rule ${id}`, condition: "{}", actions, status: "enabled", priorityOrder: 1000, createdAt: "2024-01-01T00:00:00Z", updatedAt: "2024-01-01T00:00:00Z" };
 }
 
-function makeIcs(): string {
+function makeIcs(eventDate = "20240120"): string {
   return [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
     "PRODID:-//Test//Test//EN",
     "METHOD:REQUEST",
     "BEGIN:VEVENT",
-    "DTSTART:20240120T100000Z",
-    "DTEND:20240120T110000Z",
+    `DTSTART:${eventDate}T100000Z`,
+    `DTEND:${eventDate}T110000Z`,
     "SUMMARY:Team Standup",
     "UID:unique-event-char@test.com",
     "ORGANIZER;CN=Organizer:mailto:organizer@sender.org",
@@ -2037,6 +2037,23 @@ describe("processInbound — calendar attachments", () => {
     const warning = h.logger.calls.find(c => c.method === "warn" && c.context?.["code"] === "system_signal.write_failed");
     expect(warning?.context).toMatchObject({ type: "calendar_invite_invalid", accountId: ACCOUNT_ID });
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["day-of reminder", "createFollowupSchedule", "processor.calendar.schedule_failed"],
+    ["RSVP reminder", "createRsvpReminderSchedule", "processor.calendar.rsvp_schedule_failed"],
+  ] as const)("logs an ERROR with the cause and still completes when the %s schedule cannot be created", async (_name, failingMethod, code) => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs("20990120")));
+    h.schedulerClient[failingMethod].mockResolvedValue(err(dbError("scheduler throttled")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.schedulerClient.createFollowupSchedule).toHaveBeenCalledTimes(1);
+    expect(h.schedulerClient.createRsvpReminderSchedule).toHaveBeenCalledTimes(1);
+    const failure = h.logger.calls.find(c => c.method === "error" && c.context?.["code"] === code);
+    expect(failure?.context).toMatchObject({ calendarSignalId: h.threadDb.saveCalendarEventSignal.mock.calls[0]![0].id, fireAt: expect.any(String), error: expect.objectContaining({ message: "scheduler throttled" }) });
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
   it("on retry after a failed calendar_event save, writes the calendar event for the already-saved email and completes", async () => {
