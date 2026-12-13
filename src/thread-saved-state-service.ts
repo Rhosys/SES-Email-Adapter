@@ -1,22 +1,14 @@
-import type { AnySignal, Thread } from "../types/index.js";
-import { isEmailSignal } from "../types/index.js";
-import type { Account } from "../types/index.js";
-import type { DbError, Result } from "../errors.js";
-import { ok, err } from "../errors.js";
-import type { Logger } from "../logger.js";
-import type { SavedStateUpdate } from "../database/thread-database.js";
+import type { AnySignal, Thread } from "./types/index.js";
+import { isEmailSignal } from "./types/index.js";
+import type { Account } from "./types/index.js";
+import type { DbError, Result } from "./errors.js";
+import { ok, err, dbError } from "./errors.js";
+import type { Logger } from "./logger.js";
+import type { SavedStateUpdate } from "./database/thread-database.js";
 import { resolveRetention, retentionAfterUnsave, retentionToS3Tag } from "./retention.js";
 import type { RetentionDuration } from "./retention.js";
 
-export interface ThreadSavedStatePayload {
-  accountId: string;
-  threadId: string;
-  /** The target state: true pins the thread and everything under it; false returns it to normal retention. */
-  saved: boolean;
-}
-
 export interface IThreadSavedStateThreadDb {
-  getThread(accountId: string, threadId: string): Promise<Result<Thread | null, DbError>>;
   listAllThreadSignals(accountId: string, threadId: string): Promise<Result<AnySignal[], DbError>>;
   setThreadSavedState(accountId: string, threadId: string, update: SavedStateUpdate): Promise<Result<void, DbError>>;
   setSignalSavedState(accountId: string, signalLookupId: string, update: SavedStateUpdate): Promise<Result<void, DbError>>;
@@ -30,13 +22,18 @@ export interface IThreadSavedStateContentStore {
   setRetentionTag(s3Key: string, retentionTag: string | null): Promise<void>;
 }
 
+// Past this many signals the cascade is too much work to run inside a request (it makes one S3 tag call
+// per object and one DynamoDB write per signal, in series).
+const MAX_SIGNALS_BEFORE_ASYNC_WARNING = 3;
+
 /**
- * Applies a thread's save/unsave to everything under it: the thread item, every signal (which mirrors
- * the thread so DynamoDB never expires a signal out from under a live thread), and the extracted
- * content (attachments, inline images, the sanitized display copy) that carries its own S3 lifecycle tag.
- * Every step is idempotent, so a retry after a partial failure converges.
+ * Applies a thread's save/unsave to everything under it, inline in the request: the extracted content
+ * (attachments, inline images, the sanitized display copy) that carries its own S3 lifecycle tag, then every
+ * signal (which mirrors the thread so DynamoDB never expires a signal out from under a live thread), and the
+ * thread item LAST. The thread's `saved` flag is the commit marker: any failure earlier returns an error with
+ * the thread untouched, so a retry redoes the whole (idempotent) job.
  */
-export class ThreadSavedStateWorker {
+export class ThreadSavedStateService {
   private readonly threadDb: IThreadSavedStateThreadDb;
   private readonly accountDb: IThreadSavedStateAccountDb;
   private readonly contentStore: IThreadSavedStateContentStore;
@@ -49,24 +46,12 @@ export class ThreadSavedStateWorker {
     this.logger = deps.logger;
   }
 
-  async process(payload: ThreadSavedStatePayload): Promise<Result<void, DbError>> {
-    const { accountId, threadId, saved } = payload;
-    this.logger.info("Thread saved-state: processing", { code: "thread_saved_state.start", accountId, threadId, saved });
+  async apply(thread: Thread, saved: boolean): Promise<Result<void, DbError>> {
+    const { accountId } = thread;
+    const threadId = thread.id;
 
-    const threadResult = await this.threadDb.getThread(accountId, threadId);
-    if (threadResult.isErr()) return err(threadResult.error);
-    const thread = threadResult.value;
-    if (!thread) {
-      this.logger.track("Thread saved-state: thread no longer exists — discarding.", { code: "thread_saved_state.thread_missing", accountId, threadId });
-      return ok(undefined);
-    }
-
-    // A later toggle may already have superseded this message. The thread's own flag is the source of
-    // truth — applying a stale target would undo the newer request.
-    if ((thread.saved === true) !== saved) {
-      this.logger.track("Thread saved-state: thread's current state no longer matches this message — discarding as stale.", { code: "thread_saved_state.stale", accountId, threadId, saved });
-      return ok(undefined);
-    }
+    // The thread flag is written last, so equal means a previous call already finished.
+    if ((thread.saved === true) === saved) return ok(undefined);
 
     let accountRetention: RetentionDuration | undefined;
     if (!saved) {
@@ -75,31 +60,41 @@ export class ThreadSavedStateWorker {
       accountRetention = accountResult.value?.retentionDuration;
     }
 
-    const threadUpdate = this.buildUpdate(saved, accountRetention, thread.createdAt);
-    const threadWrite = await this.threadDb.setThreadSavedState(accountId, threadId, threadUpdate);
-    if (threadWrite.isErr()) return err(threadWrite.error);
-
     const signalsResult = await this.threadDb.listAllThreadSignals(accountId, threadId);
     if (signalsResult.isErr()) return err(signalsResult.error);
+    const signals = signalsResult.value;
+
+    if (signals.length > MAX_SIGNALS_BEFORE_ASYNC_WARNING) {
+      this.logger.track(
+        `Thread saved-state change touched ${signals.length} signals inline in the PATCH request. This cascade (one S3 tag call per attachment plus one DynamoDB write per signal, in series) is only safe for small threads — move it to an async job before threads of this size become common.`,
+        { code: "thread_saved_state.inline_cascade_large", accountId, threadId, saved, signalCount: signals.length },
+      );
+    }
 
     // Extracted content is tagged at upload from the system default retention, independent of account
-    // config (see the processor), so unsaving restores that same tag rather than one derived from `resolved`.
-    const restoredContentTag = saved ? null : retentionToS3Tag(resolveRetention({}, null));
+    // config (see the processor), so unsaving restores that same tag rather than one derived from the account.
+    const contentTag = saved ? null : retentionToS3Tag(resolveRetention({}, null));
+    try {
+      for (const signal of signals) {
+        for (const key of extractedContentKeys(signal)) await this.contentStore.setRetentionTag(key, contentTag);
+      }
+    } catch (e) {
+      return err(dbError(e));
+    }
 
-    for (const signal of signalsResult.value) {
+    for (const signal of signals) {
       // Signals that never carried a retention (drafts) never had a ttl — unsaving only clears the flag.
       const update = saved || signal.retentionDuration
         ? this.buildUpdate(saved, accountRetention, signal.createdAt)
         : { saved: false as const };
       const signalWrite = await this.threadDb.setSignalSavedState(accountId, signal.signalLookupId, update);
       if (signalWrite.isErr()) return err(signalWrite.error);
-
-      for (const key of extractedContentKeys(signal)) {
-        await this.contentStore.setRetentionTag(key, restoredContentTag);
-      }
     }
 
-    this.logger.info("Thread saved-state: applied", { code: "thread_saved_state.applied", accountId, threadId, saved, signalCount: signalsResult.value.length });
+    const threadWrite = await this.threadDb.setThreadSavedState(accountId, threadId, this.buildUpdate(saved, accountRetention, thread.createdAt));
+    if (threadWrite.isErr()) return err(threadWrite.error);
+
+    this.logger.info("Thread saved-state applied.", { code: "thread_saved_state.applied", accountId, threadId, saved, signalCount: signals.length });
     return ok(undefined);
   }
 

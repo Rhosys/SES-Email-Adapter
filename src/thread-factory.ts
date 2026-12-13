@@ -8,7 +8,7 @@
 // Thread expiry = createdAt + retentionDuration. Subsequent signals update the
 // retentionDuration metadata field (so config changes are visible) but do NOT
 // recompute ttl. The DynamoDB item expires relative to its creation timestamp.
-// The one exception is a user save/unsave (Thread.saved): ThreadSavedStateWorker
+// The one exception is a user save/unsave (Thread.saved): ThreadSavedStateService
 // removes the ttl from the thread and every signal under it on save, and
 // recomputes it from the account's current retention on unsave.
 // ---------------------------------------------------------------------------

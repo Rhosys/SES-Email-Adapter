@@ -35,14 +35,13 @@ function setup() {
   const threadDb = {
     getThread: vi.fn().mockResolvedValue(ok(makeThread())),
     updateThread: vi.fn().mockImplementation((_a, _t, status, _l, _f) => Promise.resolve(ok(makeThread({ status })))),
-    setThreadSavedState: vi.fn().mockResolvedValue(ok(undefined)),
   };
-  const accountDb = { getAccount: vi.fn().mockResolvedValue(ok({ retentionDuration: "P2Y" })) };
+  const threadSavedState = { apply: vi.fn().mockResolvedValue(ok(undefined)) };
   const signalQueue = { send: vi.fn().mockResolvedValue(ok(undefined)), sendBatch: vi.fn(), sendToLongPoller: vi.fn() };
   const auth: AuthService = { verify: vi.fn().mockResolvedValue(ok({ userId: "user-001" })) };
   const app = createApp(makeAppDeps({
     threadDb: threadDb as unknown as ThreadDatabase,
-    accountDb: accountDb as never,
+    threadSavedState: threadSavedState as never,
     auth,
     logger: createMockLogger(),
     signalQueue: signalQueue as never,
@@ -52,98 +51,82 @@ function setup() {
     headers: { "Content-Type": "application/json", Authorization: "Bearer valid-token" },
     body: JSON.stringify(body),
   }));
-  return { threadDb, accountDb, signalQueue, patch };
+  return { threadDb, threadSavedState, signalQueue, patch };
 }
 
-describe("PATCH /accounts/:accountId/threads/:threadId — saved", () => {
+describe("PATCH /accounts/:accountId/threads/:threadId — saved (inline)", () => {
   let ctx: ReturnType<typeof setup>;
   beforeEach(() => { ctx = setup(); });
 
-  it("saved: true pins the thread now and enqueues the signal/attachment cascade", async () => {
-    ctx.threadDb.updateThread.mockResolvedValue(ok(makeThread({ saved: true })));
+  it.each([true, false])("saved: %s runs the cascade inline against the loaded thread, with no queue involved", async (saved) => {
+    const thread = makeThread({ ...(saved ? {} : { saved: true }) });
+    ctx.threadDb.getThread.mockResolvedValueOnce(ok(thread));
 
-    const res = await ctx.patch({ saved: true });
-
-    expect(res.status).toBe(200);
-    expect(ctx.threadDb.setThreadSavedState).toHaveBeenCalledWith(ACCOUNT_ID, THREAD_ID, { saved: true });
-    expect(ctx.signalQueue.send).toHaveBeenCalledWith("thread_saved_state", { accountId: ACCOUNT_ID, threadId: THREAD_ID, saved: true });
-    expect(((await res.json()) as { saved: boolean }).saved).toBe(true);
-  });
-
-  it("saved: false restores the thread's retention now (so the response is current) and enqueues the cascade", async () => {
-    ctx.threadDb.getThread.mockResolvedValue(ok(makeThread({ saved: true, createdAt: new Date().toISOString() })));
-
-    const res = await ctx.patch({ saved: false });
+    const res = await ctx.patch({ saved });
 
     expect(res.status).toBe(200);
-    expect(ctx.accountDb.getAccount).toHaveBeenCalledWith(ACCOUNT_ID);
-    expect(ctx.threadDb.setThreadSavedState).toHaveBeenCalledWith(ACCOUNT_ID, THREAD_ID, {
-      saved: false,
-      retention: { retentionDuration: "P2Y", ttl: expect.any(Number) },
-    });
-    expect(ctx.signalQueue.send).toHaveBeenCalledWith("thread_saved_state", { accountId: ACCOUNT_ID, threadId: THREAD_ID, saved: false });
-    expect(((await res.json()) as { saved: boolean }).saved).toBe(false);
+    expect(ctx.threadSavedState.apply).toHaveBeenCalledWith(thread, saved);
+    expect(ctx.signalQueue.send).not.toHaveBeenCalled();
   });
 
-  it("a saved thread's response carries no retentionDuration", async () => {
-    ctx.threadDb.updateThread.mockResolvedValue(ok(makeThread({ saved: true, retentionDuration: "P1Y" })));
+  it("writes every other field first, then applies the saved state", async () => {
+    const order: string[] = [];
+    ctx.threadDb.updateThread.mockImplementation(async (_a, _t, status) => { order.push("updateThread"); return ok(makeThread({ status })); });
+    ctx.threadSavedState.apply.mockImplementation(async () => { order.push("apply"); return ok(undefined); });
+
+    await ctx.patch({ saved: true, labels: ["billing"] });
+
+    expect(order).toEqual(["updateThread", "apply"]);
+    expect(ctx.threadDb.updateThread).toHaveBeenCalledWith(ACCOUNT_ID, THREAD_ID, "active", expect.any(String), { labels: ["billing"] });
+  });
+
+  it("responds with the real final state, re-read after the cascade", async () => {
+    ctx.threadDb.getThread
+      .mockResolvedValueOnce(ok(makeThread()))
+      .mockResolvedValueOnce(ok(makeThread({ saved: true, retentionDuration: "P1Y" })));
 
     const body = (await (await ctx.patch({ saved: true })).json()) as Record<string, unknown>;
 
     expect(body["saved"]).toBe(true);
+    // A saved thread carries no retention for clients.
     expect(body).not.toHaveProperty("retentionDuration");
   });
 
-  it("an unsaved thread's response keeps its retentionDuration", async () => {
-    const body = (await (await ctx.patch({ labels: [] })).json()) as Record<string, unknown>;
+  it("after an unsave the response carries the restored retention", async () => {
+    ctx.threadDb.getThread
+      .mockResolvedValueOnce(ok(makeThread({ saved: true })))
+      .mockResolvedValueOnce(ok(makeThread({ retentionDuration: "P27M" })));
 
-    expect(body["retentionDuration"]).toBe("P1Y");
+    const body = (await (await ctx.patch({ saved: false })).json()) as Record<string, unknown>;
+
+    expect(body["saved"]).toBe(false);
+    expect(body["retentionDuration"]).toBe("P27M");
   });
 
-  it("returns 500 and writes nothing when the account cannot be loaded for an unsave", async () => {
-    ctx.accountDb.getAccount.mockResolvedValue(err(dbError(new Error("boom"))));
-
-    const res = await ctx.patch({ saved: false });
-
-    expect(res.status).toBe(500);
-    expect(ctx.threadDb.setThreadSavedState).not.toHaveBeenCalled();
-    expect(ctx.signalQueue.send).not.toHaveBeenCalled();
-  });
-
-  it("re-enqueues even when the thread is already in the requested state, so a failed enqueue can be retried", async () => {
+  it("applies the saved state even when the thread already looks to be in it, leaving the idempotence to the service", async () => {
     ctx.threadDb.getThread.mockResolvedValue(ok(makeThread({ saved: true })));
 
-    const res = await ctx.patch({ saved: true });
+    await ctx.patch({ saved: true });
 
-    expect(res.status).toBe(200);
-    expect(ctx.signalQueue.send).toHaveBeenCalledOnce();
+    expect(ctx.threadSavedState.apply).toHaveBeenCalledOnce();
   });
 
   it("does not touch saved state when the request omits it", async () => {
     const res = await ctx.patch({ labels: ["billing"] });
 
     expect(res.status).toBe(200);
-    expect(ctx.threadDb.setThreadSavedState).not.toHaveBeenCalled();
-    expect(ctx.signalQueue.send).not.toHaveBeenCalled();
+    expect(ctx.threadSavedState.apply).not.toHaveBeenCalled();
   });
 
-  it("reports an unsaved thread as saved: false", async () => {
-    const res = await ctx.patch({ labels: [] });
+  it("reports an unsaved thread as saved: false and keeps its retentionDuration", async () => {
+    const body = (await (await ctx.patch({ labels: [] })).json()) as Record<string, unknown>;
 
-    expect(((await res.json()) as { saved: boolean }).saved).toBe(false);
+    expect(body["saved"]).toBe(false);
+    expect(body["retentionDuration"]).toBe("P1Y");
   });
 
-  it("returns 500 and enqueues nothing when the thread write fails", async () => {
-    ctx.threadDb.setThreadSavedState.mockResolvedValue(err(dbError(new Error("boom"))));
-
-    const res = await ctx.patch({ saved: true });
-
-    expect(res.status).toBe(500);
-    expect(ctx.signalQueue.send).not.toHaveBeenCalled();
-  });
-
-  it("returns 500 when the cascade cannot be enqueued", async () => {
-    ctx.signalQueue.send.mockResolvedValue(err(dbError(new Error("sqs down"))));
+  it("returns 500 when the cascade fails, so the client can roll back and retry", async () => {
+    ctx.threadSavedState.apply.mockResolvedValue(err(dbError(new Error("s3 throttled"))));
 
     const res = await ctx.patch({ saved: true });
 

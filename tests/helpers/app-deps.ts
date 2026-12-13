@@ -38,6 +38,7 @@ export function makeAppDeps(overrides: Partial<AppDeps>): AppDeps {
     jobDispatcher: { dispatch: async () => ok({ jobId: "j", targetRegistryId: "r", modelId: "m", segmentCount: 1, startedAt: "2025-01-01T00:00:00Z" }) } as never,
     healthCheckValidator: { validateLatest: async () => ({ status: "pass", checkedDate: "2025-01-01", checkedAt: "2025-01-01T00:00:00.000Z", checks: [], rawChecks: null }) } as never,
     draftSendDispatcher: { dispatch: async () => ok(undefined) } as never,
+    threadSavedState: { apply: async () => ok(undefined) } as never,
     accountCreationStarter: { start: async () => {} },
     signalReprocessor: { reprocessSignal: async () => ok({} as never) } as never,
     contentCdnBaseUrl: "https://cdn.test",

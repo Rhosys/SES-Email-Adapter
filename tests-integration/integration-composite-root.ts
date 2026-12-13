@@ -79,7 +79,6 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
   public readonly healthcheckJob = notWired<HandlerDependencies['healthcheckJob']>('healthcheckJob');
   public readonly reindexWorker = notWired<HandlerDependencies['reindexWorker']>('reindexWorker');
   public readonly draftSendWorker = notWired<HandlerDependencies['draftSendWorker']>('draftSendWorker');
-  public readonly threadSavedStateWorker = notWired<HandlerDependencies['threadSavedStateWorker']>('threadSavedStateWorker');
   public readonly followupHandler = notWired<HandlerDependencies['followupHandler']>('followupHandler');
   public readonly rsvpReminderHandler = notWired<HandlerDependencies['rsvpReminderHandler']>('rsvpReminderHandler');
   public readonly digestDispatcher = notWired<HandlerDependencies['digestDispatcher']>('digestDispatcher');

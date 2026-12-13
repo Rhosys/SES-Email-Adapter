@@ -9,6 +9,7 @@ import type { Logger } from "../logger.js";
 import type { UserCodeExecutorClient } from "../processor/user-code-client.js";
 import type { BillingHandler } from "../billing/billing-handler.js";
 import type { DraftSendDispatcher } from "../processor/draft-send-dispatcher.js";
+import type { ThreadSavedStateService } from "../thread-saved-state-service.js";
 import type { EmailService } from "../email/email-service.js";
 import type { DomainIdentityService } from "../email/domain-identity-service.js";
 import type { DomainVerifier } from "../dns/domain-verifier.js";
@@ -97,6 +98,7 @@ export interface AppDeps {
   healthCheckValidator: HealthCheckValidatorPort;
   signalReprocessor: SignalReprocessor;
   draftSendDispatcher: DraftSendDispatcher;
+  threadSavedState: ThreadSavedStateService;
   accountCreationStarter: AccountCreationStarter;
   contentCdnBaseUrl: string;
   astValidator: UserCodeExecutorClient;
@@ -120,7 +122,7 @@ export interface AppDeps {
   jmapAdapter: JmapAdapter;
 }
 
-export function createApp({ threadDb, resourceDb, accountDb, exchangesDb, auditDb, auth, access, logger, forwardingService, jobDispatcher, healthCheckValidator, signalReprocessor, draftSendDispatcher, accountCreationStarter, contentCdnBaseUrl, astValidator, billingHandler, emailService, domainIdentityService, domainVerifier, calendarForwarder, postApprovalCalendarDeps, schedulerClient, emailContentStore, triggerDigest, embeddingGenerator, threadMatcher, unsubscribeTokenGenerator, gmailProvider, outlookProvider, adapters, encryptionManager, signalQueue, jmapAdapter }: AppDeps) {
+export function createApp({ threadDb, resourceDb, accountDb, exchangesDb, auditDb, auth, access, logger, forwardingService, jobDispatcher, healthCheckValidator, signalReprocessor, draftSendDispatcher, threadSavedState, accountCreationStarter, contentCdnBaseUrl, astValidator, billingHandler, emailService, domainIdentityService, domainVerifier, calendarForwarder, postApprovalCalendarDeps, schedulerClient, emailContentStore, triggerDigest, embeddingGenerator, threadMatcher, unsubscribeTokenGenerator, gmailProvider, outlookProvider, adapters, encryptionManager, signalQueue, jmapAdapter }: AppDeps) {
   type AppEnv = { Variables: { auth: AuthContext; authorizationVerified?: boolean; [ROUTE_NOT_FOUND_KEY]?: boolean } };
   const app = new OpenAPIHono<AppEnv>({
     defaultHook: (result, c) => {
@@ -352,7 +354,7 @@ export function createApp({ threadDb, resourceDb, accountDb, exchangesDb, auditD
   // Route registrations
   // -------------------------------------------------------------------------
   new AccountsApi(accountDb, access, logger, accountCreationStarter, emailService, triggerDigest).register(app, helpers);
-  new ThreadsApi(threadDb, accountDb, logger, draftSendDispatcher, schedulerClient, emailService, calendarForwarder, postApprovalCalendarDeps, signalReprocessor, emailContentStore, contentCdnBaseUrl, embeddingGenerator, threadMatcher, signalQueue).register(app, helpers);
+  new ThreadsApi(threadDb, accountDb, logger, draftSendDispatcher, schedulerClient, emailService, calendarForwarder, postApprovalCalendarDeps, signalReprocessor, emailContentStore, contentCdnBaseUrl, embeddingGenerator, threadMatcher, signalQueue, threadSavedState).register(app, helpers);
   new ResourcesApi(resourceDb, logger, contentCdnBaseUrl).register(app, helpers);
   new SignalsApi(threadDb, accountDb, logger, contentCdnBaseUrl, signalReprocessor).register(app, helpers);
   new ViewsApi(accountDb, logger).register(app, helpers);

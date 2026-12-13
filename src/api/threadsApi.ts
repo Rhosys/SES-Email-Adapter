@@ -11,16 +11,17 @@ import { toApiThread, SignalTransformer } from "./signal-transforms.js";
 import { collapseCalendarSignals } from "./calendar-collapse.js";
 import type * as Api from "./schemas.js";
 import { buildScheduleName } from "../scheduler/schedule-name.js";
-import { durationToSeconds, retentionAfterUnsave } from "../retention.js";
+import { durationToSeconds } from "../retention.js";
 import { isCalendarEventSignal, isEmailSignal } from "../types/index.js";
 import type { AnySignal } from "../types/index.js";
 import type { EmailContentStore } from "./content-store.js";
 import type { Signal, PageParams, ThreadStatus, Workflow, OutboundEmailSignalData } from "../types/index.js";
 import type { DomainMisconfigurationData, Pagination } from "../types/index.js";
-import type { UpdateThreadFields, ThreadDatabase, SavedStateUpdate } from "../database/thread-database.js";
+import type { UpdateThreadFields, ThreadDatabase } from "../database/thread-database.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import type { Logger } from "../logger.js";
 import type { DraftSendDispatcher } from "../processor/draft-send-dispatcher.js";
+import type { ThreadSavedStateService } from "../thread-saved-state-service.js";
 import type { EmailService } from "../email/email-service.js";
 import type { CalendarForwarder } from "../processor/calendar/calendar-forwarder.js";
 import type { PostApprovalCalendarHandlerDeps } from "../processor/calendar/post-approval-handler.js";
@@ -72,10 +73,11 @@ export class ThreadsApi {
     private readonly embeddingGenerator: EmbeddingGenerator,
     private readonly threadMatcher: ThreadMatcher,
     private readonly signalQueue: SignalQueue,
+    private readonly threadSavedState: ThreadSavedStateService,
   ) {}
 
   register(app: OpenAPIHono<AppEnv>, { authz, err, route }: RouteHelpers): void {
-    const { threadDb, accountDb, logger, draftSendDispatcher, schedulerClient, emailService, calendarForwarder, signalReprocessor, emailContentStore, contentCdnBaseUrl, embeddingGenerator, threadMatcher, signalQueue } = this;
+    const { threadDb, accountDb, logger, draftSendDispatcher, schedulerClient, emailService, calendarForwarder, signalReprocessor, emailContentStore, contentCdnBaseUrl, embeddingGenerator, threadMatcher, signalQueue, threadSavedState } = this;
     const signalTransformer = new SignalTransformer(logger);
 
     // A single-signal endpoint cannot represent a signal whose type has no API transform, so it
@@ -285,42 +287,29 @@ export class ThreadsApi {
         }
       }
 
-      if (body.saved !== undefined) {
-        // Flip the thread's own flag now, so the response and any mail arriving in the meantime see
-        // the new state, then hand the signals and attachments to the worker. Dispatched on every
-        // request (not only a change) so a retry after a failed enqueue still completes the cascade.
-        // An unsave restores the thread's own retention right here (not only in the worker) so the
-        // response is already current. Otherwise the thread would briefly be neither saved nor have any expiry.
-        let savedUpdate: SavedStateUpdate = { saved: true };
-        if (!body.saved) {
-          const accountResult = await accountDb.getAccount(accountId);
-          if (accountResult.isErr()) {
-            logger.error(`Failed to load account to restore thread retention: ${accountResult.error.message}`, { code: "api.thread.unsave_account_failed", error: accountResult.error });
-            return err(c, 500, "Internal Server Error");
-          }
-          savedUpdate = { saved: false, retention: retentionAfterUnsave(accountResult.value?.retentionDuration, thread.createdAt) };
-        }
-        const savedResult = await threadDb.setThreadSavedState(accountId, thread.id, savedUpdate);
-        if (savedResult.isErr()) {
-          logger.error(`Failed to set thread saved state: ${savedResult.error.message}`, { code: "api.thread.set_saved_failed", error: savedResult.error });
-          return err(c, 500, "Internal Server Error");
-        }
-        const enqueueResult = await signalQueue.send("thread_saved_state", { accountId, threadId: thread.id, saved: body.saved });
-        if (enqueueResult.isErr()) {
-          logger.error(`Failed to enqueue thread saved-state change: ${enqueueResult.error.message}`, { code: "api.thread.saved_state_enqueue_failed", error: enqueueResult.error });
-          return err(c, 500, "Failed to apply saved state");
-        }
-      }
-
       const updateResult = await threadDb.updateThread(accountId, thread.id, status, lastSignalAt, fields);
       if (updateResult.isErr()) {
         logger.error(`Failed to update thread: ${updateResult.error.message}`, { code: "api.thread.update_failed", error: updateResult.error });
         return err(c, 500, "Internal Server Error");
       }
 
+      let updatedThread = updateResult.value;
+      if (body.saved !== undefined) {
+        // Runs inline, after every other field is written: attachments, then signals, then the thread's
+        // own `saved` last. A failure leaves the thread's flag unchanged, so the client's retry redoes it.
+        const savedResult = await threadSavedState.apply(thread, body.saved);
+        if (savedResult.isErr()) {
+          logger.error(`Failed to apply thread saved state: ${savedResult.error.message}`, { code: "api.thread.saved_state_failed", accountId, threadId, saved: body.saved, error: savedResult.error });
+          return err(c, 500, "Failed to update saved state");
+        }
+        // Respond with the real final state (saved, and the restored retention on an unsave).
+        const refreshed = await threadDb.getThread(accountId, thread.id);
+        if (refreshed.isOk() && refreshed.value) updatedThread = refreshed.value;
+      }
+
       const changedFields = Object.keys(fields).concat(statusChanged ? ["status"] : [], body.saved !== undefined ? ["saved"] : []);
       logger.info("Thread updated", { code: "api.threads.patched", accountId, threadId, changedFields });
-      return c.json(toApiThread(updateResult.value), 200);
+      return c.json(toApiThread(updatedThread), 200);
     });
 
     // -------------------------------------------------------------------------

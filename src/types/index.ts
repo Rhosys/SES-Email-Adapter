@@ -14,7 +14,7 @@ export type { Workflow } from "./workflow-registry.js";
 // SQS message types — discriminator for routing in the Lambda handler
 // ---------------------------------------------------------------------------
 
-export const SQS_MESSAGE_TYPES = ["reindex", "side_effect", "draft_send", "signal_followup", "rsvp_reminder", "digest_dispatch", "digest_send", "emx_inbound", "emx_dispatch", "emx_idle", "thread_saved_state"] as const;
+export const SQS_MESSAGE_TYPES = ["reindex", "side_effect", "draft_send", "signal_followup", "rsvp_reminder", "digest_dispatch", "digest_send", "emx_inbound", "emx_dispatch", "emx_idle"] as const;
 export type SqsMessageType = (typeof SQS_MESSAGE_TYPES)[number];
 
 export type WorkflowData =

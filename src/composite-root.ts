@@ -57,7 +57,7 @@ import { BillingHandler } from "./billing/billing-handler.js";
 import { ReindexDispatcher } from "./jobs/reindex/reindex-dispatcher.js";
 import { DraftSendDispatcher } from "./processor/draft-send-dispatcher.js";
 import { DraftSendWorker } from "./processor/draft-send-worker.js";
-import { ThreadSavedStateWorker } from "./processor/thread-saved-state-worker.js";
+import { ThreadSavedStateService } from "./thread-saved-state-service.js";
 import { CalendarForwarder } from "./processor/calendar/calendar-forwarder.js";
 import { IncomingCalendarRsvpProcessor } from "./processor/incoming-calendar-rsvp-processor.js";
 import type { PostApprovalCalendarHandlerDeps } from "./processor/calendar/post-approval-handler.js";
@@ -96,7 +96,6 @@ export class CompositeRoot {
   public readonly healthcheckJob: HealthcheckJob;
   public readonly reindexWorker: ReindexWorker;
   public readonly draftSendWorker: DraftSendWorker;
-  public readonly threadSavedStateWorker: ThreadSavedStateWorker;
   public readonly followupHandler: FollowupHandler;
   public readonly rsvpReminderHandler: RsvpReminderHandler;
   public readonly digestDispatcher: DigestDispatcher;
@@ -313,7 +312,7 @@ export class CompositeRoot {
       logger,
     );
 
-    const threadSavedStateWorker = new ThreadSavedStateWorker({ threadDb, accountDb, contentStore: new ContentStore(s3), logger });
+    const threadSavedState = new ThreadSavedStateService({ threadDb, accountDb, contentStore: new ContentStore(s3), logger });
 
     const domainHealthJob = new DomainHealthJob(accountDb, threadDb, domainVerifier, logger);
 
@@ -452,6 +451,7 @@ export class CompositeRoot {
       healthCheckValidator: healthcheckValidator,
       signalReprocessor: processor,
       draftSendDispatcher,
+      threadSavedState,
       accountCreationStarter,
       contentCdnBaseUrl: CONTENT_CDN_BASE_URL,
       astValidator: new LambdaUserCodeExecutor(lambda, USER_CODE_EXECUTOR_ARN, logger),
@@ -493,7 +493,6 @@ export class CompositeRoot {
     this.healthcheckJob = healthcheckJob;
     this.reindexWorker = reindexWorker;
     this.draftSendWorker = draftSendWorker;
-    this.threadSavedStateWorker = threadSavedStateWorker;
     this.followupHandler = followupHandler;
     this.rsvpReminderHandler = rsvpReminderHandler;
     this.digestDispatcher = digestDispatcher;
