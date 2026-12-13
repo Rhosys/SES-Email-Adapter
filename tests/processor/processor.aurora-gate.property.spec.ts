@@ -292,10 +292,8 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
 
 /**
  * For any Aurora upsert failure, the processor SHALL return the record as a
- * batchItemFailure. The log level SHALL be WARN when the failure is transient infrastructure
- * (timeouts, throttling, unavailability — the retry is the remedy) and ERROR otherwise (schema,
- * request or client faults a developer must fix). Each log entry SHALL include the cluster
- * identifier and error message.
+ * batchItemFailure. The log level SHALL be WARN for every failing cluster (the retry is the
+ * remedy). Each log entry SHALL include the cluster identifier and error message.
  */
 describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure returns batchItemFailure with appropriate log level", () => {
   let mockLogger: MockLogger;
@@ -427,7 +425,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     const auroraWriter: MultiClusterAuroraWriter = {
       upsertEmbedding: vi.fn().mockImplementation(async (opts: { registryId: string }) => {
         if (opts.registryId === "cluster-a") {
-          return err(dbError(new Error("Connection timeout on primary"), { transient: true }));
+          return err(dbError(new Error("Connection timeout on primary")));
         }
         return ok(undefined);
       }),
@@ -480,7 +478,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     const auroraWriter: MultiClusterAuroraWriter = {
       upsertEmbedding: vi.fn().mockImplementation(async (opts: { registryId: string }) => {
         if (opts.registryId === "cluster-b") {
-          return err(dbError(new Error("Throttled on secondary"), { transient: true }));
+          return err(dbError(new Error("Throttled on secondary")));
         }
         return ok(undefined);
       }),
@@ -533,8 +531,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     // Both clusters fail
     const auroraWriter: MultiClusterAuroraWriter = {
       upsertEmbedding: vi.fn().mockImplementation(async (opts: { registryId: string }) => {
-        if (opts.registryId === "cluster-a") return err(dbError(new Error("Primary connection refused"), { transient: true }));
-        if (opts.registryId === "cluster-b") return err(dbError(new Error("Secondary connection refused"), { transient: true }));
+        if (opts.registryId === "cluster-a") return err(dbError(new Error("Primary connection refused")));
+        if (opts.registryId === "cluster-b") return err(dbError(new Error("Secondary connection refused")));
         return ok(undefined);
       }),
       findMatch: vi.fn().mockResolvedValue(ok(null)),

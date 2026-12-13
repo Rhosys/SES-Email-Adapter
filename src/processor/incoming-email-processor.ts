@@ -1868,7 +1868,7 @@ export class IncomingEmailProcessor {
   /**
    * Execute Aurora inserts for all active clusters in parallel.
    * Returns ok if ALL clusters succeed, err if ANY cluster fails.
-   * Every failure is fatal so the retry completes the work. Transient infrastructure faults (timeouts, throttling, unavailability) log WARN because the retry is the remedy; schema mismatches and rejected requests log ERROR because a developer must change something.
+   * A failed upsert logs WARN because the retry re-runs it; a schema mismatch logs ERROR because a developer must apply the migration. Both stay fatal so the retry completes the work.
    * Inserts one row per signal per cluster — duplicates are prevented by the composite PK including signalId.
    */
   async executeAuroraUpserts(signal: Signal, thread: Thread): Promise<Result<void, DbError>> {
@@ -1909,10 +1909,8 @@ export class IncomingEmailProcessor {
         const e = failure._unsafeUnwrapErr();
         if (e.schemaMismatch) {
           this.logger.error(`Failed to upsert embedding to Aurora cluster — schema mismatch. The cluster is healthy but its table shape does not match the code: ${e.message}. This is a migration problem, not a cluster-health problem — the applied migrations in src/migrations are behind src/database/schema.ts, or a migration failed to apply. The message stays in the retry loop and succeeds once a developer applies the migration.`, { code: "processor.aurora_upsert_schema_mismatch", signal, thread, registryId: e.cluster.registryId, dbMessage: e.message, error: e });
-        } else if (e.transient) {
-          this.logger.warn(`Failed to upsert embedding to Aurora cluster. The Data API call returned an error for the target cluster: ${e.message}. This signal's embedding won't be searchable on that cluster until the next retry succeeds. Check Aurora cluster health in the AWS console.`, { code: "processor.aurora_upsert_failed", signal, thread, registryId: e.cluster.registryId, dbMessage: e.message, error: e });
         } else {
-          this.logger.error(`Failed to upsert embedding to Aurora cluster — the request was rejected, not an infrastructure fault: ${e.message}. The message stays in the retry loop and succeeds once a developer fixes the request or the code.`, { code: "processor.aurora_upsert_failed", signal, thread, registryId: e.cluster.registryId, dbMessage: e.message, error: e });
+          this.logger.warn(`Failed to upsert embedding to Aurora cluster. The Data API call returned an error for the target cluster: ${e.message}. This signal's embedding won't be searchable on that cluster until the next retry succeeds. Check Aurora cluster health in the AWS console.`, { code: "processor.aurora_upsert_failed", signal, thread, registryId: e.cluster.registryId, dbMessage: e.message, error: e });
         }
       }
       return err(dbError("Aurora upsert failed for one or more clusters"));
