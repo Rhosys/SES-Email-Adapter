@@ -9,7 +9,6 @@ import type { AuditDatabase } from "../../src/database/audit-database.js";
 import { ok } from "neverthrow";
 import type { EmailService } from "../../src/email/email-service.js";
 import type { CalendarForwarder } from "../../src/processor/calendar/calendar-forwarder.js";
-import type { PostApprovalCalendarHandlerDeps } from "../../src/processor/calendar/post-approval-handler.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 import { BillingHandler } from "../../src/billing/billing-handler.js";
 import type { DraftSendDispatcher } from "../../src/processor/draft-send-dispatcher.js";

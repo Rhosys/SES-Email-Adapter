@@ -59,7 +59,6 @@ import { DraftSendDispatcher } from "./processor/draft-send-dispatcher.js";
 import { DraftSendWorker } from "./processor/draft-send-worker.js";
 import { CalendarForwarder } from "./processor/calendar/calendar-forwarder.js";
 import { IncomingCalendarRsvpProcessor } from "./processor/incoming-calendar-rsvp-processor.js";
-import type { PostApprovalCalendarHandlerDeps } from "./processor/calendar/post-approval-handler.js";
 import { HmacSecretGenerator } from "./processor/calendar/hmac-secret-generator.js";
 import { SignalQueue } from "./messaging/signal-queue.js";
 import { GmailProvider } from "./external-exchanges/gmail-provider.js";
@@ -425,14 +424,6 @@ export class CompositeRoot {
 
     const authService = new AuthressAuthService();
 
-    const postApprovalCalendarDeps: PostApprovalCalendarHandlerDeps = {
-      threadDb,
-      accountDb,
-      contentStore: new ContentStore(s3),
-      calendarForwarder,
-      logger,
-    };
-
     const app = createApp({
       threadDb,
       resourceDb,
@@ -455,7 +446,6 @@ export class CompositeRoot {
       domainIdentityService,
       domainVerifier,
       calendarForwarder,
-      postApprovalCalendarDeps,
       schedulerClient,
       emailContentStore: new EmailContentStore(s3),
       triggerDigest: async (accountId: string) => {

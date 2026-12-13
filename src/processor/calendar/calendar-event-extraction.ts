@@ -2,8 +2,8 @@
 // Shared calendar-attachment extraction: fetches every calendar attachment on
 // a signal, parses all VEVENTs out of each, and collapses them by event
 // identity into the CalendarEventData snapshots that should become
-// calendar_event signals. Used by both initial ingest (processor.ts) and the
-// post-approval path (post-approval-handler.ts) so the two don't drift.
+// calendar_event signals. Used by initial ingest, which quarantine approval also
+// goes through (reprocessSignal replays the full pipeline).
 // ---------------------------------------------------------------------------
 
 import type { Attachment } from "../../types/index.js";
@@ -27,8 +27,7 @@ export interface CalendarAttachmentExtractionResult {
 
 /**
  * Fetches and parses every calendar attachment on a signal, then collapses the
- * resulting VEVENTs into one snapshot per distinct event. Used by both initial
- * ingest and the post-approval path so the two don't drift. The content store
+ * resulting VEVENTs into one snapshot per distinct event. The content store
  * and logger are constructor collaborators — callers say "extract these
  * attachments", never how to fetch or where to log.
  */

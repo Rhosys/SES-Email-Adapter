@@ -34,7 +34,6 @@ import type { AccessService } from '../src/api/app.js';
 import { ok } from '../src/errors.js';
 import type { WorkflowData } from '../src/types/index.js';
 import type { EmailService } from '../src/email/email-service.js';
-import type { PostApprovalCalendarHandlerDeps } from '../src/processor/calendar/post-approval-handler.js';
 import type { UserCodeExecutorClient } from '../src/processor/user-code-client.js';
 import type { HandlerRegistry } from '../src/workflow/registry.js';
 import type { SchedulerClient } from '../src/scheduler/scheduler-client.js';
@@ -210,7 +209,6 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
       emailService,
       domainIdentityService: { ensure: async () => ok({ repairs: [] }), deregister: async () => ok(undefined) },
       calendarForwarder,
-      postApprovalCalendarDeps: { accountDb: {} as never, emailService: {} as never, serviceDomain: MAIL_DOMAIN } as unknown as PostApprovalCalendarHandlerDeps,
       schedulerClient: { scheduleMessage: async () => ok(undefined), deleteSchedule: async () => ok(undefined) } as never,
     }));
 

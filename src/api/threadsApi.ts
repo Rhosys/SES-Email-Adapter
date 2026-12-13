@@ -22,7 +22,6 @@ import type { Logger } from "../logger.js";
 import type { DraftSendDispatcher } from "../processor/draft-send-dispatcher.js";
 import type { EmailService } from "../email/email-service.js";
 import type { CalendarForwarder } from "../processor/calendar/calendar-forwarder.js";
-import type { PostApprovalCalendarHandlerDeps } from "../processor/calendar/post-approval-handler.js";
 import type { SchedulerClient } from "../scheduler/scheduler-client.js";
 import { getPrimaryThreadMatcherRegistry } from "../embedding/cluster-registry.js";
 import type { EmbeddingGenerator } from "../embedding/embedding-generator.js";
@@ -64,7 +63,6 @@ export class ThreadsApi {
     private readonly schedulerClient: SchedulerClient,
     private readonly emailService: EmailService,
     private readonly calendarForwarder: CalendarForwarder,
-    private readonly postApprovalCalendarDeps: PostApprovalCalendarHandlerDeps,
     private readonly signalReprocessor: SignalReprocessor,
     private readonly emailContentStore: EmailContentStore,
     private readonly contentCdnBaseUrl: string,
