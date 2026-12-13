@@ -542,14 +542,13 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
   });
 
-  it("on redelivery, does not re-run stats, resource upsert, or calendar processing (diverges from first attempt)", async () => {
+  it("on redelivery, does not re-run stats or resource upsert (diverges from first attempt)", async () => {
     const h = makeHarness();
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
     h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
     await run(h, makeMessage(), 2);
     expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalled();
     expect(h.resourceDb.saveResource).not.toHaveBeenCalled();
-    expect(h.threadDb.saveCalendarEventSignal).not.toHaveBeenCalled();
   });
 
   it("on redelivery, carries skipNotify onto the dispatched side-effect payload", async () => {
@@ -2013,6 +2012,55 @@ describe("processInbound — calendar attachments", () => {
     expect(invalid).toMatchObject({ data: { linkedSignalId: onlySavedEmailSignal(h).id } });
     expect(logCodes(h, "warn")).toContain("processor.calendar.parse_rejected");
     expect(h.threadDb.createThread.mock.calls[0]![0].labels).not.toContain("system:calendar");
+  });
+
+  it("fails with a WARN and stops before Aurora and dispatch when the calendar_event save fails", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs()));
+    h.threadDb.saveCalendarEventSignal.mockResolvedValue(err(dbError("calendar table down")));
+    const result = await run(h);
+    expect(result.isErr() && result.error.kind).toBe("db_error");
+    const warning = h.logger.calls.find(c => c.method === "warn" && c.context?.["code"] === "system_signal.write_failed");
+    expect(warning?.context).toMatchObject({ type: "calendar_event", accountId: ACCOUNT_ID });
+    expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("fails with a WARN and stops before Aurora and dispatch when the calendar_invite_invalid save fails", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode("not an ics file"));
+    h.threadDb.saveSignal.mockImplementation(async (s) => s.type === "calendar_invite_invalid" ? err(dbError("signal table down")) : ok(undefined));
+    const result = await run(h);
+    expect(result.isErr() && result.error.kind).toBe("db_error");
+    const warning = h.logger.calls.find(c => c.method === "warn" && c.context?.["code"] === "system_signal.write_failed");
+    expect(warning?.context).toMatchObject({ type: "calendar_invite_invalid", accountId: ACCOUNT_ID });
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("on retry after a failed calendar_event save, writes the calendar event for the already-saved email and completes", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs()));
+    h.threadDb.saveCalendarEventSignal.mockResolvedValueOnce(err(dbError("calendar table down")));
+
+    const first = await run(h);
+    expect(first.isErr()).toBe(true);
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+
+    const savedEmail = onlySavedEmailSignal(h);
+    const savedThread = h.threadDb.createThread.mock.calls[0]![0];
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(savedEmail));
+    h.threadDb.getThread.mockResolvedValue(ok(savedThread));
+    h.threadDb.saveCalendarEventSignal.mockClear();
+
+    const retry = await run(h, makeMessage(), 2);
+
+    expect(retry.isOk()).toBe(true);
+    expect(h.threadDb.saveCalendarEventSignal).toHaveBeenCalledTimes(1);
+    expect(h.threadDb.saveCalendarEventSignal.mock.calls[0]![0]).toMatchObject({ type: "calendar_event", threadId: savedThread.id, data: { linkedSignalId: savedEmail.id } });
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
   it("approving a quarantined invite creates the calendar event on the new thread and forwards the invite to the user's calendar", async () => {

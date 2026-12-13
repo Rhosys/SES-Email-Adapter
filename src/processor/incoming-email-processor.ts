@@ -1089,6 +1089,12 @@ export class IncomingEmailProcessor {
 
           await this.attemptS3Retention(existing, billingPlan, thread);
 
+          if (isEmailSignal(existing) && isInboundEmailSignalData(existing.data)) {
+            const retryCalendarExtraction = await new CalendarExtractor(this.contentStore, this.logger).extract(existing.data.attachments ?? []);
+            const calendarResult = await this.processCalendarAttachment({ ...existing, data: existing.data }, thread, accountId, retryCalendarExtraction, existing.retentionDuration);
+            if (calendarResult.isErr()) return err(calendarResult.error);
+          }
+
           const auroraResult = await this.executeAuroraUpserts(existing, thread);
           if (auroraResult.isErr()) return err(auroraResult.error);
 
@@ -1840,7 +1846,8 @@ export class IncomingEmailProcessor {
 
     // 12b. Calendar attachment processing — detect .ics, parse, create calendar signal
     // Unexpected exceptions propagate to the caller (SQS retry). Only IcsParseError is caught.
-    await this.processCalendarAttachment(signal, thread, accountId, calendarExtraction, signal.retentionDuration);
+    const calendarResult = await this.processCalendarAttachment(signal, thread, accountId, calendarExtraction, signal.retentionDuration);
+    if (calendarResult.isErr()) return err(calendarResult.error);
 
     // 13. S3 retention — best-effort (idempotent, failure means default lifecycle applies instead of plan-specific)
     await this.attemptS3Retention(signal, billingPlan, thread);
@@ -1994,8 +2001,8 @@ export class IncomingEmailProcessor {
    *
    * On unexpected crash: does NOT catch — lets the exception propagate so SQS retries naturally.
    */
-  private async processCalendarAttachment(signal: Signal<InboundEmailSignalData>, thread: Thread, accountId: string, extraction: CalendarAttachmentExtractionResult | null, retentionDuration?: RetentionDuration): Promise<void> {
-    if (!extraction) return;
+  private async processCalendarAttachment(signal: Signal<InboundEmailSignalData>, thread: Thread, accountId: string, extraction: CalendarAttachmentExtractionResult | null, retentionDuration?: RetentionDuration): Promise<Result<void, DbError>> {
+    if (!extraction) return ok(undefined);
 
     for (const invalid of extraction.invalidAttachments) {
       const invalidId = generateId("sgn-");
@@ -2019,7 +2026,8 @@ export class IncomingEmailProcessor {
       };
       const saveInvalidResult = await this.threadDb.saveSignal(invalidSignal);
       if (saveInvalidResult.isErr()) {
-        this.logger.warn("Failed to save calendar_invite_invalid signal.", { code: "system_signal.write_failed", signal, thread, accountId, type: "calendar_invite_invalid", error: saveInvalidResult.error });
+        this.logger.warn("Failed to save calendar_invite_invalid signal — failing so the message is retried.", { code: "system_signal.write_failed", signal, thread, accountId, type: "calendar_invite_invalid", error: saveInvalidResult.error });
+        return err(saveInvalidResult.error);
       }
       this.logger.warn("Calendar attachment rejected by ICS parser.", { code: "processor.calendar.parse_rejected", signal, thread, reason: invalid.reason, filename: invalid.attachment.filename });
     }
@@ -2063,8 +2071,8 @@ export class IncomingEmailProcessor {
 
       const saveCalResult = await this.threadDb.saveCalendarEventSignal(calendarSignal);
       if (saveCalResult.isErr()) {
-        this.logger.warn("Failed to save calendar_event signal.", { code: "system_signal.write_failed", signal, thread, accountId, type: "calendar_event", error: saveCalResult.error });
-        continue;
+        this.logger.warn("Failed to save calendar_event signal — failing so the message is retried.", { code: "system_signal.write_failed", signal, thread, accountId, type: "calendar_event", error: saveCalResult.error });
+        return err(saveCalResult.error);
       }
 
       // system:calendar was already folded into the thread's single write by the caller
@@ -2138,7 +2146,9 @@ export class IncomingEmailProcessor {
       this.logger.info("Calendar signal created from .ics attachment.", { code: "processor.calendar.signal_created", accountId, threadId: thread.id, signalId: signal.id, calendarSignalId, method: calendarData.method, veventUid: calendarData.veventUid, recurrenceId: calendarData.recurrenceId });
       this.logger.trackPoint("calendar_signal_created", { calendarSignalId });
     }
+    return ok(undefined);
   }
+
 
   // ---------------------------------------------------------------------------
   // Reprocess — thin wrapper that calls processMessage with force flags
