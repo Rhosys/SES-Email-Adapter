@@ -292,9 +292,8 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
 
 /**
  * For any Aurora upsert failure, the processor SHALL return the record as a
- * batchItemFailure. The log level SHALL be ERROR when the failing cluster is
- * the primary cluster, and WARN when the failing cluster is a non-primary
- * cluster. Both log entries SHALL include the cluster identifier and error message.
+ * batchItemFailure. The log level SHALL be WARN for every failing cluster (the retry is the
+ * remedy). Each log entry SHALL include the cluster identifier and error message.
  */
 describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure returns batchItemFailure with appropriate log level", () => {
   let mockLogger: MockLogger;
@@ -410,7 +409,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     { label: "both clusters fail (total Aurora outage)", vectorA: [0.1, -0.9, 0.5], vectorB: [0.2, 0.8, -0.4], messageId: "msg-both-fail" },
   ];
 
-  it.each(PRIMARY_FAILURE_CASES)("primary cluster failure logs at ERROR level with cluster ID and error message, and returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
+  it.each(PRIMARY_FAILURE_CASES)("primary cluster failure logs at WARN level with cluster ID and error message, and returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
     mockLogger.calls.length = 0;
 
     const embeddingGenerator: EmbeddingGenerator = {
@@ -455,7 +454,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
 
     expect(result.isErr()).toBe(true);
 
-    const errorLogs = mockLogger.calls.filter((c) => c.method === "error");
+    const errorLogs = mockLogger.calls.filter((c) => c.method === "warn");
     const auroraErrorLog = errorLogs.find((c) => c.context?.registryId === "cluster-a");
     expect(auroraErrorLog).toBeDefined();
     expect(auroraErrorLog!.context!.registryId).toBe("cluster-a");
@@ -463,7 +462,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     expect(String((auroraErrorLog!.context!.error as { cause: unknown }).cause)).toContain("Connection timeout on primary");
   });
 
-  it.each(SECONDARY_FAILURE_CASES)("non-primary cluster failure logs at ERROR level with cluster ID and error message, and returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
+  it.each(SECONDARY_FAILURE_CASES)("non-primary cluster failure logs at WARN level with cluster ID and error message, and returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
     mockLogger.calls.length = 0;
 
     const embeddingGenerator: EmbeddingGenerator = {
@@ -508,8 +507,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
 
     expect(result.isErr()).toBe(true);
 
-    // All Aurora failures now log at ERROR level uniformly (no primary/non-primary distinction)
-    const errorLogs = mockLogger.calls.filter((c) => c.method === "error");
+    // All Aurora failures now log at WARN level uniformly (no primary/non-primary distinction)
+    const errorLogs = mockLogger.calls.filter((c) => c.method === "warn");
     const auroraErrorLog = errorLogs.find((c) => c.context?.registryId === "cluster-b");
     expect(auroraErrorLog).toBeDefined();
     expect(auroraErrorLog!.context!.registryId).toBe("cluster-b");
@@ -517,7 +516,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     expect(String((auroraErrorLog!.context!.error as { cause: unknown }).cause)).toContain("Throttled on secondary");
   });
 
-  it.each(BOTH_FAIL_CASES)("both clusters failing logs ERROR for all failures, returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
+  it.each(BOTH_FAIL_CASES)("both clusters failing logs WARN for all failures, returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
     mockLogger.calls.length = 0;
 
     const embeddingGenerator: EmbeddingGenerator = {
@@ -561,8 +560,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
 
     expect(result.isErr()).toBe(true);
 
-    // All Aurora failures now log at ERROR level uniformly
-    const errorLogs = mockLogger.calls.filter((c) => c.method === "error");
+    // All Aurora failures now log at WARN level uniformly
+    const errorLogs = mockLogger.calls.filter((c) => c.method === "warn");
     const primaryErrorLog = errorLogs.find((c) => c.context?.registryId === "cluster-a");
     expect(primaryErrorLog).toBeDefined();
 

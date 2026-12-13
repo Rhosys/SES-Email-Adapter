@@ -613,8 +613,29 @@ describe("processInbound — dedup and retry-resume", () => {
     h.auroraWriter.upsertEmbedding.mockResolvedValue(err(dbError("aurora down")));
     const result = await run(h, makeMessage(), 2);
     expect(result.isErr()).toBe(true);
-    expect(logCodes(h, "error")).toContain("processor.aurora_upsert_failed");
+    expect(logCodes(h, "warn")).toContain("processor.aurora_upsert_failed");
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("re-runs the Aurora upsert on redelivery after a failed first delivery, then dispatches", async () => {
+    const h = makeHarness();
+    h.auroraWriter.upsertEmbedding.mockResolvedValueOnce(err(dbError("aurora down")));
+    const first = await run(h);
+    expect(first.isErr()).toBe(true);
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+
+    const savedEmail = onlySavedEmailSignal(h);
+    const savedThread = h.threadDb.createThread.mock.calls[0]![0];
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(savedEmail));
+    h.threadDb.getThread.mockResolvedValue(ok(savedThread));
+    h.auroraWriter.upsertEmbedding.mockClear();
+
+    const retry = await run(h, makeMessage(), 2);
+
+    expect(retry.isOk()).toBe(true);
+    expect(h.auroraWriter.upsertEmbedding).toHaveBeenCalledTimes(1);
+    expect(h.auroraWriter.upsertEmbedding).toHaveBeenCalledWith(expect.objectContaining({ signalId: savedEmail.id, threadId: savedThread.id }));
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
   it("on redelivery, fails when the side-effect dispatch fails", async () => {
@@ -1926,14 +1947,14 @@ describe("processInbound — active post-save steps", () => {
   });
 
   it.each([
-    { label: "a generic failure", error: dbError("aurora down"), code: "processor.aurora_upsert_failed" },
-    { label: "a schema mismatch", error: { ...dbError("column missing"), schemaMismatch: true }, code: "processor.aurora_upsert_schema_mismatch" },
-  ])("fails without dispatching when the Aurora upsert hits $label", async ({ error, code }) => {
+    { label: "a generic failure", error: dbError("aurora down"), code: "processor.aurora_upsert_failed", level: "warn" as const },
+    { label: "a schema mismatch", error: { ...dbError("column missing"), schemaMismatch: true }, code: "processor.aurora_upsert_schema_mismatch", level: "error" as const },
+  ])("fails without dispatching when the Aurora upsert hits $label, logging at $level", async ({ error, code, level }) => {
     const h = makeHarness();
     h.auroraWriter.upsertEmbedding.mockResolvedValue(err(error));
     const result = await run(h);
     expect(result.isErr()).toBe(true);
-    expect(logCodes(h, "error")).toContain(code);
+    expect(logCodes(h, level)).toContain(code);
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -2042,7 +2063,7 @@ describe("processInbound — calendar attachments", () => {
   it.each([
     ["day-of reminder", "createFollowupSchedule", "processor.calendar.schedule_failed"],
     ["RSVP reminder", "createRsvpReminderSchedule", "processor.calendar.rsvp_schedule_failed"],
-  ] as const)("logs an ERROR with the cause and still completes when the %s schedule cannot be created", async (_name, failingMethod, code) => {
+  ] as const)("logs a WARN with the cause and still completes when the %s schedule cannot be created", async (_name, failingMethod, code) => {
     const h = makeHarness();
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
     h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs("20990120")));
@@ -2051,7 +2072,7 @@ describe("processInbound — calendar attachments", () => {
     expect(result.isOk()).toBe(true);
     expect(h.schedulerClient.createFollowupSchedule).toHaveBeenCalledTimes(1);
     expect(h.schedulerClient.createRsvpReminderSchedule).toHaveBeenCalledTimes(1);
-    const failure = h.logger.calls.find(c => c.method === "error" && c.context?.["code"] === code);
+    const failure = h.logger.calls.find(c => c.method === "warn" && c.context?.["code"] === code);
     expect(failure?.context).toMatchObject({ calendarSignalId: h.threadDb.saveCalendarEventSignal.mock.calls[0]![0].id, fireAt: expect.any(String), error: expect.objectContaining({ message: "scheduler throttled" }) });
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
