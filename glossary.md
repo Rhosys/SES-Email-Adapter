@@ -70,7 +70,6 @@ Entries marked **(decided, not implemented)** describe agreed designs in `.kiro/
 
 - **Calendar invite** — An `.ics` attachment (`text/calendar`, or an `.ics` filename) on an inbound email (`hasCalendarAttachment`).
 - **Calendar event signal** — A signal with `type: "calendar_event"` carrying `CalendarEventData` (`src/types/calendar.ts`), linked to its email signal by `data.linkedSignalId`.
-- **Invalid invite signal** — A signal with `type: "calendar_invite_invalid"` (`CalendarInviteInvalidData`), saved when a calendar invite does not parse.
 - **Method** — The iCalendar `METHOD` of an invite (`data.method`): `REQUEST`, `CANCEL`, `REPLY`, `COUNTER`, `PUBLISH`.
 - **Sequence** — The iCalendar `SEQUENCE` of an invite (`data.sequence`).
 - **Calendar event** — One meeting as the user sees it. Today: all calendar event signals on a thread with the same `veventUid` (`collapseCalendarSignals`, `src/api/calendar-collapse.ts`).
