@@ -79,7 +79,6 @@ Entries marked **(decided, not implemented)** describe agreed designs in `.kiro/
 - **RSVP** — The user's answer to a calendar invite: `accepted`, `declined`, `tentative` (`CalendarRsvpResponse`), stored on the winner as `data.rsvpResponse`.
 - **Calendar forward** — Sending the invite to the user's own calendar address (`calendarForwarder.forwardInvite`), triggered by the `forwardCalendarInvite` rule action.
 - **Event lookup id (decided, not implemented)** — `"sgn-" + base58(sha256(sender \0 organizer \0 veventUid \0 recurrenceId ?? "")) + check characters`. Identifies one calendar event across threads and messages; the signal lookup id of its calendar event signals.
-- **Revision (decided, not implemented)** — One calendar event signal per (sequence, method) of a calendar event, never overwritten. Stored at `pk = ACCT#{accountId}#SIG#{eventLookupId}`, `sk = {sequence zero-padded to 6}#{method}`.
 
 ## Schedules
 
