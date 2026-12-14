@@ -6,7 +6,7 @@ import type { Logger } from "../logger.js";
 import type { Result } from "neverthrow";
 import type { IForwardingService } from "../forwarding/forwarding-service.js";
 import { ok, err, dbError, processorError, noAccountError, notFoundError } from "../errors.js";
-import type { DbError, InvalidResponseError, NotFoundError, ProcessorError, NoAccountError, AuthressServiceError, ThreadIdCollisionError } from "../errors.js";
+import type { AuroraQueryError, DbError, InvalidResponseError, NotFoundError, ProcessorError, NoAccountError, AuthressServiceError, ThreadIdCollisionError } from "../errors.js";
 import type { AccessService } from "../api/accountsApi.js";
 import type { EmailServiceError } from "../email/email-service.js";
 import type { ProviderSendError } from "../external-exchanges/provider-adapter.js";
@@ -84,9 +84,9 @@ export interface SqsDispatcher {
 // ---------------------------------------------------------------------------
 
 export interface ThreadMatcherPort {
-  findMatch(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, DbError>>;
-  upsertEmbedding(threadId: string, embedding: number[], accountId: string, recipientAddress: string, signalId: string): Promise<Result<void, DbError>>;
-  deleteEmbeddingsForThread(accountId: string, threadId: string): Promise<Result<void, DbError>>;
+  findMatch(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, AuroraQueryError | DbError>>;
+  upsertEmbedding(threadId: string, embedding: number[], accountId: string, recipientAddress: string, signalId: string): Promise<Result<void, AuroraQueryError | DbError>>;
+  deleteEmbeddingsForThread(accountId: string, threadId: string): Promise<Result<void, AuroraQueryError>>;
 }
 
 export interface RuleEvaluator {
@@ -1868,19 +1868,18 @@ export class IncomingEmailProcessor {
   /**
    * Execute Aurora inserts for all active clusters in parallel.
    * Returns ok if ALL clusters succeed, err if ANY cluster fails.
-   * A failed upsert logs WARN because the retry re-runs it; a schema mismatch logs ERROR because a developer must apply the migration. Both stay fatal so the retry completes the work.
    * Inserts one row per signal per cluster — duplicates are prevented by the composite PK including signalId.
    */
   async executeAuroraUpserts(signal: Signal, thread: Thread): Promise<Result<void, DbError>> {
     const activeClusters = getActiveClusters();
     this.logger.trackPoint("aurora_upsert_start", { clusterCount: activeClusters.length });
 
-    const results = await Promise.all(
+    const failures = (await Promise.all(
       activeClusters.map(async (cluster) => {
         const embedding = signal.data.embeddings?.[cluster.modelId];
         if (!embedding) {
           this.logger.info("Aurora upsert skipped for cluster — no embedding available for the cluster's model. This is expected when the embedding generator did not produce a vector for this model (e.g. Bedrock failure for that model).", { code: "processor.aurora_upsert_skipped", accountId: signal.accountId, signalId: signal.id, threadId: thread.id, registryId: cluster.registryId, modelId: cluster.modelId });
-          return ok({ cluster }) as Result<{ cluster: typeof cluster }, DbError & { cluster: typeof cluster }>;
+          return null;
         }
 
         const upsertResult = await this.auroraWriter.upsertEmbedding({
@@ -1894,30 +1893,51 @@ export class IncomingEmailProcessor {
           ...(signal.retentionDuration != null ? { retentionDuration: signal.retentionDuration } : {}),
           createdAt: signal.createdAt,
         });
-
-        if (upsertResult.isErr()) {
-          return err({ ...upsertResult.error, cluster }) as Result<{ cluster: typeof cluster }, DbError & { cluster: typeof cluster }>;
-        }
+        if (upsertResult.isErr()) return { registryId: cluster.registryId, error: upsertResult.error };
         this.logger.trackPoint("aurora_upsert_cluster_complete", { registryId: cluster.registryId });
-        return ok({ cluster }) as Result<{ cluster: typeof cluster }, DbError & { cluster: typeof cluster }>;
+        return null;
       }),
-    );
+    )).filter(failure => failure !== null);
 
-    const failures = results.filter((r) => r.isErr());
-    if (failures.length > 0) {
-      for (const failure of failures) {
-        const e = failure._unsafeUnwrapErr();
-        if (e.schemaMismatch) {
-          this.logger.error(`Failed to upsert embedding to Aurora cluster — schema mismatch. The cluster is healthy but its table shape does not match the code: ${e.message}. This is a migration problem, not a cluster-health problem — the applied migrations in src/migrations are behind src/database/schema.ts, or a migration failed to apply. The message stays in the retry loop and succeeds once a developer applies the migration.`, { code: "processor.aurora_upsert_schema_mismatch", signal, thread, registryId: e.cluster.registryId, dbMessage: e.message, error: e });
-        } else {
-          this.logger.warn(`Failed to upsert embedding to Aurora cluster. The Data API call returned an error for the target cluster: ${e.message}. This signal's embedding won't be searchable on that cluster until the next retry succeeds. Check Aurora cluster health in the AWS console.`, { code: "processor.aurora_upsert_failed", signal, thread, registryId: e.cluster.registryId, dbMessage: e.message, error: e });
-        }
-      }
-      return err(dbError("Aurora upsert failed for one or more clusters"));
+    for (const { registryId, error } of failures) {
+      this.logAuroraUpsertFailure(error, { signal, thread, registryId });
     }
+    if (failures.length > 0) return err(dbError("Aurora upsert failed for one or more clusters"));
 
     this.logger.trackPoint("aurora_upsert_all_complete");
     return ok(undefined);
+  }
+
+  /** Aurora infrastructure faults clear on their own retry (WARN); everything else needs a developer to change the request, the code or the schema (ERROR). Either way the message is retried. */
+  private logAuroraUpsertFailure(error: AuroraQueryError | DbError, context: { signal: Signal; thread: Thread; registryId: string }): void {
+    const logContext = { ...context, dbMessage: error.message, error };
+    switch (error.kind) {
+      case "aurora_schema_mismatch":
+        this.logger.error(`Failed to upsert embedding to Aurora cluster — schema mismatch. The cluster is healthy but its table shape does not match the code: ${error.message}. This is a migration problem, not a cluster-health problem — the applied migrations in src/migrations are behind src/database/schema.ts, or a migration failed to apply. The message stays in the retry loop and succeeds once a developer applies the migration.`, { code: "processor.aurora_upsert_schema_mismatch", ...logContext });
+        return;
+      case "aurora_error":
+        switch (error.type) {
+          case "statement_timeout":
+          case "throttled":
+          case "service_unavailable":
+          case "connection_lost":
+          case "cluster_resuming":
+            this.logger.warn(`Failed to upsert embedding to Aurora cluster (${error.type}): ${error.message}. This signal's embedding won't be searchable on that cluster until the next retry succeeds. Check Aurora cluster health in the AWS console.`, { code: "processor.aurora_upsert_failed", ...logContext });
+            return;
+          case "request_rejected":
+          case "unrecognized":
+            this.logger.error(`Failed to upsert embedding to Aurora cluster (${error.type}): ${error.message}. Not an infrastructure fault — the message stays in the retry loop and succeeds once a developer fixes the request or the code.`, { code: "processor.aurora_upsert_failed", ...logContext });
+            return;
+          default:
+            error.type satisfies never;
+            return;
+        }
+      case "db_error":
+        this.logger.error(`Failed to upsert embedding to Aurora cluster: ${error.message}. The message stays in the retry loop and succeeds once a developer fixes the cluster configuration.`, { code: "processor.aurora_upsert_failed", ...logContext });
+        return;
+      default:
+        error satisfies never;
+    }
   }
 
   /**

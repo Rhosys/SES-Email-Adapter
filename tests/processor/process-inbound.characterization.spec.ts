@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { mock, type MockProxy } from "vitest-mock-extended";
-import { ok, err, dbError, bedrockError } from "../../src/errors.js";
+import { ok, err, dbError, bedrockError, auroraError, auroraSchemaMismatchError } from "../../src/errors.js";
 import { IncomingEmailProcessor } from "../../src/processor/incoming-email-processor.js";
 import type { InboundSignalMessage, ProcessInboundOptions, RuleEvaluator, ThreadMatcherPort, SqsDispatcher, ReplySender } from "../../src/processor/incoming-email-processor.js";
 import type { ThreadDatabase } from "../../src/database/thread-database.js";
@@ -610,7 +610,7 @@ describe("processInbound — dedup and retry-resume", () => {
     const h = makeHarness();
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
     h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
-    h.auroraWriter.upsertEmbedding.mockResolvedValue(err(dbError("aurora down")));
+    h.auroraWriter.upsertEmbedding.mockResolvedValue(err(auroraError("service_unavailable", new Error("aurora down"), "upsertEmbedding")));
     const result = await run(h, makeMessage(), 2);
     expect(result.isErr()).toBe(true);
     expect(logCodes(h, "warn")).toContain("processor.aurora_upsert_failed");
@@ -619,7 +619,7 @@ describe("processInbound — dedup and retry-resume", () => {
 
   it("re-runs the Aurora upsert on redelivery after a failed first delivery, then dispatches", async () => {
     const h = makeHarness();
-    h.auroraWriter.upsertEmbedding.mockResolvedValueOnce(err(dbError("aurora down")));
+    h.auroraWriter.upsertEmbedding.mockResolvedValueOnce(err(auroraError("service_unavailable", new Error("aurora down"), "upsertEmbedding")));
     const first = await run(h);
     expect(first.isErr()).toBe(true);
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
@@ -1310,7 +1310,7 @@ describe("processInbound — thread matching", () => {
 
   it("warns and treats a similarity search error as a miss", async () => {
     const h = makeHarness();
-    h.threadMatcher.findMatch.mockResolvedValue(err(dbError("aurora down")));
+    h.threadMatcher.findMatch.mockResolvedValue(err(auroraError("service_unavailable", new Error("aurora down"), "findMatch")));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     expect(logCodes(h, "warn")).toContain("processor.thread_matcher.similarity_search_failed");
@@ -1947,8 +1947,12 @@ describe("processInbound — active post-save steps", () => {
   });
 
   it.each([
-    { label: "a generic failure", error: dbError("aurora down"), code: "processor.aurora_upsert_failed", level: "warn" as const },
-    { label: "a schema mismatch", error: { ...dbError("column missing"), schemaMismatch: true }, code: "processor.aurora_upsert_schema_mismatch", level: "error" as const },
+    ...(["statement_timeout", "throttled", "service_unavailable", "connection_lost", "cluster_resuming"] as const).map(type => (
+      { label: `an Aurora infrastructure fault (${type})`, error: auroraError(type, new Error("aurora fault"), "upsertEmbedding"), code: "processor.aurora_upsert_failed", level: "warn" as const })),
+    ...(["request_rejected", "unrecognized"] as const).map(type => (
+      { label: `an Aurora fault a developer must fix (${type})`, error: auroraError(type, new Error("aurora fault"), "upsertEmbedding"), code: "processor.aurora_upsert_failed", level: "error" as const })),
+    { label: "a schema mismatch", error: auroraSchemaMismatchError(new Error('column "signal_id" does not exist'), "upsertEmbedding"), code: "processor.aurora_upsert_schema_mismatch", level: "error" as const },
+    { label: "a cluster missing from the registry", error: dbError('Cluster "cluster-x" not found in CLUSTER_REGISTRY'), code: "processor.aurora_upsert_failed", level: "error" as const },
   ])("fails without dispatching when the Aurora upsert hits $label, logging at $level", async ({ error, code, level }) => {
     const h = makeHarness();
     h.auroraWriter.upsertEmbedding.mockResolvedValue(err(error));

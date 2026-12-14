@@ -15,7 +15,7 @@ import type { SignalClassifier, ClassificationOutput } from "../../src/classifie
 import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
 import type { Alias, AliasSender } from "../../src/types/index.js";
-import { dbError } from "../../src/errors.js";
+import { dbError, auroraError } from "../../src/errors.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
 import { makeHmacGeneratorFake } from "../helpers/hmac-generator-fake.js";
 import { CalendarForwarder } from "../../src/processor/calendar/calendar-forwarder.js";
@@ -425,7 +425,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     const auroraWriter: MultiClusterAuroraWriter = {
       upsertEmbedding: vi.fn().mockImplementation(async (opts: { registryId: string }) => {
         if (opts.registryId === "cluster-a") {
-          return err(dbError(new Error("Connection timeout on primary")));
+          return err(auroraError("statement_timeout", new Error("Connection timeout on primary"), "upsertEmbedding"));
         }
         return ok(undefined);
       }),
@@ -478,7 +478,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     const auroraWriter: MultiClusterAuroraWriter = {
       upsertEmbedding: vi.fn().mockImplementation(async (opts: { registryId: string }) => {
         if (opts.registryId === "cluster-b") {
-          return err(dbError(new Error("Throttled on secondary")));
+          return err(auroraError("throttled", new Error("Throttled on secondary"), "upsertEmbedding"));
         }
         return ok(undefined);
       }),
@@ -531,8 +531,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     // Both clusters fail
     const auroraWriter: MultiClusterAuroraWriter = {
       upsertEmbedding: vi.fn().mockImplementation(async (opts: { registryId: string }) => {
-        if (opts.registryId === "cluster-a") return err(dbError(new Error("Primary connection refused")));
-        if (opts.registryId === "cluster-b") return err(dbError(new Error("Secondary connection refused")));
+        if (opts.registryId === "cluster-a") return err(auroraError("connection_lost", new Error("Primary connection refused"), "upsertEmbedding"));
+        if (opts.registryId === "cluster-b") return err(auroraError("connection_lost", new Error("Secondary connection refused"), "upsertEmbedding"));
         return ok(undefined);
       }),
       findMatch: vi.fn().mockResolvedValue(ok(null)),

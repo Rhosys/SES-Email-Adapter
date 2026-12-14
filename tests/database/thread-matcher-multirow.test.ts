@@ -118,7 +118,7 @@ describe("ThreadMatcher — multi-row embedding support", () => {
 
       const result = await matcher.hasEmbedding("arc_broken");
       expect(result.isErr()).toBe(true);
-      expect(result._unsafeUnwrapErr().kind).toBe("db_error");
+      expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "aurora_error", type: "unrecognized", operation: "hasEmbedding" });
     }, { timeout: 5_000 });
 
     it("queries thread_embeddings with threadId filter and limit 1", async () => {

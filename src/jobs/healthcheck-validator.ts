@@ -320,7 +320,7 @@ export class HealthcheckValidator {
       const embeddingResult = await this.deps.searchDatabase.hasEmbedding(thread.id);
       if (embeddingResult.isOk()) {
         checks.hasEmbedding = embeddingResult.value;
-      } else if (embeddingResult.error.schemaMismatch) {
+      } else if (embeddingResult.error.kind === "aurora_schema_mismatch") {
         embeddingDetail = `[${date}] Aurora schema mismatch — migrations behind code: ${embeddingResult.error.message}.`;
         this.deps.logger.error(`Healthcheck embedding check failed — Aurora schema mismatch: ${embeddingResult.error.message}`, {
           code: "healthcheck.embedding_check_schema_mismatch",
