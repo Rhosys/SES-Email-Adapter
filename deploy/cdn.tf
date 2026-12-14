@@ -228,8 +228,11 @@ resource "aws_route53_record" "api_https" {
   zone_id  = data.aws_route53_zone.main.zone_id
   name     = data.aws_route53_zone.main.name
   type     = "HTTPS"
-  ttl      = 300
-  records  = ["1 . alpn=\"h2\""]
+  alias {
+    name                   = aws_cloudfront_distribution.api.domain_name
+    zone_id                = aws_cloudfront_distribution.api.hosted_zone_id
+    evaluate_target_health = false
+  }
 }
 
 # Secret shared between CloudFront and API Gateway to block direct access

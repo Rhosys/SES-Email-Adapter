@@ -252,6 +252,7 @@ resource "aws_acm_certificate_validation" "api_gateways" {
 }
 
 # HTTP API custom domain — CloudFront origin points here
+# API Gateway HTTP APIs serve h2 only; if h3 is ever supported, update the static HTTPS record `api_gateway_https` alpn to match.
 resource "aws_apigatewayv2_domain_name" "http" {
   domain_name = "api.${data.aws_route53_zone.main.name}"
 
@@ -361,11 +362,3 @@ resource "aws_route53_record" "api_gateway_https" {
   records  = ["1 . alpn=\"h2\""]
 }
 
-resource "aws_route53_record" "ws_gateway_https" {
-  provider = aws.us_east_1
-  zone_id  = data.aws_route53_zone.main.zone_id
-  name     = "wss.${data.aws_route53_zone.main.name}"
-  type     = "HTTPS"
-  ttl      = 300
-  records  = ["1 . alpn=\"h2\""]
-}
