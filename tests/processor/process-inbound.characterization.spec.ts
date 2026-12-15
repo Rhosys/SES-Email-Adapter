@@ -2125,6 +2125,29 @@ describe("processInbound — calendar attachments", () => {
     expect(fireAtByPurpose).toEqual({ calendar_day_of_reminder: "2099-01-20T08:00:00.000Z", rsvp_reminder: "2099-01-19T10:00:00.000Z" });
   });
 
+  it("calendar processing never adds a forward: with no rule asking for one, the dispatched email has no forwardCalendarInvite", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs("20990120")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.saveCalendarEventSignal).toHaveBeenCalledTimes(1);
+    const dispatched = h.sqsDispatcher.sendMessage.mock.calls[0]![0].signal as Signal<InboundEmailSignalData>;
+    expect(dispatched.data.matchedRules?.flatMap(r => r.actions.map(a => a.type)) ?? []).not.toContain("forwardCalendarInvite");
+  });
+
+  it("the forward comes only from the rule that matched (SR-16), once", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs("20990120")));
+    useRules(h, [{ rule: makeRule("SR-16", [{ type: "forwardCalendarInvite" }]), matched: true }]);
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const dispatched = h.sqsDispatcher.sendMessage.mock.calls[0]![0].signal as Signal<InboundEmailSignalData>;
+    const forwardingRules = (dispatched.data.matchedRules ?? []).filter(r => r.actions.some(a => a.type === "forwardCalendarInvite")).map(r => r.ruleId);
+    expect(forwardingRules).toEqual(["SR-16"]);
+  });
+
   it("creates no reminder schedule for a meeting that has already started", async () => {
     const h = makeHarness();
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));

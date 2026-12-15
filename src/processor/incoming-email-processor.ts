@@ -2076,8 +2076,6 @@ export class IncomingEmailProcessor {
       this.logger.warn(`Calendar attachment rejected by ICS parser (${invalid.error.type}): ${invalid.error.message}`, { code: "processor.calendar.parse_rejected", signal, thread, accountId, attachment: invalid.attachment, error: invalid.error });
     }
 
-    let hasCalendarForward = signal.data.matchedRules?.some(r => r.actions.some(a => a.type === "forwardCalendarInvite")) ?? false;
-
     for (const { data: calendarData } of extraction.validEvents) {
       const calendarSignalId = generateId("sgn-");
       const calendarTimestamp = DateTime.utc().toISO()!;
@@ -2124,17 +2122,6 @@ export class IncomingEmailProcessor {
       // nothing to apply here.
 
       await this.scheduleCalendarReminders(signal, thread, calendarSignal);
-
-      // Inject forwardCalendarInvite action into the signal's matchedRules (once) so the
-      // side-effect handler triggers forwarding. The system rule (SR-19) won't match
-      // on the first signal because the label is applied after rule evaluation.
-      if (!hasCalendarForward) {
-        signal.data.matchedRules = [
-          ...(signal.data.matchedRules ?? []),
-          { ruleId: "SR-19", actions: [{ type: "forwardCalendarInvite" }], labelsAdded: [] },
-        ];
-        hasCalendarForward = true;
-      }
 
       this.logger.info("Calendar signal created from .ics attachment.", { code: "processor.calendar.signal_created", accountId, threadId: thread.id, signalId: signal.id, calendarSignalId, method: calendarData.method, veventUid: calendarData.veventUid, recurrenceId: calendarData.recurrenceId });
       this.logger.trackPoint("calendar_signal_created", { calendarSignalId });
