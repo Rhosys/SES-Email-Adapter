@@ -825,27 +825,26 @@ export class ThreadDatabase {
     }
   }
 
-  /**
-   * Find the calendar_event signal on a thread that is linked to a given email signal.
-   * Returns null if no linked calendar signal exists.
-   */
-  async getLinkedCalendarSignal(accountId: string, threadId: string, emailSignalId: string): Promise<Result<Signal<CalendarMeetingData> | null, DbError>> {
+  /** Every meeting calendar event signal on a thread that was created from the given email signal. */
+  async listLinkedCalendarSignals(accountId: string, threadId: string, emailSignalId: string): Promise<Result<Signal<CalendarMeetingData>[], DbError>> {
     try {
-      const res = await dynamo.send(new QueryCommand({
-        TableName: SIGNALS_TABLE,
-        IndexName: "gsi1",
-        KeyConditionExpression: "gsi1pk = :pk",
-        ExpressionAttributeValues: { ":pk": threadPk(accountId, threadId) },
-        ScanIndexForward: false,
-      }));
-      const signals = (res.Items ?? []) as unknown[];
-      const calendarSignal = signals.find(
-        (s) => {
-          const sig = s as { type?: string; data?: { linkedSignalId?: string } };
-          return sig.type === "calendar_event" && sig.data?.linkedSignalId === emailSignalId;
-        },
-      );
-      return ok(calendarSignal ? hydrateSignal(calendarSignal as Signal<CalendarMeetingData>) : null);
+      const linked: Signal<CalendarMeetingData>[] = [];
+      let exclusiveStartKey: Record<string, unknown> | undefined;
+      do {
+        const page = await dynamo.send(new QueryCommand({
+          TableName: SIGNALS_TABLE,
+          IndexName: "gsi1",
+          KeyConditionExpression: "gsi1pk = :pk",
+          ExpressionAttributeValues: { ":pk": threadPk(accountId, threadId) },
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }));
+        for (const item of page.Items ?? []) {
+          const signal = hydrateSignal(item as AnySignal);
+          if (isCalendarMeetingSignal(signal) && signal.data.linkedSignalId === emailSignalId) linked.push(signal);
+        }
+        exclusiveStartKey = page.LastEvaluatedKey;
+      } while (exclusiveStartKey);
+      return ok(linked);
     } catch (e) {
       return err(dbError(e));
     }

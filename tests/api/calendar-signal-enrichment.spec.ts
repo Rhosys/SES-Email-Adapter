@@ -62,7 +62,6 @@ function makeThreadDb() {
     createArc: vi.fn().mockResolvedValue(ok(undefined)),
     searchArcs: vi.fn().mockResolvedValue(ok({ items: [] })),
     saveSignal: vi.fn().mockResolvedValue(ok(undefined)),
-    getLinkedCalendarSignal: vi.fn().mockResolvedValue(ok(null)),
     getCalendarRsvps: vi.fn().mockResolvedValue(ok(new Map())),
     listCalendarEventSignals: vi.fn().mockResolvedValue(ok([])),
   };

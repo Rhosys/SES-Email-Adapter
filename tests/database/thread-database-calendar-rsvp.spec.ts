@@ -395,3 +395,57 @@ describe("ThreadDatabase.listCalendarEventSignals", () => {
     expect(result.isErr() && result.error.kind).toBe("db_error");
   });
 });
+
+describe("ThreadDatabase.listLinkedCalendarSignals", () => {
+  let db: ThreadDatabase;
+
+  beforeEach(() => {
+    ddbMock.reset();
+    db = new ThreadDatabase(createMockLogger());
+  });
+
+  afterEach(() => {
+    ddbMock.restore();
+  });
+
+  it("returns every meeting calendar event signal on the thread created from the given email", async () => {
+    const first = calendarEvent({ id: "sgn-cal-a", data: { linkedSignalId: "sgn-email-1", veventUid: "uid-a" } });
+    const second = calendarEvent({ id: "sgn-cal-b", data: { linkedSignalId: "sgn-email-1", veventUid: "uid-b" } });
+    const otherEmail = calendarEvent({ id: "sgn-cal-c", data: { linkedSignalId: "sgn-email-2" } });
+    const rsvp = { ...calendarEvent({ id: "sgn-rsvp" }), data: { method: "RSVP", veventUid: "uid-a", sequence: 1, rsvpResponse: RSVP } };
+    const email = { id: "sgn-email-1", type: "email", data: {} };
+    ddbMock.on(QueryCommand).resolves({ Items: [first, second, otherEmail, rsvp, email] });
+
+    const result = await db.listLinkedCalendarSignals("acct-1", "thr-1", "sgn-email-1");
+
+    expect(result._unsafeUnwrap().map(s => s.id)).toEqual(["sgn-cal-a", "sgn-cal-b"]);
+    expect(ddbMock.commandCalls(QueryCommand)[0]!.args[0].input).toMatchObject({ IndexName: "gsi1", ExpressionAttributeValues: { ":pk": "ACCT#acct-1#ARC#thr-1" } });
+  });
+
+  it("reads every page of the thread", async () => {
+    ddbMock.on(QueryCommand)
+      .resolvesOnce({ Items: [calendarEvent({ id: "sgn-cal-a", data: { linkedSignalId: "sgn-email-1" } })], LastEvaluatedKey: { pk: "p", sk: "s" } })
+      .resolvesOnce({ Items: [calendarEvent({ id: "sgn-cal-b", data: { linkedSignalId: "sgn-email-1" } })] });
+
+    const result = await db.listLinkedCalendarSignals("acct-1", "thr-1", "sgn-email-1");
+
+    expect(result._unsafeUnwrap().map(s => s.id)).toEqual(["sgn-cal-a", "sgn-cal-b"]);
+    expect(ddbMock.commandCalls(QueryCommand)[1]!.args[0].input).toMatchObject({ ExclusiveStartKey: { pk: "p", sk: "s" } });
+  });
+
+  it("returns an empty list when the email created no calendar event signal", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+
+    const result = await db.listLinkedCalendarSignals("acct-1", "thr-1", "sgn-email-1");
+
+    expect(result._unsafeUnwrap()).toEqual([]);
+  });
+
+  it("returns the error when the query fails", async () => {
+    ddbMock.on(QueryCommand).rejects(new Error("throttled"));
+
+    const result = await db.listLinkedCalendarSignals("acct-1", "thr-1", "sgn-email-1");
+
+    expect(result.isErr() && result.error.kind).toBe("db_error");
+  });
+});

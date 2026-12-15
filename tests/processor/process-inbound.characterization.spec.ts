@@ -23,7 +23,7 @@ import type { CalendarForwarder } from "../../src/processor/calendar/calendar-fo
 import type { SchedulerClient } from "../../src/scheduler/scheduler-client.js";
 import type { EmailContentStore, ContentStore } from "../../src/content-store.js";
 import type { AccessService } from "../../src/api/accountsApi.js";
-import type { Account, Alias, AliasSender, Domain, Label, Rule, RuleAction, Signal, Thread, InboundEmailSignalData, Resource, UnknownSenderPolicy, SenderPolicy } from "../../src/types/index.js";
+import type { Account, Alias, AliasSender, Domain, Label, Rule, RuleAction, Signal, Thread, InboundEmailSignalData, Resource, UnknownSenderPolicy, SenderPolicy, CalendarMeetingData } from "../../src/types/index.js";
 import { deriveThreadIdFromSignalId } from "../../src/utils/id.js";
 import { buildCalendarSignalLookupId } from "../../src/processor/calendar/signal-lookup.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
@@ -2140,7 +2140,7 @@ describe("processInbound — calendar attachments", () => {
     expect(email.data.matchedRules?.flatMap(r => r.actions.map(a => a.type))).toContain("forwardCalendarInvite");
 
     const calendarSignal = h.threadDb.saveCalendarEventSignal.mock.calls[0]![0];
-    h.threadDb.getLinkedCalendarSignal.mockResolvedValue(ok(calendarSignal));
+    h.threadDb.listLinkedCalendarSignals.mockResolvedValue(ok([calendarSignal]));
     const dispatched = h.sqsDispatcher.sendMessage.mock.calls[0]![0] as unknown as Parameters<typeof h.processor.processSideEffect>[0];
     const sideEffect = await h.processor.processSideEffect(dispatched);
 
@@ -2158,5 +2158,79 @@ describe("processInbound — calendar attachments", () => {
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
     await run(h);
     expect(h.contentStore.getContent).not.toHaveBeenCalled();
+  });
+});
+
+// ===========================================================================
+// processSideEffect — calendar forward
+// ===========================================================================
+
+describe("processSideEffect — calendar forward", () => {
+  const emailWithForward = makeSavedSignal({ data: { ...makeSavedSignal().data, matchedRules: [{ ruleId: "SR-16", actions: [{ type: "forwardCalendarInvite" }], labelsAdded: [] }] } });
+  const thread = makeThread({ id: "thr-saved" });
+
+  function calendarSignal(id: string, veventUid: string): Signal<CalendarMeetingData> {
+    return {
+      id, signalLookupId: `sgn-meeting-${veventUid}`, threadId: thread.id, accountId: ACCOUNT_ID, source: "signal", type: "calendar_event", status: "active", labels: [], createdAt: TIMESTAMP,
+      data: { title: veventUid, startTime: "2099-01-01T10:00:00.000Z", organizer: "organizer@sender.org", attendees: [], veventUid, originalVeventUid: veventUid, method: "REQUEST", sequence: 0, linkedSignalId: emailWithForward.id },
+    };
+  }
+
+  function withForwardingTarget(h: Harness): void {
+    h.accountDb.getAccount.mockResolvedValue(ok(makeAccount({ defaultCalendarInviteForwardingTargetId: "me@gmail.com" })));
+  }
+
+  it("forwards every calendar event signal the email created, each in its own forward", async () => {
+    const h = makeHarness();
+    withForwardingTarget(h);
+    const first = calendarSignal("sgn-cal-a", "uid-a");
+    const second = calendarSignal("sgn-cal-b", "uid-b");
+    h.threadDb.listLinkedCalendarSignals.mockResolvedValue(ok([first, second]));
+    h.calendarForwarder.forwardInvite.mockResolvedValue(ok(undefined));
+
+    const result = await h.processor.processSideEffect({ signal: emailWithForward, thread });
+
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.listLinkedCalendarSignals).toHaveBeenCalledWith(ACCOUNT_ID, thread.id, emailWithForward.id);
+    expect(h.calendarForwarder.forwardInvite.mock.calls.map(c => c[0].calendarSignal.id)).toEqual(["sgn-cal-a", "sgn-cal-b"]);
+    expect(h.calendarForwarder.forwardInvite).toHaveBeenCalledWith(expect.objectContaining({ calendarForwardingAddress: "me@gmail.com", accountId: ACCOUNT_ID, threadId: thread.id, aliasAddress: RECIPIENT }), expect.anything());
+  });
+
+  it("sends nothing and tracks calendar_forward_no_signal when the email created no calendar event signal", async () => {
+    const h = makeHarness();
+    withForwardingTarget(h);
+    h.threadDb.listLinkedCalendarSignals.mockResolvedValue(ok([]));
+
+    const result = await h.processor.processSideEffect({ signal: emailWithForward, thread });
+
+    expect(result.isOk()).toBe(true);
+    expect(h.calendarForwarder.forwardInvite).not.toHaveBeenCalled();
+    expect(logCodes(h, "track")).toContain("processor.side_effect.calendar_forward_no_signal");
+  });
+
+  it("still forwards the rest when one forward fails, then fails the message so SQS retries", async () => {
+    const h = makeHarness();
+    withForwardingTarget(h);
+    h.threadDb.listLinkedCalendarSignals.mockResolvedValue(ok([calendarSignal("sgn-cal-a", "uid-a"), calendarSignal("sgn-cal-b", "uid-b")]));
+    h.calendarForwarder.forwardInvite
+      .mockResolvedValueOnce(err({ kind: "transient_ses_error", errorName: "Throttling", httpStatus: 429, cause: new Error("slow down") }))
+      .mockResolvedValueOnce(ok(undefined));
+
+    const result = await h.processor.processSideEffect({ signal: emailWithForward, thread });
+
+    expect(result.isErr()).toBe(true);
+    expect(h.calendarForwarder.forwardInvite).toHaveBeenCalledTimes(2);
+    expect(logCodes(h, "track")).toContain("processor.side_effect.calendar_forward_failed");
+  });
+
+  it("fails the message when the calendar event signals cannot be read", async () => {
+    const h = makeHarness();
+    withForwardingTarget(h);
+    h.threadDb.listLinkedCalendarSignals.mockResolvedValue(err(dbError("throttled")));
+
+    const result = await h.processor.processSideEffect({ signal: emailWithForward, thread });
+
+    expect(result.isErr()).toBe(true);
+    expect(h.calendarForwarder.forwardInvite).not.toHaveBeenCalled();
   });
 });

@@ -47,7 +47,6 @@ function makeThreadDb() {
     saveThread: vi.fn().mockResolvedValue(ok(undefined)),
     setThreadTtlFallback: vi.fn().mockResolvedValue(ok(undefined)),
     listActiveThreads: vi.fn().mockResolvedValue(ok([])),
-    getLinkedCalendarSignal: vi.fn().mockResolvedValue(ok(null)),
   };
 }
 

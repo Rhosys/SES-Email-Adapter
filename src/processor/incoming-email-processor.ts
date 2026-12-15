@@ -996,29 +996,31 @@ export class IncomingEmailProcessor {
         const accountResult = await this.accountDb.getAccount(accountId);
         const calendarForwardingAddress = accountResult.isOk() ? accountResult.value?.defaultCalendarInviteForwardingTargetId ?? "" : "";
 
-        // Find the calendar signal linked to this email signal
-        const calendarSignalResult = await this.threadDb.getLinkedCalendarSignal(accountId, thread.id, signal.id);
-        if (calendarSignalResult.isErr()) {
-          this.logger.track(`Calendar forward failed — linked calendar signal lookup errored: ${calendarSignalResult.error.message}`, { code: "processor.side_effect.calendar_forward_lookup_failed", signal, thread, payload, error: calendarSignalResult.error, receiveCount });
-        } else if (!calendarSignalResult.value) {
+        // Every calendar event signal this email created gets its own forward
+        const calendarSignalsResult = await this.threadDb.listLinkedCalendarSignals(accountId, thread.id, signal.id);
+        if (calendarSignalsResult.isErr()) {
+          this.logger.track(`Calendar forward failed — linked calendar signal lookup errored, will force retry: ${calendarSignalsResult.error.message}`, { code: "processor.side_effect.calendar_forward_lookup_failed", signal, thread, payload, error: calendarSignalsResult.error, receiveCount });
+          criticalFailures.push(calendarSignalsResult.error);
+        } else if (calendarSignalsResult.value.length === 0) {
           this.logger.track("Calendar forward skipped — no linked calendar signal found.", { code: "processor.side_effect.calendar_forward_no_signal", signal, thread, payload, receiveCount });
         } else {
-          const calendarSignal = calendarSignalResult.value;
-          const forwardResult = await this.calendarForwarder.forwardInvite(
-            {
-              calendarSignal,
-              calendarForwardingAddress,
-              accountId,
-              threadId: thread.id,
-              aliasAddress: signal.data.recipientAddress,
-            },
-            this.logger,
-          );
-          if (forwardResult.isErr()) {
-            this.logger.track(`Calendar forward failed — will force retry: ${"message" in forwardResult.error ? forwardResult.error.message : forwardResult.error.errorName}`, { code: "processor.side_effect.calendar_forward_failed", signal, thread, payload, error: forwardResult.error, receiveCount });
-            criticalFailures.push(forwardResult.error);
-          } else {
-            this.logger.trackPoint("side_effect_calendar_forward_complete");
+          for (const calendarSignal of calendarSignalsResult.value) {
+            const forwardResult = await this.calendarForwarder.forwardInvite(
+              {
+                calendarSignal,
+                calendarForwardingAddress,
+                accountId,
+                threadId: thread.id,
+                aliasAddress: signal.data.recipientAddress,
+              },
+              this.logger,
+            );
+            if (forwardResult.isErr()) {
+              this.logger.track(`Calendar forward failed — will force retry: ${"message" in forwardResult.error ? forwardResult.error.message : forwardResult.error.errorName}`, { code: "processor.side_effect.calendar_forward_failed", signal, thread, payload, calendarSignal, error: forwardResult.error, receiveCount });
+              criticalFailures.push(forwardResult.error);
+            } else {
+              this.logger.trackPoint("side_effect_calendar_forward_complete", { calendarSignalId: calendarSignal.id });
+            }
           }
         }
       } catch (e) {
