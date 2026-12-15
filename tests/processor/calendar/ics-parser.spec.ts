@@ -395,6 +395,35 @@ describe("parseIcs — DTEND earlier than DTSTART", () => {
   });
 });
 
+describe("parseIcs — DTSTAMP", () => {
+  it("keeps DTSTAMP as dtstamp so same-sequence messages can be ordered", () => {
+    const veventBody = [
+      "UID:dtstamp-uid",
+      "DTSTAMP:20260901T120000Z",
+      "DTSTART:20260930T180000Z",
+      "SUMMARY:Stamped Event",
+      "ORGANIZER:mailto:org@example.com",
+    ].join("\r\n");
+
+    const { calendarData } = parseIcs(toBytes(buildIcs({ veventBody })))._unsafeUnwrap();
+
+    expect(calendarData.dtstamp).toBe("2026-09-01T12:00:00.000Z");
+  });
+
+  it("omits dtstamp when the VEVENT has no DTSTAMP", () => {
+    const veventBody = [
+      "UID:no-dtstamp-uid",
+      "DTSTART:20260930T180000Z",
+      "SUMMARY:Unstamped Event",
+      "ORGANIZER:mailto:org@example.com",
+    ].join("\r\n");
+
+    const { calendarData } = parseIcs(toBytes(buildIcs({ veventBody })))._unsafeUnwrap();
+
+    expect(calendarData.dtstamp).toBeUndefined();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Property 5: URL sanitization rejects disallowed schemes and invalid hosts
 // Validates: Requirements 6.1, 6.2, 6.3, 6.4, 6.5

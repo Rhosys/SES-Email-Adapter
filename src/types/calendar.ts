@@ -24,6 +24,8 @@ export interface CalendarEventData {
   veventUid: string;
   method: string;
   sequence: number;
+  /** iCalendar DTSTAMP: when the organizer's calendar produced this message. Orders messages that share a SEQUENCE. */
+  dtstamp?: string;
   status?: string;
   transparency?: string;
   created?: string;

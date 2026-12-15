@@ -216,6 +216,7 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
   const dtend = vevent.getFirstPropertyValue("dtend");
   const created = vevent.getFirstPropertyValue("created");
   const lastModified = vevent.getFirstPropertyValue("last-modified");
+  const dtstamp = vevent.getFirstPropertyValue("dtstamp");
   const recurrenceId = vevent.getFirstPropertyValue("recurrence-id");
 
   // RRULE
@@ -280,6 +281,7 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
   const endTimeIso = dtendIso && startTimeIso && dtendIso < startTimeIso ? undefined : dtendIso;
   const createdIso = created ? icalTimeToIso(created) : undefined;
   const lastModifiedIso = lastModified ? icalTimeToIso(lastModified) : undefined;
+  const dtstampIso = dtstamp ? icalTimeToIso(dtstamp) : undefined;
   const recurrenceIdIso = recurrenceId ? icalTimeToIso(recurrenceId) : undefined;
 
   return {
@@ -296,6 +298,7 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
     // Absent METHOD → informational PUBLISH. Only an explicit METHOD:REQUEST solicits a reply.
     method: method ?? "PUBLISH",
     sequence,
+    ...(dtstampIso !== undefined ? { dtstamp: dtstampIso } : {}),
     ...(status !== null ? { status } : {}),
     ...(transparency !== null ? { transparency } : {}),
     ...(createdIso !== undefined ? { created: createdIso } : {}),

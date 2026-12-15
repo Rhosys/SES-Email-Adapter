@@ -167,6 +167,71 @@ describe("collapseCalendarSignals", () => {
     expect(result.winners.get("s3")).toEqual({ rsvpable: true });
   });
 
+  it("same sequence: a REQUEST processed after a CANCEL with a later DTSTAMP stays cancelled", () => {
+    const cancel = cal({ id: "s1", method: "CANCEL", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: { dtstamp: "2025-03-16T08:00:00Z" } });
+    const lateRequest = cal({ id: "s2", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:05:00Z", data: { dtstamp: "2025-03-15T08:00:00Z" } });
+
+    const result = collapseCalendarSignals([cancel, lateRequest]);
+
+    expect(result.winners.has("s1")).toBe(true);
+    expect(result.winners.get("s1")?.cancelledAt).toBeDefined();
+    expect(result.superseded.has("s2")).toBe(true);
+  });
+
+  it("same sequence: the later DTSTAMP wins even when it was processed first", () => {
+    const laterStamped = cal({ id: "s1", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: { dtstamp: "2025-03-16T08:00:00Z", location: "Room B" } });
+    const earlierStamped = cal({ id: "s2", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:05:00Z", data: { dtstamp: "2025-03-15T08:00:00Z" } });
+
+    const result = collapseCalendarSignals([laterStamped, earlierStamped]);
+
+    expect(result.winners.has("s1")).toBe(true);
+    expect(result.superseded.has("s2")).toBe(true);
+  });
+
+  it.each([
+    { label: "neither has DTSTAMP", cancelStamp: undefined, requestStamp: undefined },
+    { label: "only the REQUEST has DTSTAMP", cancelStamp: undefined, requestStamp: "2025-03-16T08:00:00Z" },
+    { label: "only the CANCEL has DTSTAMP", cancelStamp: "2025-03-16T08:00:00Z", requestStamp: undefined },
+    { label: "DTSTAMPs are equal", cancelStamp: "2025-03-16T08:00:00Z", requestStamp: "2025-03-16T08:00:00Z" },
+  ])("same sequence: the CANCEL wins when $label, even if the REQUEST was processed later", ({ cancelStamp, requestStamp }) => {
+    const cancel = cal({ id: "s1", method: "CANCEL", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: cancelStamp ? { dtstamp: cancelStamp } : {} });
+    const request = cal({ id: "s2", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:05:00Z", data: requestStamp ? { dtstamp: requestStamp } : {} });
+
+    const result = collapseCalendarSignals([request, cancel]);
+
+    expect(result.winners.has("s1")).toBe(true);
+    expect(result.superseded.has("s2")).toBe(true);
+  });
+
+  it("same sequence: a REQUEST with a later DTSTAMP than the CANCEL wins", () => {
+    const cancel = cal({ id: "s1", method: "CANCEL", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: { dtstamp: "2025-03-15T08:00:00Z" } });
+    const request = cal({ id: "s2", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:05:00Z", data: { dtstamp: "2025-03-16T08:00:00Z" } });
+
+    const result = collapseCalendarSignals([cancel, request]);
+
+    expect(result.winners.get("s2")?.cancelledAt).toBeUndefined();
+    expect(result.superseded.has("s1")).toBe(true);
+  });
+
+  it("same sequence, same method, no DTSTAMP: the later processed one wins", () => {
+    const first = cal({ id: "s1", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:00:00Z" });
+    const second = cal({ id: "s2", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:05:00Z" });
+
+    const result = collapseCalendarSignals([second, first]);
+
+    expect(result.winners.has("s2")).toBe(true);
+    expect(result.superseded.has("s1")).toBe(true);
+  });
+
+  it("a higher sequence wins over a later DTSTAMP", () => {
+    const higher = cal({ id: "s1", method: "REQUEST", sequence: 2, createdAt: "2025-03-16T09:00:00Z", data: { dtstamp: "2025-03-15T08:00:00Z" } });
+    const lower = cal({ id: "s2", method: "CANCEL", sequence: 1, createdAt: "2025-03-16T09:05:00Z", data: { dtstamp: "2025-03-16T08:00:00Z" } });
+
+    const result = collapseCalendarSignals([lower, higher]);
+
+    expect(result.winners.has("s1")).toBe(true);
+  });
+
   it("rsvpable is false when the winner is a REQUEST with no organizer", () => {
     const invite = cal({ id: "s1", sequence: 0, data: { organizer: "" } });
 

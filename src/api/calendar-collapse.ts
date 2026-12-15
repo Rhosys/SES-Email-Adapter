@@ -64,10 +64,16 @@ export interface OrphanReport {
   reason: "update_without_prior" | "cancellation_without_prior";
 }
 
-// Order within an event group: higher SEQUENCE wins; ties broken by createdAt. A CANCEL and
-// an update may share a sequence, so createdAt is the final arbiter of "latest state".
+// Order within an event group, latest last. RFC 5546 §2.1.5: the highest SEQUENCE wins, and the
+// latest DTSTAMP breaks a SEQUENCE tie. When DTSTAMP cannot decide, a CANCEL wins: email delivery
+// order is not send order, so a delayed REQUEST must not revive a meeting cancelled at the same
+// sequence. createdAt (processing order) is the last resort.
 function orderInGroup(a: Signal<CalendarEventData>, b: Signal<CalendarEventData>): number {
   if (a.data.sequence !== b.data.sequence) return a.data.sequence - b.data.sequence;
+  if (a.data.dtstamp && b.data.dtstamp && a.data.dtstamp !== b.data.dtstamp) return a.data.dtstamp.localeCompare(b.data.dtstamp);
+  const aIsCancel = a.data.method.toUpperCase() === "CANCEL";
+  const bIsCancel = b.data.method.toUpperCase() === "CANCEL";
+  if (aIsCancel !== bIsCancel) return aIsCancel ? 1 : -1;
   return a.createdAt.localeCompare(b.createdAt);
 }
 
