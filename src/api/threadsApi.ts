@@ -767,7 +767,7 @@ export class ThreadsApi {
       const sentRsvpMessageId = rsvpResult.value.messageId;
       const recordResult = await threadDb.setCalendarEventRsvp(
         accountId,
-        winnerSignal.signalLookupId,
+        winnerSignal,
         rsvpResponse,
         sentRsvpMessageId ? { sesMessageId: sentRsvpMessageId, outboundMsgId: rsvpResult.value.outboundMsgId } : undefined,
       );

@@ -25,6 +25,7 @@ import type { EmailContentStore, ContentStore } from "../../src/content-store.js
 import type { AccessService } from "../../src/api/accountsApi.js";
 import type { Account, Alias, AliasSender, Domain, Label, Rule, RuleAction, Signal, Thread, InboundEmailSignalData, Resource, UnknownSenderPolicy, SenderPolicy } from "../../src/types/index.js";
 import { deriveThreadIdFromSignalId } from "../../src/utils/id.js";
+import { buildCalendarSignalLookupId } from "../../src/processor/calendar/signal-lookup.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
 
 const PRIMARY_MODEL = "amazon.titan-embed-text-v2:0";
@@ -2025,6 +2026,16 @@ describe("processInbound — calendar attachments", () => {
     const email = onlySavedEmailSignal(h);
     const calendar = h.threadDb.saveCalendarEventSignal.mock.calls[0]![0];
     expect(calendar).toMatchObject({ type: "calendar_event", threadId: thread.id, data: { linkedSignalId: email.id } });
+  });
+
+  it("keys the calendar event signal by the email's sender, the organizer and the UID, and its sequence and method", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT], from: { address: SENDER.toUpperCase(), name: "Sender" } }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs()));
+    await run(h);
+    const calendar = h.threadDb.saveCalendarEventSignal.mock.calls[0]![0];
+    expect(calendar.signalLookupId).toBe(buildCalendarSignalLookupId({ from: SENDER, organizer: "organizer@sender.org", veventUid: "unique-event-char@test.com" }));
+    expect(calendar.data).toMatchObject({ sequence: 0, method: "REQUEST" });
   });
 
   it("saves a calendar_invite_invalid signal and warns when the attachment does not parse", async () => {

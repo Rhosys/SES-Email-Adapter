@@ -7,6 +7,8 @@ import type { Logger } from "../logger.js";
 import type { ListThreadsParams } from "../api/app.js";
 import type { Thread, Signal, AnySignal, OutboundEmailSignalData, Page, PageParams, ThreadStatus, ThreadUrgency, Workflow } from "../types/index.js";
 import type { CalendarEventData, CalendarRsvpResponse } from "../types/calendar.js";
+import { isCalendarEventSignal } from "../types/calendar.js";
+import { calendarEventSortKey } from "../processor/calendar/signal-lookup.js";
 import { retentionTtl } from "../retention.js";
 import { buildSignalGsi3pk } from "../processor/message-id.js";
 
@@ -92,7 +94,7 @@ function signalItem(signal: AnySignal): Record<string, unknown> {
   return {
     ...signal,
     pk: sigPk(signal.accountId, signal.signalLookupId),
-    sk: ITEM_SK,
+    sk: isCalendarEventSignal(signal) ? calendarEventSortKey(signal.data) : ITEM_SK,
     gsi1pk,
     gsi1sk: signal.id,
     ttl, // authoritative — undefined omits the attribute (DynamoDB drops undefined values)
@@ -217,38 +219,59 @@ export class ThreadDatabase {
   }
 
   /**
-   * Save a calendar_event snapshot, keeping the account's RSVP. Every invite/update/cancel for an
-   * event shares one row (signalLookupId is stable per event), so a plain put would erase an RSVP
-   * recorded against an earlier snapshot. The carried RSVP is guarded by a condition so an RSVP
-   * written between the read and the put is re-read rather than lost.
+   * Store one calendar event signal as its own item in its meeting's partition. Items are never
+   * overwritten: a redelivery finds its item already stored and succeeds without writing. The
+   * account's RSVP is carried from the latest item of the meeting, so an update or cancellation
+   * keeps the answer the user already gave.
    */
   async saveCalendarEventSignal(signal: Signal<CalendarEventData>): Promise<Result<void, DbError>> {
-    const key = { pk: sigPk(signal.accountId, signal.signalLookupId), sk: ITEM_SK };
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const existing = await dynamo.send(new GetCommand({ TableName: SIGNALS_TABLE, Key: key }));
-        const prior = (existing.Item?.["data"] as { rsvpResponse?: CalendarRsvpResponse } | undefined)?.rsvpResponse;
-        const { rsvpResponse: _ignored, ...data } = signal.data;
-        await dynamo.send(new PutCommand({
-          TableName: SIGNALS_TABLE,
-          Item: signalItem({ ...signal, data: { ...data, ...(prior ? { rsvpResponse: prior } : {}) } }),
-          ...(prior
-            ? { ConditionExpression: "#data.rsvpResponse.respondedAt = :at", ExpressionAttributeValues: { ":at": prior.respondedAt } }
-            : { ConditionExpression: "attribute_not_exists(#data.rsvpResponse)" }),
-          ExpressionAttributeNames: { "#data": "data" },
-        }));
-        return ok(undefined);
-      } catch (e) {
-        if (e instanceof Error && e.name === "ConditionalCheckFailedException") continue;
-        return err(dbError(e));
-      }
+    try {
+      const latest = await dynamo.send(new QueryCommand({
+        TableName: SIGNALS_TABLE,
+        KeyConditionExpression: "pk = :pk",
+        ExpressionAttributeValues: { ":pk": sigPk(signal.accountId, signal.signalLookupId) },
+        ScanIndexForward: false,
+        Limit: 1,
+      }));
+      const carriedRsvp = (latest.Items?.[0]?.["data"] as { rsvpResponse?: CalendarRsvpResponse } | undefined)?.rsvpResponse;
+      const { rsvpResponse: _ignored, ...data } = signal.data;
+      await dynamo.send(new PutCommand({
+        TableName: SIGNALS_TABLE,
+        Item: signalItem({ ...signal, data: { ...data, ...(carriedRsvp ? { rsvpResponse: carriedRsvp } : {}) } }),
+        ConditionExpression: "attribute_not_exists(pk)",
+      }));
+      return ok(undefined);
+    } catch (e) {
+      if (e instanceof Error && e.name === "ConditionalCheckFailedException") return ok(undefined);
+      return err(dbError(e));
     }
-    return err(dbError(new Error("Calendar event RSVP kept changing while saving the event; giving up after 3 attempts.")));
+  }
+
+  /** Every calendar event signal of one meeting, across all threads it was matched to. */
+  async listCalendarEventSignals(accountId: string, signalLookupId: string): Promise<Result<Signal<CalendarEventData>[], DbError>> {
+    try {
+      const items: Signal<CalendarEventData>[] = [];
+      let exclusiveStartKey: Record<string, unknown> | undefined;
+      do {
+        const page = await dynamo.send(new QueryCommand({
+          TableName: SIGNALS_TABLE,
+          KeyConditionExpression: "pk = :pk",
+          ExpressionAttributeValues: { ":pk": sigPk(accountId, signalLookupId) },
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }));
+        items.push(...(page.Items ?? []).map(item => hydrateSignal(item as Signal<CalendarEventData>)));
+        exclusiveStartKey = page.LastEvaluatedKey;
+      } while (exclusiveStartKey);
+      return ok(items);
+    } catch (e) {
+      return err(dbError(e));
+    }
   }
 
   /**
-   * Record the account's RSVP on the calendar_event row. Returns false when the row no longer
-   * exists (e.g. expired between the caller's read and this write).
+   * Record the account's RSVP on a calendar event signal (callers pass the meeting's winner).
+   * Returns false when the item no longer exists (e.g. expired between the caller's read and
+   * this write).
    *
    * When the RSVP was actually relayed to the organizer, `sentRsvp` carries the outbound SES
    * messageId and its amazonses.com Message-ID form. Both are persisted so a later bounce of that
@@ -257,7 +280,7 @@ export class ThreadDatabase {
    */
   async setCalendarEventRsvp(
     accountId: string,
-    signalLookupId: string,
+    calendarSignal: Signal<CalendarEventData>,
     rsvpResponse: CalendarRsvpResponse,
     sentRsvp?: { sesMessageId: string; outboundMsgId: string },
   ): Promise<Result<boolean, DbError>> {
@@ -271,7 +294,7 @@ export class ThreadDatabase {
     try {
       await dynamo.send(new UpdateCommand({
         TableName: SIGNALS_TABLE,
-        Key: { pk: sigPk(accountId, signalLookupId), sk: ITEM_SK },
+        Key: { pk: sigPk(accountId, calendarSignal.signalLookupId), sk: calendarEventSortKey(calendarSignal.data) },
         UpdateExpression: `SET ${setParts.join(", ")}`,
         ConditionExpression: "attribute_exists(pk)",
         ExpressionAttributeNames: { "#data": "data" },

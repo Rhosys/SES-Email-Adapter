@@ -257,9 +257,9 @@ describe("IncomingCalendarRsvpProcessor — happy path", () => {
     expect(threadStore.getSignalById).toHaveBeenCalledWith(VALID_ACC_ID, "sgn-email-001", VALID_ARC_ID);
 
     // RSVP recorded on the stored invite row, keyed to the HMAC-authenticated identity.
-    const [accountId, signalLookupId, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    const [accountId, calendarSignal, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
     expect(accountId).toBe(VALID_ACC_ID);
-    expect(signalLookupId).toBe(storedInvite().signalLookupId);
+    expect(calendarSignal.signalLookupId).toBe(storedInvite().signalLookupId);
     expect(rsvp.decision).toBe("accepted");
     expect(typeof rsvp.respondedAt).toBe("string");
   });
@@ -301,7 +301,7 @@ describe("IncomingCalendarRsvpProcessor — happy path", () => {
     expect(saveCalls).toHaveLength(2);
     expect(saveCalls.map((call) => call[2].decision)).toEqual(["accepted", "declined"]);
     // Both target the same event row.
-    expect(saveCalls.every((call) => call[1] === storedInvite().signalLookupId)).toBe(true);
+    expect(saveCalls.every((call) => call[1].signalLookupId === storedInvite().signalLookupId)).toBe(true);
   });
 
   it("processes every calendar attachment on a message that bundles multiple replies", async () => {

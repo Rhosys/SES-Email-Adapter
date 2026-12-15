@@ -75,7 +75,7 @@ function rawIcsOf(emailService: EmailService): string {
 function makeCalendarSignal(overrides: Partial<CalendarEventData> = {}): Signal<CalendarEventData> {
   return {
     id: "sgn-cal-001",
-    signalLookupId: buildCalendarSignalLookupId(ORGANIZER_EMAIL, VEVENT_UID),
+    signalLookupId: buildCalendarSignalLookupId({ from: ORGANIZER_EMAIL, organizer: ORGANIZER_EMAIL, veventUid: VEVENT_UID }),
     accountId: VALID_ACC_ID,
     threadId: VALID_ARC_ID,
     source: "signal",
@@ -431,8 +431,8 @@ describe("Scenario: native calendar REPLY is validated and forwarded to organize
     expect(sendCall.to).toEqual([ORGANIZER_EMAIL]);
 
     // RSVP was recorded on the stored invite for the original UID.
-    const [, signalLookupId, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
-    expect(signalLookupId).toBe(makeStoredInvite().signalLookupId);
+    const [, calendarSignal, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect(calendarSignal.signalLookupId).toBe(makeStoredInvite().signalLookupId);
     expect(rsvp.decision).toBe("accepted");
   });
 });
@@ -510,17 +510,12 @@ describe("Scenario: CalendarData is sourced from calendar signal, not email sign
     expect(calendarSignal.data.method).toBe("REQUEST");
     expect(calendarSignal.data.veventUid).toBe(VEVENT_UID);
 
-    // signalLookupId enables O(1) event state lookup
-    expect(calendarSignal.signalLookupId).toBe(`cal-${ORGANIZER_EMAIL}-${VEVENT_UID}`);
+    expect(calendarSignal.signalLookupId).toBe(buildCalendarSignalLookupId({ from: ORGANIZER_EMAIL, organizer: ORGANIZER_EMAIL, veventUid: VEVENT_UID }));
 
     // linkedSignalId traces back to the originating email signal
     expect(calendarSignal.data.linkedSignalId).toBe("sgn-email-001");
   });
 
-  it("buildCalendarSignalLookupId produces the correct key format", () => {
-    const lookupId = buildCalendarSignalLookupId(ORGANIZER_EMAIL, VEVENT_UID);
-    expect(lookupId).toBe(`cal-${ORGANIZER_EMAIL}-${VEVENT_UID}`);
-  });
 });
 
 // ===========================================================================
@@ -544,9 +539,9 @@ describe("Scenario: native RSVP decision is recorded on the calendar event", () 
 
     await processor.process(makeRsvpMessage());
 
-    const [accountId, signalLookupId, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    const [accountId, calendarSignal, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
     expect(accountId).toBe(VALID_ACC_ID);
-    expect(signalLookupId).toBe(`cal-${ORGANIZER_EMAIL}-${VEVENT_UID}`);
+    expect(calendarSignal.signalLookupId).toBe(buildCalendarSignalLookupId({ from: ORGANIZER_EMAIL, organizer: ORGANIZER_EMAIL, veventUid: VEVENT_UID }));
     expect(rsvp.decision).toBe("tentative");
     expect(rsvp.respondedAt).toBeDefined();
   });

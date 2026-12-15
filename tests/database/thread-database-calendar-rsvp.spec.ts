@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mockClient } from "aws-sdk-client-mock";
-import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { ThreadDatabase } from "../../src/database/thread-database.js";
+import { buildCalendarSignalLookupId } from "../../src/processor/calendar/signal-lookup.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 import type { Signal } from "../../src/types/index.js";
 import type { CalendarEventData } from "../../src/types/calendar.js";
@@ -9,17 +10,19 @@ import type { CalendarEventData } from "../../src/types/calendar.js";
 const ddbMock = mockClient(DynamoDBDocumentClient);
 
 // ---------------------------------------------------------------------------
-// The RSVP lives on the calendar_event row. Every invite/update/cancel for an event shares that
-// row, so saving a new snapshot must keep the RSVP rather than erase it.
+// Every calendar event signal of one meeting is its own item in the meeting's partition
+// (pk = signalLookupId, sk = {sequence}#{method}) and is never overwritten. The RSVP is carried
+// from the latest item in the partition to each new one.
 // ---------------------------------------------------------------------------
 
 const RSVP = { decision: "accepted" as const, respondedAt: "2025-03-15T11:00:00Z" };
+const LOOKUP_ID = buildCalendarSignalLookupId({ from: "alice@example.com", organizer: "alice@example.com", veventUid: "uid-1" });
 
-function calendarEvent(overrides: Partial<CalendarEventData> = {}): Signal<CalendarEventData> {
+function calendarEvent(overrides: { id?: string; threadId?: string; signalLookupId?: string; data?: Partial<CalendarEventData> } = {}): Signal<CalendarEventData> {
   return {
-    id: "sgn-cal-2",
-    signalLookupId: "cal-alice@example.com-uid-1",
-    threadId: "thr-1",
+    id: overrides.id ?? "sgn-cal-2",
+    signalLookupId: overrides.signalLookupId ?? LOOKUP_ID,
+    threadId: overrides.threadId ?? "thr-1",
     accountId: "acct-1",
     source: "signal",
     type: "calendar_event",
@@ -36,7 +39,7 @@ function calendarEvent(overrides: Partial<CalendarEventData> = {}): Signal<Calen
       method: "REQUEST",
       sequence: 1,
       linkedSignalId: "sgn-email-2",
-      ...overrides,
+      ...overrides.data,
     },
   };
 }
@@ -47,7 +50,11 @@ function conditionalCheckFailed(): Error {
   return e;
 }
 
-describe("ThreadDatabase calendar RSVP", () => {
+function putInput() {
+  return ddbMock.commandCalls(PutCommand)[0]!.args[0].input;
+}
+
+describe("ThreadDatabase.saveCalendarEventSignal", () => {
   let db: ThreadDatabase;
 
   beforeEach(() => {
@@ -59,62 +66,157 @@ describe("ThreadDatabase calendar RSVP", () => {
     ddbMock.restore();
   });
 
-  it("saveCalendarEventSignal keeps the RSVP already on the event's row", async () => {
-    ddbMock.on(GetCommand).resolves({ Item: { data: { title: "Standup", rsvpResponse: RSVP } } });
+  it("writes a new item keyed by the meeting and its sequence and method, only if none exists", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
     ddbMock.on(PutCommand).resolves({});
 
     const result = await db.saveCalendarEventSignal(calendarEvent());
 
     expect(result.isOk()).toBe(true);
-    const put = ddbMock.commandCalls(PutCommand)[0]!.args[0].input;
-    expect(put.Item?.["data"]).toMatchObject({ title: "Standup (moved)", rsvpResponse: RSVP });
-    expect(put.ConditionExpression).toBe("#data.rsvpResponse.respondedAt = :at");
+    expect(putInput()).toMatchObject({
+      Item: { pk: `ACCT#acct-1#SIG#${LOOKUP_ID}`, sk: "000001#REQUEST", gsi1pk: "ACCT#acct-1#ARC#thr-1", gsi1sk: "sgn-cal-2" },
+      ConditionExpression: "attribute_not_exists(pk)",
+    });
   });
 
-  it("saveCalendarEventSignal writes no RSVP for a first invite", async () => {
-    ddbMock.on(GetCommand).resolves({});
+  it("reads the latest item of the meeting's partition to carry the RSVP", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
     ddbMock.on(PutCommand).resolves({});
 
+    await db.saveCalendarEventSignal(calendarEvent());
+
+    expect(ddbMock.commandCalls(QueryCommand)[0]!.args[0].input).toMatchObject({
+      KeyConditionExpression: "pk = :pk",
+      ExpressionAttributeValues: { ":pk": `ACCT#acct-1#SIG#${LOOKUP_ID}` },
+      ScanIndexForward: false,
+      Limit: 1,
+    });
+  });
+
+  it("carries the RSVP from the latest existing item onto the new one", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [{ sk: "000000#REQUEST", data: { title: "Standup", rsvpResponse: RSVP } }] });
+    ddbMock.on(PutCommand).resolves({});
+
+    await db.saveCalendarEventSignal(calendarEvent());
+
+    expect(putInput().Item?.["data"]).toMatchObject({ title: "Standup (moved)", rsvpResponse: RSVP });
+  });
+
+  it("writes no RSVP for the first message about a meeting", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(PutCommand).resolves({});
+
+    await db.saveCalendarEventSignal(calendarEvent({ data: { rsvpResponse: RSVP } }));
+
+    expect((putInput().Item?.["data"] as { rsvpResponse?: unknown }).rsvpResponse).toBeUndefined();
+  });
+
+  it("treats an item already stored at the same key as success (redelivery is a no-op)", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(PutCommand).rejects(conditionalCheckFailed());
+
     const result = await db.saveCalendarEventSignal(calendarEvent());
 
     expect(result.isOk()).toBe(true);
-    const put = ddbMock.commandCalls(PutCommand)[0]!.args[0].input;
-    expect((put.Item?.["data"] as { rsvpResponse?: unknown }).rsvpResponse).toBeUndefined();
-    expect(put.ConditionExpression).toBe("attribute_not_exists(#data.rsvpResponse)");
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
   });
 
-  it("saveCalendarEventSignal re-reads and keeps an RSVP recorded between its read and write", async () => {
-    ddbMock.on(GetCommand)
-      .resolvesOnce({})
-      .resolvesOnce({ Item: { data: { rsvpResponse: RSVP } } });
-    ddbMock.on(PutCommand)
-      .rejectsOnce(conditionalCheckFailed())
-      .resolves({});
+  it("returns the error for any other DynamoDB failure", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(PutCommand).rejects(new Error("throttled"));
 
     const result = await db.saveCalendarEventSignal(calendarEvent());
 
-    expect(result.isOk()).toBe(true);
-    const puts = ddbMock.commandCalls(PutCommand);
-    expect(puts).toHaveLength(2);
-    expect(puts[1]!.args[0].input.Item?.["data"]).toMatchObject({ rsvpResponse: RSVP });
+    expect(result.isErr() && result.error.kind).toBe("db_error");
   });
 
-  it("setCalendarEventRsvp sets the RSVP on the existing row", async () => {
+  it.each([
+    { label: "an update with a higher sequence", data: { sequence: 2 }, sk: "000002#REQUEST" },
+    { label: "a CANCEL at the same sequence as the REQUEST", data: { method: "CANCEL" }, sk: "000001#CANCEL" },
+    { label: "a PUBLISH", data: { method: "PUBLISH", sequence: 0 }, sk: "000000#PUBLISH" },
+  ])("stores $label as its own item in the same partition", async ({ data, sk }) => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(PutCommand).resolves({});
+
+    await db.saveCalendarEventSignal(calendarEvent({ data }));
+
+    expect(putInput().Item).toMatchObject({ pk: `ACCT#acct-1#SIG#${LOOKUP_ID}`, sk });
+  });
+
+  it("keeps the partition when the same meeting is matched to a different thread", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(PutCommand).resolves({});
+
+    await db.saveCalendarEventSignal(calendarEvent({ threadId: "thr-2" }));
+
+    expect(putInput().Item).toMatchObject({ pk: `ACCT#acct-1#SIG#${LOOKUP_ID}`, gsi1pk: "ACCT#acct-1#ARC#thr-2" });
+  });
+});
+
+describe("ThreadDatabase.setCalendarEventRsvp", () => {
+  let db: ThreadDatabase;
+
+  beforeEach(() => {
+    ddbMock.reset();
+    db = new ThreadDatabase(createMockLogger());
+  });
+
+  afterEach(() => {
+    ddbMock.restore();
+  });
+
+  it("sets the RSVP on the given calendar event signal's item", async () => {
     ddbMock.on(UpdateCommand).resolves({});
 
-    const result = await db.setCalendarEventRsvp("acct-1", "cal-alice@example.com-uid-1", RSVP);
+    const result = await db.setCalendarEventRsvp("acct-1", calendarEvent({ data: { sequence: 3, method: "REQUEST" } }), RSVP);
 
     expect(result._unsafeUnwrap()).toBe(true);
     const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
-    expect(update.Key).toEqual({ pk: "ACCT#acct-1#SIG#cal-alice@example.com-uid-1", sk: "#" });
+    expect(update.Key).toEqual({ pk: `ACCT#acct-1#SIG#${LOOKUP_ID}`, sk: "000003#REQUEST" });
     expect(update.ConditionExpression).toBe("attribute_exists(pk)");
   });
 
-  it("setCalendarEventRsvp returns false when the event row no longer exists", async () => {
+  it("returns false when the item no longer exists", async () => {
     ddbMock.on(UpdateCommand).rejects(conditionalCheckFailed());
 
-    const result = await db.setCalendarEventRsvp("acct-1", "cal-alice@example.com-uid-1", RSVP);
+    const result = await db.setCalendarEventRsvp("acct-1", calendarEvent(), RSVP);
 
     expect(result._unsafeUnwrap()).toBe(false);
+  });
+});
+
+describe("ThreadDatabase.listCalendarEventSignals", () => {
+  let db: ThreadDatabase;
+
+  beforeEach(() => {
+    ddbMock.reset();
+    db = new ThreadDatabase(createMockLogger());
+  });
+
+  afterEach(() => {
+    ddbMock.restore();
+  });
+
+  it("returns every calendar event signal in the meeting's partition, across pages", async () => {
+    const first = calendarEvent({ id: "sgn-a", data: { sequence: 0 } });
+    const second = calendarEvent({ id: "sgn-b", threadId: "thr-2", data: { sequence: 1 } });
+    ddbMock.on(QueryCommand)
+      .resolvesOnce({ Items: [first], LastEvaluatedKey: { pk: "p", sk: "000000#REQUEST" } })
+      .resolvesOnce({ Items: [second] });
+
+    const result = await db.listCalendarEventSignals("acct-1", LOOKUP_ID);
+
+    expect(result._unsafeUnwrap().map(s => s.id)).toEqual(["sgn-a", "sgn-b"]);
+    const queries = ddbMock.commandCalls(QueryCommand).map(c => c.args[0].input);
+    expect(queries[0]).toMatchObject({ KeyConditionExpression: "pk = :pk", ExpressionAttributeValues: { ":pk": `ACCT#acct-1#SIG#${LOOKUP_ID}` } });
+    expect(queries[1]).toMatchObject({ ExclusiveStartKey: { pk: "p", sk: "000000#REQUEST" } });
+  });
+
+  it("returns the error when the query fails", async () => {
+    ddbMock.on(QueryCommand).rejects(new Error("throttled"));
+
+    const result = await db.listCalendarEventSignals("acct-1", LOOKUP_ID);
+
+    expect(result.isErr() && result.error.kind).toBe("db_error");
   });
 });

@@ -2057,7 +2057,7 @@ export class IncomingEmailProcessor {
     for (const { data: calendarData } of extraction.validEvents) {
       const calendarSignalId = generateId("sgn-");
       const calendarTimestamp = DateTime.utc().toISO()!;
-      const signalLookupId = buildCalendarSignalLookupId(calendarData.organizer, calendarData.veventUid, calendarData.recurrenceId);
+      const signalLookupId = buildCalendarSignalLookupId({ from: signal.data.from.address, organizer: calendarData.organizer, veventUid: calendarData.veventUid, ...(calendarData.recurrenceId !== undefined ? { recurrenceId: calendarData.recurrenceId } : {}) });
 
       // The .ics ORGANIZER is optional and many transactional invites (reservations,
       // ticket confirmations) omit it, leaving both organizer and organizerCn blank so
