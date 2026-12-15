@@ -13,8 +13,9 @@ export function buildCalendarSignalLookupId(event: { from: string; organizer: st
 
 /**
  * The DynamoDB sort key of a calendar event signal within its meeting's partition: one item per
- * (SEQUENCE, METHOD), so a CANCEL never overwrites the REQUEST it cancels.
+ * (SEQUENCE, METHOD), so a CANCEL never overwrites the REQUEST it cancels. The trailing `~` (0x7E)
+ * sorts the item after `…#RSVP` (`R` 0x52), the RSVP answering it.
  */
 export function calendarEventSortKey(data: Pick<CalendarEventData, "sequence" | "method">): string {
-  return `${String(data.sequence).padStart(6, "0")}#${data.method.toUpperCase()}`;
+  return `${String(data.sequence).padStart(6, "0")}#${data.method.toUpperCase()}#~`;
 }

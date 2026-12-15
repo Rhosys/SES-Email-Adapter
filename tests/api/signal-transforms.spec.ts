@@ -286,3 +286,29 @@ describe("toApiSignal — full attachment pipeline", () => {
     expect(data.attachments[0]?.filename).toBe("ticket.pdf");
   });
 });
+
+// The calendar card's answered state comes only from the calendar event signal's own
+// data.rsvpResponse — the API reads no other item.
+describe("toApiSignal — calendar event signal rsvpResponse", () => {
+  function calendarSignal(rsvpResponse?: { decision: "accepted" | "declined" | "tentative"; respondedAt: string }): AnySignal {
+    return {
+      id: "sgn-cal-1", signalLookupId: "sgn-meeting", threadId: "thr-1", accountId: "acct-1",
+      source: "signal", type: "calendar_event", status: "active", labels: [], createdAt: "2025-03-16T09:00:00Z",
+      data: {
+        title: "Standup", startTime: "2025-03-20T10:00:00Z", organizer: "alice@example.com", attendees: [],
+        veventUid: "uid-1", originalVeventUid: "uid-1", method: "REQUEST", sequence: 1, dtstamp: "2025-03-16T08:00:00.000Z", linkedSignalId: "sgn-email-2",
+        ...(rsvpResponse ? { rsvpResponse } : {}),
+      },
+    } as AnySignal;
+  }
+
+  it("returns the RSVP when the calendar event signal carries one", () => {
+    const api = toApiSignalResult(calendarSignal({ decision: "accepted", respondedAt: "2025-03-15T11:00:00Z" }), "https://cdn")._unsafeUnwrap();
+    expect(api.data).toMatchObject({ rsvpResponse: { decision: "accepted", respondedAt: "2025-03-15T11:00:00Z" } });
+  });
+
+  it("returns no RSVP (an unanswered card) when the calendar event signal carries none", () => {
+    const api = toApiSignalResult(calendarSignal(), "https://cdn")._unsafeUnwrap();
+    expect(api.data).not.toHaveProperty("rsvpResponse");
+  });
+});

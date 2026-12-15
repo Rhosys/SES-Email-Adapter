@@ -219,26 +219,24 @@ export class ThreadDatabase {
   }
 
   /**
-   * Store one calendar event signal as its own item in its meeting's partition. Items are never
-   * overwritten: a redelivery finds its item already stored and succeeds without writing. The
-   * account's RSVP is carried from the latest item of the meeting, so an update or cancellation
-   * keeps the answer the user already gave.
+   * Store one calendar event signal in its meeting's partition. Two messages with the same SEQUENCE
+   * and METHOD share an item, and the one with the later DTSTAMP is kept (RFC 5546 §2.1.5); a
+   * message without a DTSTAMP never replaces a stored one, so a redelivery writes nothing.
    */
   async saveCalendarEventSignal(signal: Signal<CalendarEventData>): Promise<Result<void, DbError>> {
+    const { rsvpResponse: _ignored, ...data } = signal.data;
+    const dtstamp = signal.data.dtstamp;
     try {
-      const latest = await dynamo.send(new QueryCommand({
-        TableName: SIGNALS_TABLE,
-        KeyConditionExpression: "pk = :pk",
-        ExpressionAttributeValues: { ":pk": sigPk(signal.accountId, signal.signalLookupId) },
-        ScanIndexForward: false,
-        Limit: 1,
-      }));
-      const carriedRsvp = (latest.Items?.[0]?.["data"] as { rsvpResponse?: CalendarRsvpResponse } | undefined)?.rsvpResponse;
-      const { rsvpResponse: _ignored, ...data } = signal.data;
       await dynamo.send(new PutCommand({
         TableName: SIGNALS_TABLE,
-        Item: signalItem({ ...signal, data: { ...data, ...(carriedRsvp ? { rsvpResponse: carriedRsvp } : {}) } }),
-        ConditionExpression: "attribute_not_exists(pk)",
+        Item: signalItem({ ...signal, data }),
+        ...(dtstamp
+          ? {
+            ConditionExpression: "attribute_not_exists(pk) OR attribute_not_exists(#data.dtstamp) OR #data.dtstamp < :dtstamp",
+            ExpressionAttributeNames: { "#data": "data" },
+            ExpressionAttributeValues: { ":dtstamp": dtstamp },
+          }
+          : { ConditionExpression: "attribute_not_exists(pk)" }),
       }));
       return ok(undefined);
     } catch (e) {
