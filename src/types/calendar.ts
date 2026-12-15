@@ -19,7 +19,7 @@ export function isCalendarMeetingMethod(method: string): method is CalendarMeeti
   return (CALENDAR_MEETING_METHODS as readonly string[]).includes(method);
 }
 
-export interface CalendarEventData {
+export interface CalendarMeetingData {
   title: string;
   description?: string;
   startTime: string;
@@ -44,21 +44,32 @@ export interface CalendarEventData {
   proxyUid?: string;
   originalVeventUid: string;
   linkedSignalId: string;
-  /** The account's latest RSVP to this event, from the dashboard or a native calendar reply. */
-  rsvpResponse?: CalendarRsvpResponse;
+}
+
+/**
+ * The account's RSVP to one REQUEST of a meeting, stored as its own calendar event signal next to
+ * the REQUEST it answers (sort key `{sequence}#REQUEST#RSVP`). A REQUEST with a new SEQUENCE has no
+ * RSVP until the user answers it again.
+ */
+export interface CalendarRsvpData {
+  method: "RSVP";
+  veventUid: string;
+  recurrenceId?: string;
+  /** SEQUENCE of the REQUEST this RSVP answers. */
+  sequence: number;
+  rsvpResponse: CalendarRsvpResponse;
   /**
-   * SES messageId of the most recent RSVP reply relayed to the organizer. A bounce of that reply
-   * comes back as an inbound DSN whose In-Reply-To is this id (formatted as an amazonses.com
-   * Message-ID); the row's gsi3pk is keyed on that same value so the DSN resolves here in one
-   * lookup instead of being misclassified as untrusted inbound mail. Last-send-wins — a resent
-   * RSVP (accept → decline) overwrites it; a late bounce of a superseded send still resolves to
-   * this event via gsi3pk, which is all the inbound DSN handler needs to recognise it as ours.
+   * SES messageId of the RSVP reply relayed to the organizer. A bounce of that reply comes back as
+   * an inbound DSN whose In-Reply-To is this id (as an amazonses.com Message-ID); the item's gsi3pk
+   * is keyed on that value so the DSN resolves here instead of being treated as untrusted mail.
    */
   sesMessageId?: string;
 }
 
+export type CalendarEventData = CalendarMeetingData | CalendarRsvpData;
+
 /** One VEVENT as read from an .ics, before its METHOD is checked: any METHOD, including REPLY. */
-export type ParsedCalendarEvent = Omit<CalendarEventData, "method" | "rsvpResponse" | "sesMessageId"> & { method: string };
+export type ParsedCalendarEvent = Omit<CalendarMeetingData, "method"> & { method: string };
 
 export interface CalendarRsvpResponse {
   decision: "accepted" | "declined" | "tentative";
@@ -83,6 +94,15 @@ export interface DomainMisconfigurationData {
 
 export function isCalendarEventSignal(signal: AnySignal): signal is Signal<CalendarEventData> {
   return signal.type === "calendar_event";
+}
+
+/** A calendar event signal that is a meeting message (REQUEST, CANCEL or PUBLISH), not an RSVP. */
+export function isCalendarMeetingSignal(signal: AnySignal): signal is Signal<CalendarMeetingData> {
+  return isCalendarEventSignal(signal) && signal.data.method !== "RSVP";
+}
+
+export function isCalendarRsvpSignal(signal: AnySignal): signal is Signal<CalendarRsvpData> {
+  return isCalendarEventSignal(signal) && signal.data.method === "RSVP";
 }
 
 export function isCalendarInviteInvalidSignal(signal: AnySignal): signal is Signal<CalendarInviteInvalidData> {

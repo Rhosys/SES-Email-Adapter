@@ -155,7 +155,7 @@ function toApiEmailSignalData(data: EmailSignalData, source: DbSignal["source"],
 
 function toApiCalendarData(type: string, data: unknown): unknown {
   if (type === "calendar_event") {
-    const d = data as import("../types/calendar.js").CalendarEventData;
+    const d = data as import("../types/calendar.js").CalendarMeetingData;
     return {
       title: d.title,
       ...(d.description ? { description: d.description } : {}),
@@ -177,7 +177,6 @@ function toApiCalendarData(type: string, data: unknown): unknown {
       // non-rsvpable — the safe default, since eligibility can only be decided across the
       // whole event group (a later CANCEL vetoes a REQUEST).
       rsvpable: false,
-      ...(d.rsvpResponse ? { rsvpResponse: d.rsvpResponse } : {}),
     };
   }
   return data;

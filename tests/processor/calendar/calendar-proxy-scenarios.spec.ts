@@ -16,7 +16,7 @@ import { IncomingCalendarRsvpProcessor } from "../../../src/processor/incoming-c
 import type { RsvpThreadStore } from "../../../src/processor/incoming-calendar-rsvp-processor.js";
 import { buildProxyUid as buildProxyUidRaw } from "../../../src/processor/calendar/proxy-uid.js";
 import { buildCalendarSignalLookupId } from "../../../src/processor/calendar/signal-lookup.js";
-import type { CalendarEventData } from "../../../src/types/calendar.js";
+import type { CalendarMeetingData } from "../../../src/types/calendar.js";
 import type { Signal, Thread, Attachment, AnySignal } from "../../../src/types/index.js";
 import type { InboundSignalMessage } from "../../../src/processor/incoming-email-processor.js";
 import type { EmailContentStore } from "../../../src/content-store.js";
@@ -72,7 +72,7 @@ function rawIcsOf(emailService: EmailService): string {
   return Buffer.from(body, "base64").toString("utf8");
 }
 
-function makeCalendarSignal(overrides: Partial<CalendarEventData> = {}): Signal<CalendarEventData> {
+function makeCalendarSignal(overrides: Partial<CalendarMeetingData> = {}): Signal<CalendarMeetingData> {
   return {
     id: "sgn-cal-001",
     signalLookupId: buildCalendarSignalLookupId({ from: ORGANIZER_EMAIL, organizer: ORGANIZER_EMAIL, veventUid: VEVENT_UID }),
@@ -99,7 +99,7 @@ function makeCalendarSignal(overrides: Partial<CalendarEventData> = {}): Signal<
       linkedSignalId: "sgn-email-001",
       ...overrides,
     },
-  } as Signal<CalendarEventData>;
+  } as Signal<CalendarMeetingData>;
 }
 
 function makeForwarder(emailService?: EmailService): CalendarForwarder {
@@ -169,7 +169,7 @@ function rawRsvpEmailFrom(icsContent: string): Uint8Array {
 }
 
 /** The ORIGINAL stored REQUEST invite the relay path loads and relays off (veventUid = VEVENT_UID). */
-function makeStoredInvite(): Signal<CalendarEventData> {
+function makeStoredInvite(): Signal<CalendarMeetingData> {
   return makeCalendarSignal();
 }
 

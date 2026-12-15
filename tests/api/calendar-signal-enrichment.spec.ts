@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Signal } from "../../src/types/index.js";
-import type { CalendarEventData } from "../../src/types/calendar.js";
+import type { CalendarMeetingData, CalendarRsvpData } from "../../src/types/calendar.js";
+import { err, dbError } from "../../src/errors.js";
 import { createApp } from "../../src/api/app.js";
 import { makeAppDeps } from "../helpers/app-deps.js";
 import type { AuthService, AccessService, IForwardingService } from "../../src/api/app.js";
@@ -62,6 +63,8 @@ function makeThreadDb() {
     searchArcs: vi.fn().mockResolvedValue(ok({ items: [] })),
     saveSignal: vi.fn().mockResolvedValue(ok(undefined)),
     getLinkedCalendarSignal: vi.fn().mockResolvedValue(ok(null)),
+    getCalendarRsvps: vi.fn().mockResolvedValue(ok(new Map())),
+    listCalendarEventSignals: vi.fn().mockResolvedValue(ok([])),
   };
 }
 
@@ -117,7 +120,7 @@ function makeAuditDb() {
   };
 }
 
-function makeCalendarEventSignal(overrides: Partial<Signal<CalendarEventData>> = {}): Signal<CalendarEventData> {
+function makeCalendarEventSignal(overrides: Partial<Signal<CalendarMeetingData>> = {}): Signal<CalendarMeetingData> {
   return {
     id: "sgn-cal-001",
     signalLookupId: "cal-alice@example.com-uid-123",
@@ -223,19 +226,56 @@ describe("GET /accounts/:accountId/threads/:threadId/signals — calendar signal
     expect(body.signals[0]!.data.rsvpable).toBe(false);
   });
 
-  it("returns the RSVP stored on the calendar event", async () => {
-    const calSignal = makeCalendarEventSignal({ data: { ...makeCalendarEventSignal().data, rsvpResponse: { decision: "accepted", respondedAt: "2025-03-15T11:00:00Z" } } });
+  it("returns the RSVP recorded for the winner on its card", async () => {
+    const calSignal = makeCalendarEventSignal();
     threadDb.getThread.mockResolvedValueOnce(ok({ id: "arc-001", accountId: TEST_ACCOUNT_ID, workflow: "job", labels: [], status: "active", summary: "Test", lastSignalAt: "2025-03-15T09:00:00Z", createdAt: "2025-03-15T09:00:00Z", updatedAt: "2025-03-15T09:00:00Z" }));
     threadDb.listSignals.mockResolvedValueOnce(ok({ items: [calSignal] }));
+    threadDb.getCalendarRsvps.mockResolvedValueOnce(ok(new Map([[calSignal.id, { decision: "accepted", respondedAt: "2025-03-15T11:00:00Z" }]])));
 
     const res = await req(app, "GET", `${A}/threads/arc-001/signals`);
     expect(res.status).toBe(200);
     const body = await res.json() as { signals: Array<{ data: { rsvpResponse?: { decision: string; respondedAt: string } } }> };
     expect(body.signals).toHaveLength(1);
-    expect(body.signals[0]!.data.rsvpResponse).toEqual({
-      decision: "accepted",
-      respondedAt: "2025-03-15T11:00:00Z",
-    });
+    expect(body.signals[0]!.data.rsvpResponse).toEqual({ decision: "accepted", respondedAt: "2025-03-15T11:00:00Z" });
+  });
+
+  it("reads RSVPs only for the winners on the page", async () => {
+    const invite = makeCalendarEventSignal({ id: "sgn-cal-001", data: { ...makeCalendarEventSignal().data, sequence: 0 } });
+    const update = makeCalendarEventSignal({ id: "sgn-cal-002", createdAt: "2025-03-16T09:00:00Z", data: { ...makeCalendarEventSignal().data, sequence: 1 } });
+    threadDb.getThread.mockResolvedValueOnce(ok({ id: "arc-001", accountId: TEST_ACCOUNT_ID, workflow: "job", labels: [], status: "active", summary: "Test", lastSignalAt: "2025-03-15T09:00:00Z", createdAt: "2025-03-15T09:00:00Z", updatedAt: "2025-03-15T09:00:00Z" }));
+    threadDb.listSignals.mockResolvedValueOnce(ok({ items: [invite, update] }));
+
+    const res = await req(app, "GET", `${A}/threads/arc-001/signals`);
+
+    expect(res.status).toBe(200);
+    expect(threadDb.getCalendarRsvps).toHaveBeenCalledWith(TEST_ACCOUNT_ID, [update]);
+  });
+
+  it("does not return RSVP items as signals of their own", async () => {
+    const calSignal = makeCalendarEventSignal();
+    const rsvpItem: Signal<CalendarRsvpData> = {
+      id: "sgn-rsvp-001", signalLookupId: calSignal.signalLookupId, threadId: "arc-001", accountId: TEST_ACCOUNT_ID,
+      source: "user", type: "calendar_event", status: "active", labels: [], createdAt: "2025-03-15T11:00:00Z",
+      data: { method: "RSVP", veventUid: "uid-123", sequence: 0, rsvpResponse: { decision: "accepted", respondedAt: "2025-03-15T11:00:00Z" } },
+    };
+    threadDb.getThread.mockResolvedValueOnce(ok({ id: "arc-001", accountId: TEST_ACCOUNT_ID, workflow: "job", labels: [], status: "active", summary: "Test", lastSignalAt: "2025-03-15T09:00:00Z", createdAt: "2025-03-15T09:00:00Z", updatedAt: "2025-03-15T09:00:00Z" }));
+    threadDb.listSignals.mockResolvedValueOnce(ok({ items: [rsvpItem, calSignal] }));
+
+    const res = await req(app, "GET", `${A}/threads/arc-001/signals`);
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as { signals: Array<{ signalId: string }> };
+    expect(body.signals.map(s => s.signalId)).toEqual([calSignal.id]);
+  });
+
+  it("fails the request when the RSVP read fails", async () => {
+    threadDb.getThread.mockResolvedValueOnce(ok({ id: "arc-001", accountId: TEST_ACCOUNT_ID, workflow: "job", labels: [], status: "active", summary: "Test", lastSignalAt: "2025-03-15T09:00:00Z", createdAt: "2025-03-15T09:00:00Z", updatedAt: "2025-03-15T09:00:00Z" }));
+    threadDb.listSignals.mockResolvedValueOnce(ok({ items: [makeCalendarEventSignal()] }));
+    threadDb.getCalendarRsvps.mockResolvedValueOnce(err(dbError("throttled")));
+
+    const res = await req(app, "GET", `${A}/threads/arc-001/signals`);
+
+    expect(res.status).toBe(500);
   });
 
   it("does not include rsvpResponse when the user has not responded", async () => {

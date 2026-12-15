@@ -11,7 +11,7 @@ import { collapseCalendarSignals } from "./calendar-collapse.js";
 import type * as Api from "./schemas.js";
 import { buildScheduleName } from "../scheduler/schedule-name.js";
 import { durationToSeconds } from "../retention.js";
-import { isCalendarEventSignal, isEmailSignal } from "../types/index.js";
+import { isCalendarMeetingSignal, isCalendarRsvpSignal, isEmailSignal } from "../types/index.js";
 import type { AnySignal } from "../types/index.js";
 import type { EmailContentStore } from "./content-store.js";
 import type { Signal, PageParams, ThreadStatus, Workflow, OutboundEmailSignalData } from "../types/index.js";
@@ -328,11 +328,18 @@ export class ThreadsApi {
       }
 
       const signals = result.value.items;
-      const calendarEventSignals = signals.filter(isCalendarEventSignal);
+      const calendarMeetingSignals = signals.filter(isCalendarMeetingSignal);
 
       // Collapse each event's invite/update/cancellation signals into one card. Superseded
       // snapshots are dropped; the winner carries derived cancelledAt/previousValues.
-      const collapse = collapseCalendarSignals(calendarEventSignals);
+      const collapse = collapseCalendarSignals(calendarMeetingSignals);
+      const winners = calendarMeetingSignals.filter(s => collapse.winners.has(s.id));
+      const rsvpsResult = await threadDb.getCalendarRsvps(accountId, winners);
+      if (rsvpsResult.isErr()) {
+        logger.error(`Failed to read calendar RSVPs for thread signals: ${rsvpsResult.error.message}`, { code: "api.thread.list_signals_rsvp_failed", accountId, threadId: thread.id, error: rsvpsResult.error });
+        return err(c, 500, "Internal Server Error");
+      }
+      const rsvps = rsvpsResult.value;
       for (const orphan of collapse.orphans) {
         logger.warn("Calendar update/cancellation has no prior invite in the loaded thread signals; returning best-effort card without a previous-values diff.", {
           code: "api.thread.calendar_collapse_orphan",
@@ -343,14 +350,17 @@ export class ThreadsApi {
 
       const enrichedSignals: Api.Signal[] = [];
       for (const signal of signals) {
+        // An RSVP is shown on the card of the meeting message it answers, never on its own.
+        if (isCalendarRsvpSignal(signal)) continue;
         const apiSignalResult = signalTransformer.toApiSignal(signal, contentCdnBaseUrl);
         if (apiSignalResult.isErr()) continue;
-        if (isCalendarEventSignal(signal)) {
+        if (isCalendarMeetingSignal(signal)) {
           // Drop snapshots that lost to a later invite/cancellation in their event group.
           if (collapse.superseded.has(signal.id)) continue;
           const apiSignal = apiSignalResult.value as Extract<Api.Signal, { type: "calendar_event" }>;
           const calendarEnrichment = collapse.winners.get(signal.id) ?? {};
-          enrichedSignals.push({ ...apiSignal, data: { ...apiSignal.data, ...calendarEnrichment } });
+          const rsvpResponse = rsvps.get(signal.id);
+          enrichedSignals.push({ ...apiSignal, data: { ...apiSignal.data, ...calendarEnrichment, ...(rsvpResponse ? { rsvpResponse } : {}) } });
           continue;
         }
         enrichedSignals.push(apiSignalResult.value);
@@ -678,7 +688,7 @@ export class ThreadsApi {
       const signal = signalResult.value;
       if (!signal) return err(c, 404, "Signal not found", "SIGNAL_NOT_FOUND");
       if (signal.threadId !== thread.id) return err(c, 400, "Signal does not belong to this thread", "SIGNAL_THREAD_MISMATCH");
-      if (!isCalendarEventSignal(signal)) return err(c, 400, "Signal is not a calendar event", "NOT_CALENDAR_EVENT");
+      if (!isCalendarMeetingSignal(signal)) return err(c, 400, "Signal is not a calendar event", "NOT_CALENDAR_EVENT");
 
       const calendarData = signal.data;
       const body = await zParse(RsvpRequest, c.req.raw);
@@ -733,7 +743,7 @@ export class ThreadsApi {
         return err(c, 500, "Internal Server Error");
       }
       const groupSignals = groupResult.value.items
-        .filter(isCalendarEventSignal)
+        .filter(isCalendarMeetingSignal)
         .filter(s => s.data.veventUid === calendarData.veventUid);
       // All groupSignals share one veventUid, so collapse yields exactly one winner. We respond to
       // — and record against — the WINNER (the event's current state), not whichever signal the
@@ -760,7 +770,7 @@ export class ThreadsApi {
 
       if (rsvpResult.isErr()) return err(c, 422, "Failed to send RSVP", "RSVP_SEND_FAILED");
 
-      // Recorded on the winner — the event's current state, which is what the reply responded to.
+      // Recorded against the winner — the event's current state, which is what the reply responded to.
       // When the reply was actually relayed, persist its outbound SES messageId + gsi3pk so a later
       // bounce (arriving as an inbound DSN) resolves back to this event instead of being blocked.
       const rsvpResponse = { decision: body.decision, respondedAt: DateTime.utc().toISO()! };
@@ -774,9 +784,6 @@ export class ThreadsApi {
       if (recordResult.isErr()) {
         logger.error(`Failed to save RSVP on calendar event: ${recordResult.error.message}`, { code: "api.rsvp.save_failed", error: recordResult.error });
         return err(c, 500, "Internal Server Error");
-      }
-      if (!recordResult.value) {
-        logger.warn("Calendar event disappeared after the RSVP was sent; the RSVP was relayed but not recorded.", { code: "api.rsvp.event_missing", accountId, threadId, signalId: winnerSignal.id });
       }
 
       if (schedulerClient && calendarData.startTime) {
@@ -793,10 +800,10 @@ export class ThreadsApi {
       }
 
       logger.info("RSVP sent", { code: "api.threads.rsvp_sent", accountId, threadId, signalId, decision: body.decision });
-      const apiEventResult = transformSignal({ ...winnerSignal, data: { ...winnerSignal.data, rsvpResponse } });
+      const apiEventResult = transformSignal(winnerSignal);
       if (apiEventResult.isErr()) return err(c, 404, "Signal not found", "SIGNAL_NOT_FOUND");
       const apiEvent = apiEventResult.value as Extract<Api.Signal, { type: "calendar_event" }>;
-      return c.json({ ...apiEvent, data: { ...apiEvent.data, ...(winnerEnrichment ?? {}) } }, 200);
+      return c.json({ ...apiEvent, data: { ...apiEvent.data, ...(winnerEnrichment ?? {}), rsvpResponse } }, 200);
     });
 
     // -------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildCalendarSignalLookupId, calendarEventSortKey } from "../../../src/processor/calendar/signal-lookup.js";
+import { buildCalendarSignalLookupId, calendarEventSortKey, rsvpSortKey } from "../../../src/processor/calendar/signal-lookup.js";
 import { deriveIdFromParts, validateId } from "../../../src/utils/id.js";
 
 const EVENT = { from: "alice@example.com", organizer: "alice@example.com", veventUid: "uid-123" };
@@ -45,7 +45,25 @@ describe("calendarEventSortKey", () => {
     expect(calendarEventSortKey({ sequence, method })).toBe(expected);
   });
 
+  it("sorts the RSVP to a REQUEST directly before that REQUEST, and after the previous sequence", () => {
+    const sortKeys = [
+      calendarEventSortKey({ sequence: 2, method: "REQUEST" }),
+      rsvpSortKey({ sequence: 2 }),
+      calendarEventSortKey({ sequence: 1, method: "REQUEST" }),
+    ].sort();
+    expect(sortKeys).toEqual(["000001#REQUEST#~", "000002#REQUEST#RSVP", "000002#REQUEST#~"]);
+  });
+
   it("sorts higher sequences after lower ones", () => {
     expect(calendarEventSortKey({ sequence: 10, method: "REQUEST" }) > calendarEventSortKey({ sequence: 9, method: "REQUEST" })).toBe(true);
+  });
+});
+
+describe("rsvpSortKey", () => {
+  it.each([
+    { sequence: 0, expected: "000000#REQUEST#RSVP" },
+    { sequence: 123456, expected: "123456#REQUEST#RSVP" },
+  ])("sequence $sequence → $expected", ({ sequence, expected }) => {
+    expect(rsvpSortKey({ sequence })).toBe(expected);
   });
 });

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { CalendarForwarder } from "../../../src/processor/calendar/calendar-forwarder.js";
 import type { EmailService } from "../../../src/email/email-service.js";
-import type { CalendarEventData } from "../../../src/types/calendar.js";
+import type { CalendarMeetingData } from "../../../src/types/calendar.js";
 import { ok, err } from "../../../src/errors.js";
 import { createMockLogger } from "../../helpers/mock-logger.js";
 import { makeHmacGeneratorFake } from "../../helpers/hmac-generator-fake.js";
@@ -34,7 +34,7 @@ function rawIcsOf(emailService: EmailService): string {
   return Buffer.from(body, "base64").toString("utf8");
 }
 
-function makeCalendarData(overrides: Partial<CalendarEventData> = {}): CalendarEventData {
+function makeCalendarData(overrides: Partial<CalendarMeetingData> = {}): CalendarMeetingData {
   return {
     title: "Team Standup",
     startTime: "2025-03-15T10:00:00Z",

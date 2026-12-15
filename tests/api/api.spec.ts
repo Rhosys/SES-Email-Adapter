@@ -62,6 +62,7 @@ function makeThreadDb() {
     getThread: vi.fn().mockResolvedValue(ok(null)),
     updateThread: vi.fn().mockResolvedValue(ok(makeThread())),
     listSignals: vi.fn().mockResolvedValue(ok({ items: [] })),
+    getCalendarRsvps: vi.fn().mockResolvedValue(ok(new Map())),
     listPreThreadSignals: vi.fn().mockResolvedValue(ok({ items: [] })),
     updateSignalStatus: vi.fn().mockImplementation((_, id, status) => Promise.resolve(ok({ id, status }))),
     findThreadByGroupingKey: vi.fn().mockResolvedValue(ok(null)),

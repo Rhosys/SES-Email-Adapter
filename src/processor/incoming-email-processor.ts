@@ -50,7 +50,7 @@ import { CalendarExtractor } from "./calendar/calendar-event-extraction.js";
 import type { CalendarAttachmentExtractionResult } from "./calendar/calendar-event-extraction.js";
 import { buildCalendarSignalLookupId } from "./calendar/signal-lookup.js";
 import { CalendarForwarder } from "./calendar/calendar-forwarder.js";
-import type { CalendarEventData, CalendarInviteInvalidData } from "../types/calendar.js";
+import type { CalendarMeetingData, CalendarInviteInvalidData } from "../types/calendar.js";
 import type { SchedulerClient } from "../scheduler/scheduler-client.js";
 import { RSVP_REMINDER_HOURS_BEFORE } from "../scheduler/rsvp-reminder.js";
 import { extractMsgId, buildSignalGsi3pk, extractFirstInReplyTo, extractReferencedOutboundMsgId } from "./message-id.js";
@@ -2070,7 +2070,7 @@ export class IncomingEmailProcessor {
       const organizerCn = calendarData.organizerCn ?? (calendarData.organizer ? undefined : eventNameFallback);
 
       // Build calendar signal with linkedSignalId pointing to the email signal
-      const calendarSignal: Signal<CalendarEventData> = {
+      const calendarSignal: Signal<CalendarMeetingData> = {
         id: calendarSignalId,
         signalLookupId,
         threadId: thread.id,

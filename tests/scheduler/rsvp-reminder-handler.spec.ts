@@ -8,7 +8,7 @@ import { createMockLogger } from "../helpers/mock-logger.js";
 import type { Thread, Signal } from "../../src/types/index.js";
 import type { Notifier } from "../../src/notifier/types.js";
 import type { RsvpReminderMessage } from "../../src/scheduler/rsvp-reminder.js";
-import type { CalendarEventData } from "../../src/types/calendar.js";
+import type { CalendarMeetingData } from "../../src/types/calendar.js";
 import { mock } from "vitest-mock-extended";
 
 // ---------------------------------------------------------------------------
@@ -27,8 +27,8 @@ const PAST_START = "2020-01-01T08:00:00Z";
 
 const MESSAGE: RsvpReminderMessage = { sqsMessageAttributeMessageType: "rsvp_reminder", accountId: ACCOUNT_ID, calendarSignalId: SIGNAL_ID, threadId: ARC_ID };
 
-function makeCalendarSignal(overrides: Partial<{ startTime: string; veventUid: string; rsvpResponse: CalendarEventData["rsvpResponse"] }> = {}): Signal {
-  const data: CalendarEventData = {
+function makeCalendarSignal(overrides: Partial<{ startTime: string; veventUid: string }> = {}): Signal {
+  const data: CalendarMeetingData = {
     title: "Team standup",
     startTime: overrides.startTime ?? FUTURE_START,
     organizer: "organizer@example.com",
@@ -38,7 +38,6 @@ function makeCalendarSignal(overrides: Partial<{ startTime: string; veventUid: s
     sequence: 0,
     originalVeventUid: overrides.veventUid ?? VEVENT_UID,
     linkedSignalId: "sgn-email-001",
-    ...(overrides.rsvpResponse ? { rsvpResponse: overrides.rsvpResponse } : {}),
   };
 
   return {
@@ -78,7 +77,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
 // ---------------------------------------------------------------------------
 
 function setup() {
-  const threadDb = { getSignalById: vi.fn(), getThread: vi.fn() };
+  const threadDb = { getSignalById: vi.fn(), getThread: vi.fn(), getCalendarRsvps: vi.fn().mockResolvedValue(ok(new Map())) };
   const notifier = mock<Notifier>();
   const logger = createMockLogger();
 
@@ -125,13 +124,16 @@ describe("RsvpReminderHandler", () => {
       expect(trackCalls[0]!.context).toMatchObject({ code: "rsvp_reminder.event_passed" });
     });
 
-    it("Row 3: response exists → discard (TRACK already_responded)", async () => {
+    it("Row 3: an RSVP is recorded for this calendar event signal → discard (TRACK already_responded)", async () => {
       const { handler, threadDb, notifier, logger } = setup();
-      threadDb.getSignalById.mockResolvedValue(ok(makeCalendarSignal({ rsvpResponse: { decision: "accepted", respondedAt: "2024-06-02T10:00:00Z" } })));
+      const signal = makeCalendarSignal();
+      threadDb.getSignalById.mockResolvedValue(ok(signal));
+      threadDb.getCalendarRsvps.mockResolvedValue(ok(new Map([[SIGNAL_ID, { decision: "accepted", respondedAt: "2024-06-02T10:00:00Z" }]])));
 
       const result = await handler.process(MESSAGE);
 
       expect(result.isOk()).toBe(true);
+      expect(threadDb.getCalendarRsvps).toHaveBeenCalledWith(ACCOUNT_ID, [signal]);
       expect(notifier.notifyThread).not.toHaveBeenCalled();
 
       const trackCalls = logger.calls.filter((c) => c.method === "track");
@@ -174,6 +176,31 @@ describe("RsvpReminderHandler", () => {
       expect(result.isErr()).toBe(true);
       expect(result._unsafeUnwrapErr().kind).toBe("db_error");
       expect(notifier.notifyThread).not.toHaveBeenCalled();
+    });
+
+    it("DB error reading the RSVP → returns err (SQS retry)", async () => {
+      const { handler, threadDb, notifier } = setup();
+      threadDb.getSignalById.mockResolvedValue(ok(makeCalendarSignal()));
+      threadDb.getCalendarRsvps.mockResolvedValue(err(dbError("throttled")));
+
+      const result = await handler.process(MESSAGE);
+
+      expect(result.isErr()).toBe(true);
+      expect(notifier.notifyThread).not.toHaveBeenCalled();
+    });
+
+    it("scheduled against an RSVP item → discard (ERROR signal_wrong_type)", async () => {
+      const { handler, threadDb, notifier, logger } = setup();
+      threadDb.getSignalById.mockResolvedValue(ok({
+        id: SIGNAL_ID, signalLookupId: SIGNAL_ID, threadId: ARC_ID, accountId: ACCOUNT_ID, source: "user", type: "calendar_event", status: "active", labels: [], createdAt: "2024-06-02T10:00:00Z",
+        data: { method: "RSVP", veventUid: VEVENT_UID, sequence: 0, rsvpResponse: { decision: "accepted", respondedAt: "2024-06-02T10:00:00Z" } },
+      }));
+
+      const result = await handler.process(MESSAGE);
+
+      expect(result.isOk()).toBe(true);
+      expect(notifier.notifyThread).not.toHaveBeenCalled();
+      expect(logger.calls.find(c => c.method === "error")?.context).toMatchObject({ code: "rsvp_reminder.signal_wrong_type" });
     });
 
     it("DB error on getArc → returns err (SQS retry)", async () => {

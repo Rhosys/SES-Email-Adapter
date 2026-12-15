@@ -1,5 +1,5 @@
 import ICAL from "ical.js";
-import type { CalendarEventData } from "../../types/calendar.js";
+import type { CalendarMeetingData } from "../../types/calendar.js";
 
 /**
  * Parse an ISO 8601 date-time string into an ICAL.Time in UTC.
@@ -24,7 +24,7 @@ function isoToIcalTime(iso: string): InstanceType<typeof ICAL.Time> {
  * - Strips: all VALARM components (none are added)
  */
 export function buildForwardIcs(opts: {
-  calendarData: CalendarEventData;
+  calendarData: CalendarMeetingData;
   proxyUid: string;
   proxyOrganizer: string;
   organizerCn: string;

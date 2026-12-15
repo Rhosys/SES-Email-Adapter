@@ -1086,6 +1086,8 @@ export function resolveSesEventType(feedback: { eventType?: string; notification
 
 export type {
   CalendarEventData,
+  CalendarMeetingData,
+  CalendarRsvpData,
   CalendarAttendee,
   CalendarRsvpResponse,
   CalendarInviteInvalidData,
@@ -1094,6 +1096,8 @@ export type {
 
 export {
   isCalendarEventSignal,
+  isCalendarMeetingSignal,
+  isCalendarRsvpSignal,
   isCalendarInviteInvalidSignal,
   isDomainMisconfigurationSignal,
 } from "./calendar.js";

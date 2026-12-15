@@ -19,7 +19,7 @@
 // ---------------------------------------------------------------------------
 
 import type { EmailService, EmailServiceError } from "../../email/email-service.js";
-import type { Signal, CalendarEventData } from "../../types/index.js";
+import type { Signal, CalendarMeetingData } from "../../types/index.js";
 import type { ParsedCalendarEvent } from "../../types/calendar.js";
 import type { DbError, Result } from "../../errors.js";
 import { ok, err, dbError } from "../../errors.js";
@@ -37,7 +37,7 @@ import type { HmacSecretGenerator } from "./hmac-secret-generator.js";
 // ---------------------------------------------------------------------------
 
 export interface ForwardInviteOpts {
-  calendarSignal: Signal<CalendarEventData>;
+  calendarSignal: Signal<CalendarMeetingData>;
   calendarForwardingAddress: string;
   accountId: string;
   threadId: string;
@@ -57,7 +57,7 @@ export interface SendRsvpToOrganizerOpts {
    * sendRsvpToOrganizer validates this invite (must be a REQUEST carrying an organizer) before
    * emitting a REPLY to that organizer.
    */
-  originalCalendarMeetingInvite: CalendarEventData;
+  originalCalendarMeetingInvite: CalendarMeetingData;
   /**
    * Whether the invite's latest collapsed state is a cancellation. Derived from the whole event
    * group (a later CANCEL, or a CANCEL since reinstated by a newer REQUEST), which a single

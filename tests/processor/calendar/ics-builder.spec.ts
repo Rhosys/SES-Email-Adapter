@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { buildForwardIcs, buildReplyIcs } from "../../../src/processor/calendar/ics-builder.js";
-import type { CalendarEventData } from "../../../src/types/calendar.js";
+import type { CalendarMeetingData } from "../../../src/types/calendar.js";
 import ICAL from "ical.js";
 
-function makeCalendarData(overrides: Partial<CalendarEventData> = {}): CalendarEventData {
+function makeCalendarData(overrides: Partial<CalendarMeetingData> = {}): CalendarMeetingData {
   return {
     title: "Team Standup",
     startTime: "2025-03-15T10:00:00Z",
@@ -63,7 +63,7 @@ function parseVevent(ics: string) {
 }
 
 describe("buildForwardIcs — METHOD:CANCEL handling", () => {
-  const forward = (calendarData: CalendarEventData) => buildForwardIcs({
+  const forward = (calendarData: CalendarMeetingData) => buildForwardIcs({
     calendarData,
     proxyUid: "acc.arc.uid-original-123.hmac@platform.email.rhosys.cloud",
     proxyOrganizer: "mailto:arc@acc.platform.email.rhosys.cloud",

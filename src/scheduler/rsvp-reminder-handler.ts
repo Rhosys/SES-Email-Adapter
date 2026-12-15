@@ -2,8 +2,9 @@ import { DateTime } from "luxon";
 
 import { ok, err } from "../errors.js";
 import type { Result, DbError } from "../errors.js";
-import type { AnySignal, Thread } from "../types/index.js";
-import { isCalendarEventSignal } from "../types/calendar.js";
+import type { AnySignal, Signal, Thread } from "../types/index.js";
+import type { CalendarMeetingData, CalendarRsvpResponse } from "../types/calendar.js";
+import { isCalendarMeetingSignal } from "../types/calendar.js";
 import type { Notifier, NotificationReason } from "../notifier/types.js";
 import type { Logger } from "../logger.js";
 import type { RsvpReminderMessage } from "./rsvp-reminder.js";
@@ -15,6 +16,7 @@ import type { RsvpReminderMessage } from "./rsvp-reminder.js";
 export interface IRsvpReminderThreadDb {
   getSignalById(accountId: string, signalId: string, threadId: string): Promise<Result<AnySignal | null, DbError>>;
   getThread(accountId: string, threadId: string): Promise<Result<Thread | null, DbError>>;
+  getCalendarRsvps(accountId: string, answerable: Signal<CalendarMeetingData>[]): Promise<Result<Map<string, CalendarRsvpResponse>, DbError>>;
 }
 
 export class RsvpReminderHandler {
@@ -54,14 +56,14 @@ export class RsvpReminderHandler {
     // 2. Extract startTime and the recorded RSVP. The reminder was scheduled against a calendar_event
     // signal, so a row of any other type is a data-integrity fault (bad write, TTL, wrong id) —
     // discard after logging, same as the missing-signal case.
-    if (!isCalendarEventSignal(signal)) {
-      this.logger.error("RSVP reminder: scheduled signal is not a calendar event, discarding.", {
+    if (!isCalendarMeetingSignal(signal)) {
+      this.logger.error("RSVP reminder: scheduled signal is not a calendar meeting message, discarding.", {
         code: "rsvp_reminder.signal_wrong_type",
-        accountId, calendarSignalId, threadId, signalType: signal.type,
+        accountId, calendarSignalId, threadId, signal,
       });
       return ok(undefined);
     }
-    const { startTime, rsvpResponse } = signal.data;
+    const { startTime } = signal.data;
 
     // 3. Check if event has passed
     const eventStart = DateTime.fromISO(startTime, { zone: "utc" });
@@ -73,8 +75,10 @@ export class RsvpReminderHandler {
       return ok(undefined);
     }
 
-    // 4. Check if user has already responded
-    if (rsvpResponse) {
+    // 4. Check if user has already responded to this calendar event signal
+    const rsvpsResult = await this.threadDb.getCalendarRsvps(accountId, [signal]);
+    if (rsvpsResult.isErr()) return err(rsvpsResult.error);
+    if (rsvpsResult.value.has(signal.id)) {
       this.logger.track("RSVP reminder: user already responded, discarding.", {
         code: "rsvp_reminder.already_responded",
         signal,

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { collapseCalendarSignals } from "../../src/api/calendar-collapse.js";
 import type { Signal } from "../../src/types/index.js";
-import type { CalendarEventData, CalendarMeetingMethod } from "../../src/types/calendar.js";
+import type { CalendarMeetingData, CalendarMeetingMethod } from "../../src/types/calendar.js";
 
 function cal(overrides: {
   id: string;
@@ -9,8 +9,8 @@ function cal(overrides: {
   method?: CalendarMeetingMethod;
   sequence?: number;
   createdAt?: string;
-  data?: Partial<CalendarEventData>;
-}): Signal<CalendarEventData> {
+  data?: Partial<CalendarMeetingData>;
+}): Signal<CalendarMeetingData> {
   const veventUid = overrides.veventUid ?? "uid-1";
   return {
     id: overrides.id,

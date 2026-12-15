@@ -3,7 +3,7 @@ import { ok, err } from "neverthrow";
 import type { Result } from "neverthrow";
 
 import type { Attachment } from "../../types/index.js";
-import type { CalendarEventData, CalendarAttendee, ParsedCalendarEvent } from "../../types/calendar.js";
+import type { CalendarMeetingData, CalendarAttendee, ParsedCalendarEvent } from "../../types/calendar.js";
 import { isCalendarMeetingMethod } from "../../types/calendar.js";
 import type { Logger } from "../../logger.js";
 
@@ -408,7 +408,7 @@ export interface CalendarEventRecord {
 
 export interface CollapsedCalendarEvent {
   key: string;
-  data: CalendarEventData;
+  data: CalendarMeetingData;
   rawIcsContent: string;
 }
 
@@ -417,7 +417,7 @@ export interface CollapseCalendarEventsResult {
 }
 
 /** Grouping key: RECURRENCE-ID exceptions are distinct from their master series. */
-function eventGroupKey(event: CalendarEventData): string {
+function eventGroupKey(event: CalendarMeetingData): string {
   return event.recurrenceId ? `${event.veventUid}::${event.recurrenceId}` : event.veventUid;
 }
 
@@ -433,7 +433,7 @@ function eventGroupKey(event: CalendarEventData): string {
  * - Otherwise the highest-SEQUENCE record wins.
  */
 function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logger): CollapseCalendarEventsResult {
-  const groups = new Map<string, { event: CalendarEventData; rawIcsContent: string }[]>();
+  const groups = new Map<string, { event: CalendarMeetingData; rawIcsContent: string }[]>();
   for (const record of records) {
     const method = record.event.method.toUpperCase();
     if (!isCalendarMeetingMethod(method)) {
@@ -447,7 +447,7 @@ function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logg
       });
       continue;
     }
-    const event: CalendarEventData = { ...record.event, method };
+    const event: CalendarMeetingData = { ...record.event, method };
     const key = eventGroupKey(event);
     const group = groups.get(key);
     if (group) {
@@ -473,7 +473,7 @@ function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logg
       });
     }
 
-    const data: CalendarEventData = {
+    const data: CalendarMeetingData = {
       ...winnerRecord.event,
       ...(cancelled ? { status: "CANCELLED" } : {}),
     };

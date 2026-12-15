@@ -14,7 +14,7 @@
  * winning signal's API DTO by the caller.
  */
 import type { Signal } from "../types/index.js";
-import type { CalendarEventData } from "../types/calendar.js";
+import type { CalendarMeetingData } from "../types/calendar.js";
 
 // The changed-field snapshot the client renders as "previous -> current" arrows. Only the
 // fields that actually differ from the prior invite are present. `changedAt` is when the
@@ -68,7 +68,7 @@ export interface OrphanReport {
 // latest DTSTAMP breaks a SEQUENCE tie. When DTSTAMP cannot decide, a CANCEL wins: email delivery
 // order is not send order, so a delayed REQUEST must not revive a meeting cancelled at the same
 // sequence. createdAt (processing order) is the last resort.
-function orderInGroup(a: Signal<CalendarEventData>, b: Signal<CalendarEventData>): number {
+function orderInGroup(a: Signal<CalendarMeetingData>, b: Signal<CalendarMeetingData>): number {
   if (a.data.sequence !== b.data.sequence) return a.data.sequence - b.data.sequence;
   if (a.data.dtstamp && b.data.dtstamp && a.data.dtstamp !== b.data.dtstamp) return a.data.dtstamp.localeCompare(b.data.dtstamp);
   const aIsCancel = a.data.method.toUpperCase() === "CANCEL";
@@ -78,8 +78,8 @@ function orderInGroup(a: Signal<CalendarEventData>, b: Signal<CalendarEventData>
 }
 
 function diffPreviousValues(
-  prior: CalendarEventData,
-  current: CalendarEventData,
+  prior: CalendarMeetingData,
+  current: CalendarMeetingData,
   changedAt: string,
 ): CalendarPreviousValues | undefined {
   const previous: CalendarPreviousValues = { changedAt };
@@ -100,8 +100,8 @@ function diffPreviousValues(
  * `calendarSignals` must be exactly the thread's calendar_event signals (already filtered).
  * The caller supplies the full loaded set; anything not in a group is left untouched.
  */
-export function collapseCalendarSignals(calendarSignals: Signal<CalendarEventData>[]): CalendarCollapseResult {
-  const groups = new Map<string, Signal<CalendarEventData>[]>();
+export function collapseCalendarSignals(calendarSignals: Signal<CalendarMeetingData>[]): CalendarCollapseResult {
+  const groups = new Map<string, Signal<CalendarMeetingData>[]>();
   for (const signal of calendarSignals) {
     const group = groups.get(signal.data.veventUid);
     if (group) {

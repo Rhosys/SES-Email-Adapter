@@ -11,7 +11,7 @@ import { makeHmacGeneratorFake } from "../helpers/hmac-generator-fake.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 import { ok, err, dbError } from "../../src/errors.js";
 import type { Signal, AnySignal } from "../../src/types/index.js";
-import type { CalendarEventData } from "../../src/types/calendar.js";
+import type { CalendarMeetingData } from "../../src/types/calendar.js";
 
 // ---------------------------------------------------------------------------
 // IncomingCalendarRsvpProcessor — the lifecycle half of the inbound calendar
@@ -160,7 +160,7 @@ function makeForwarder(emailService?: EmailService): CalendarForwarder {
 }
 
 /** The ORIGINAL stored invite (METHOD:REQUEST) the relay path loads and relays off. */
-function storedInvite(overrides: Partial<CalendarEventData> = {}): Signal<CalendarEventData> {
+function storedInvite(overrides: Partial<CalendarMeetingData> = {}): Signal<CalendarMeetingData> {
   return {
     id: "sgn-cal-invite-001",
     signalLookupId: `cal-${ORGANIZER}-${ORIGINAL_UID}`,

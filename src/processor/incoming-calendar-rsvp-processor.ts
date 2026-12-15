@@ -32,12 +32,12 @@ import { MailparserMimeParser } from "../mime-parser.js";
 import type { CalendarForwarder } from "./calendar/calendar-forwarder.js";
 import { parseIcs } from "./calendar/ics-parser.js";
 import { collapseCalendarSignals } from "../api/calendar-collapse.js";
-import { isCalendarEventSignal } from "../types/calendar.js";
+import { isCalendarMeetingSignal } from "../types/calendar.js";
 import type { Logger } from "../logger.js";
 import { isEmailSignal } from "../types/index.js";
 import { extractFirstInReplyTo } from "./message-id.js";
 import type { Thread, AnySignal, Signal, CalendarRsvpResponse } from "../types/index.js";
-import type { CalendarEventData } from "../types/calendar.js";
+import type { CalendarMeetingData, CalendarRsvpData } from "../types/calendar.js";
 
 // ---------------------------------------------------------------------------
 // Narrow database surface — only what the RSVP loop touches. Kept minimal so the
@@ -46,7 +46,7 @@ import type { CalendarEventData } from "../types/calendar.js";
 
 export interface RsvpThreadStore {
   getThread(accountId: string, id: string): Promise<Result<Thread | null, DbError>>;
-  setCalendarEventRsvp(accountId: string, calendarSignal: Signal<CalendarEventData>, rsvpResponse: CalendarRsvpResponse, sentRsvp?: { sesMessageId: string; outboundMsgId: string }): Promise<Result<boolean, DbError>>;
+  setCalendarEventRsvp(accountId: string, answered: Signal<CalendarMeetingData>, rsvpResponse: CalendarRsvpResponse, sentRsvp?: { sesMessageId: string; outboundMsgId: string }): Promise<Result<Signal<CalendarRsvpData>, DbError>>;
   // Load the thread's signals so the relay path can find the ORIGINAL stored invite for the
   // RSVP's event and collapse the group to its latest state. The inbound REPLY tells us the
   // event identity (via the HMAC proxy UID); the stored invite is what we actually relay.
@@ -170,7 +170,7 @@ export class IncomingCalendarRsvpProcessor {
     const groupResult = await this.threadStore.listSignals(accountId, threadId, { limit: 100 });
     if (groupResult.isErr()) return err(groupResult.error);
     const inviteGroup = groupResult.value.items
-      .filter(isCalendarEventSignal)
+      .filter(isCalendarMeetingSignal)
       .filter(s => s.data.veventUid === originalVeventUid);
     if (inviteGroup.length === 0) {
       this.logger.warn("Calendar RSVP: no stored invite found for the event — dropping.", {
