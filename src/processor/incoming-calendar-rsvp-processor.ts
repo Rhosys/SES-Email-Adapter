@@ -132,7 +132,7 @@ export class IncomingCalendarRsvpProcessor {
       this.logger.warn("Calendar RSVP: failed to parse .ics — dropping.", {
         code: "processor.calendar_response.ics_parse_failed",
         recipient,
-        reason: parseResult.error.reason,
+        error: parseResult.error,
       });
       return ok(undefined);
     }

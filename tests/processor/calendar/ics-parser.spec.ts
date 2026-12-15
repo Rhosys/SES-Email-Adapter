@@ -518,7 +518,7 @@ describe("parseIcs — size and complexity limits", () => {
 
     const result = parseIcs(bytes);
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("File exceeds 1 MB size limit");
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "file_too_large" });
   });
 
   it("rejects >100 VTIMEZONE components", () => {
@@ -537,7 +537,7 @@ describe("parseIcs — size and complexity limits", () => {
     const result = parseIcs(toBytes(ics));
 
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Suspected VTIMEZONE bomb");
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "vtimezone_bomb" });
   });
 
   it("rejects nesting depth >5", () => {
@@ -567,7 +567,7 @@ describe("parseIcs — size and complexity limits", () => {
     // won't trigger. In that case, the test verifies the parser handles it gracefully.
     // The important thing is the limit EXISTS — we verify it with a direct jCal approach below.
     if (result.isErr()) {
-      expect(result._unsafeUnwrapErr().reason).toBe("Excessive nesting depth");
+      expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "excessive_nesting" });
     }
   });
 
@@ -614,7 +614,7 @@ describe("parseIcs — size and complexity limits", () => {
     // The depth check counts: VCALENDAR=1, VTIMEZONE=2, STANDARD=3, X-LEVEL4=4, X-LEVEL5=5, X-LEVEL6=6
     // Depth 6 > MAX_NESTING_DEPTH(5) → should be rejected
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Excessive nesting depth");
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "excessive_nesting" });
   });
 
   it("silently truncates >100 attendees to 100", () => {
@@ -654,7 +654,7 @@ describe("parseIcs — size and complexity limits", () => {
     const result = parseIcs(toBytes(ics));
 
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Parsed calendar data exceeds 100 KB limit");
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "parsed_data_too_large" });
   });
 });
 
@@ -667,7 +667,7 @@ describe("parseIcs — malformed input rejection", () => {
   it("rejects completely invalid content", () => {
     const result = parseIcs(toBytes("this is not ical data at all"));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toMatch(/^Malformed iCal structure:/);
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "malformed_ical" });
   });
 
   it("rejects VCALENDAR without VEVENT", () => {
@@ -681,7 +681,7 @@ describe("parseIcs — malformed input rejection", () => {
 
     const result = parseIcs(toBytes(ics));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Malformed iCal structure: no VEVENT component found");
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "no_vevent" });
   });
 
   it("rejects truncated/incomplete .ics", () => {
@@ -695,13 +695,13 @@ describe("parseIcs — malformed input rejection", () => {
 
     const result = parseIcs(toBytes(ics));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toMatch(/^Malformed iCal structure:/);
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "malformed_ical" });
   });
 
   it("rejects empty input", () => {
     const result = parseIcs(toBytes(""));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toMatch(/^Malformed iCal structure:/);
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "malformed_ical" });
   });
 });
 

@@ -76,11 +76,6 @@ export interface CalendarRsvpResponse {
   respondedAt: string;
 }
 
-export interface CalendarInviteInvalidData {
-  reason: string;
-  linkedSignalId: string;
-}
-
 export interface DomainMisconfigurationData {
   reason: string;
   linkedSignalId: string;
@@ -105,9 +100,6 @@ export function isCalendarRsvpSignal(signal: AnySignal): signal is Signal<Calend
   return isCalendarEventSignal(signal) && signal.data.method === "RSVP";
 }
 
-export function isCalendarInviteInvalidSignal(signal: AnySignal): signal is Signal<CalendarInviteInvalidData> {
-  return signal.type === "calendar_invite_invalid";
-}
 
 export function isDomainMisconfigurationSignal(signal: AnySignal): signal is Signal<DomainMisconfigurationData> {
   return signal.type === "domain_misconfiguration";

@@ -260,17 +260,9 @@ When an inbound email contains an `.ics` attachment, the system creates two sign
 5. THE CalendarData in the API response SHALL include the METHOD so the UI can distinguish REQUEST (show accept/decline) from CANCEL (show cancelled badge).
 6. THE calendar signal SHALL appear in the arc's signal thread as a distinct card type, linked to the originating email signal via `linkedSignalId`.
 
-### Requirement 18: Calendar Invite Invalid Signal
+### ~~Requirement 18: Calendar Invite Invalid Signal~~
 
-**User Story:** As a user, I want to be informed when a calendar invite in an email could not be processed, so that I understand why no calendar card appears despite the email containing an invite.
-
-#### Acceptance Criteria
-
-1. WHEN the ICS_Parser rejects a `.ics` attachment (oversized, VTIMEZONE bomb, excessive nesting, malformed structure), THE system SHALL create a system signal with `type: "calendar_invite_invalid"` on the same arc as the email signal.
-2. THE `calendar_invite_invalid` signal's data payload SHALL contain: `reason` (string describing why the invite was rejected, e.g. "File exceeds 1 MB size limit", "Suspected VTIMEZONE bomb", "Malformed iCal structure"), and `linkedSignalId` (the ID of the originating email signal).
-3. THE `calendar_invite_invalid` value SHALL be added to SIGNAL_TYPES.
-4. THE UI SHALL render the `calendar_invite_invalid` signal as an informational card in the arc thread explaining that a calendar invite was detected but could not be processed.
-5. THE system SHALL NOT create a `calendar_invite_invalid` signal for unexpected parser errors (crashes/exceptions) — those retry naturally via SQS and may succeed on subsequent attempts.
+**Removed.** The user is never told that a calendar invite could not be processed: there is nothing they can do about a broken invite. A rejected `.ics` is logged (WARN for every parser rejection, naming the failure type; ERROR, and the message retried, when the attachment cannot be read) and otherwise ignored. The `calendar_invite_invalid` signal type is deleted.
 
 ### Requirement 19: ICS Implementation Conformance Validation
 

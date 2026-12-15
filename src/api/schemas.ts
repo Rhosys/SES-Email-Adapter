@@ -25,8 +25,7 @@ export const SignalSource = z.enum(["system", "user"]);
 
 export const SignalType = z.enum([
   "email", "deliverability", "invalid_rule_function", "invalid_template_function",
-  "auto_send_blocked", "calendar_event",
-  "calendar_invite_invalid", "domain_misconfiguration",
+  "auto_send_blocked", "calendar_event", "domain_misconfiguration",
 ]);
 
 export const UnknownSenderPolicy = z.enum([
@@ -430,10 +429,6 @@ export const CalendarEventData = z.object({
   }).optional(),
 }).openapi("CalendarEventData");
 
-export const CalendarInviteInvalidData = z.object({
-  reason: z.string(),
-  linkedSignalId: z.string(),
-}).openapi("CalendarInviteInvalidData");
 
 export const DomainMisconfigurationData = z.object({
   reason: z.string(),
@@ -496,11 +491,6 @@ export const CalendarEventSignal = z.object({
   data: CalendarEventData,
 }).openapi("CalendarEventSignal");
 
-export const CalendarInviteInvalidSignal = z.object({
-  ...SignalBase,
-  type: z.literal("calendar_invite_invalid"),
-  data: CalendarInviteInvalidData,
-}).openapi("CalendarInviteInvalidSignal");
 
 export const DomainMisconfigurationSignal = z.object({
   ...SignalBase,
@@ -516,7 +506,6 @@ export const Signal = z.union([
   InvalidTemplateFunctionSignal,
   AutoSendBlockedSignal,
   CalendarEventSignal,
-  CalendarInviteInvalidSignal,
   DomainMisconfigurationSignal,
 ]).openapi("Signal");
 

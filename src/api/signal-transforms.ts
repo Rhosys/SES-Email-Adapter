@@ -223,7 +223,6 @@ export function toApiSignal(signal: AnySignal, cdnBase: string): Result<Api.Sign
     case "invalid_template_function":
     case "auto_send_blocked":
     case "calendar_event":
-    case "calendar_invite_invalid":
     case "domain_misconfiguration":
       // These data shapes match API shapes directly (after DB type cleanup)
       return ok({

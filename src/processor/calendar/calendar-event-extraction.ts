@@ -9,7 +9,9 @@
 import type { Attachment } from "../../types/index.js";
 import type { Logger } from "../../logger.js";
 import { IcsParser, parseIcsEvents } from "./ics-parser.js";
-import type { CalendarEventRecord, CollapsedCalendarEvent } from "./ics-parser.js";
+import type { CalendarEventRecord, CollapsedCalendarEvent, IcsParseError } from "./ics-parser.js";
+import { ok, err } from "../../errors.js";
+import type { Result } from "../../errors.js";
 
 export interface ContentFetcher {
   getContent(s3Key: string): Promise<Uint8Array>;
@@ -17,7 +19,15 @@ export interface ContentFetcher {
 
 export interface InvalidCalendarAttachment {
   attachment: Attachment;
-  reason: string;
+  error: IcsParseError;
+}
+
+/** A calendar attachment's stored bytes could not be read. Unexpected: the attachment was written by the content sanitizer. */
+export interface CalendarAttachmentReadError {
+  kind: "calendar_attachment_read_failed";
+  attachment: Attachment;
+  message: string;
+  cause: Error;
 }
 
 export interface CalendarAttachmentExtractionResult {
@@ -45,9 +55,9 @@ export class CalendarExtractor {
    * Returns null when the signal has no calendar attachments at all — callers
    * use that to skip calendar processing entirely.
    */
-  async extract(attachments: Attachment[]): Promise<CalendarAttachmentExtractionResult | null> {
+  async extract(attachments: Attachment[]): Promise<Result<CalendarAttachmentExtractionResult | null, CalendarAttachmentReadError>> {
     const calendarAttachments = this.icsParser.findCalendarAttachments(attachments);
-    if (calendarAttachments.length === 0) return null;
+    if (calendarAttachments.length === 0) return ok(null);
 
     const records: CalendarEventRecord[] = [];
     const invalidAttachments: InvalidCalendarAttachment[] = [];
@@ -55,11 +65,17 @@ export class CalendarExtractor {
     for (const attachment of calendarAttachments) {
       this.logger.trackPoint("calendar_attachment_found", { filename: attachment.filename, mimeType: attachment.mimeType });
 
-      const icsBytes = await this.contentStore.getContent(attachment.s3Key);
+      let icsBytes: Uint8Array;
+      try {
+        icsBytes = await this.contentStore.getContent(attachment.s3Key);
+      } catch (e) {
+        const cause = e instanceof Error ? e : new Error(String(e));
+        return err({ kind: "calendar_attachment_read_failed", attachment, message: cause.message, cause });
+      }
       const parseResult = parseIcsEvents(new Uint8Array(icsBytes));
 
       if (parseResult.isErr()) {
-        invalidAttachments.push({ attachment, reason: parseResult.error.reason });
+        invalidAttachments.push({ attachment, error: parseResult.error });
         continue;
       }
 
@@ -69,6 +85,6 @@ export class CalendarExtractor {
     }
 
     const { collapsed } = this.icsParser.collapseCalendarEvents(records);
-    return { validEvents: collapsed, invalidAttachments };
+    return ok({ validEvents: collapsed, invalidAttachments });
   }
 }

@@ -47,10 +47,10 @@ import { isReplyTargetSafe } from "./reply-target-validator.js";
 import { BillingHandler } from "../billing/billing-handler.js";
 import type { HandlerRegistry } from "../workflow/registry.js";
 import { CalendarExtractor } from "./calendar/calendar-event-extraction.js";
-import type { CalendarAttachmentExtractionResult } from "./calendar/calendar-event-extraction.js";
+import type { CalendarAttachmentExtractionResult, CalendarAttachmentReadError } from "./calendar/calendar-event-extraction.js";
 import { buildCalendarSignalLookupId } from "./calendar/signal-lookup.js";
 import { CalendarForwarder } from "./calendar/calendar-forwarder.js";
-import type { CalendarMeetingData, CalendarInviteInvalidData } from "../types/calendar.js";
+import type { CalendarMeetingData } from "../types/calendar.js";
 import type { SchedulerClient } from "../scheduler/scheduler-client.js";
 import { RSVP_REMINDER_HOURS_BEFORE } from "../scheduler/rsvp-reminder.js";
 import { extractMsgId, buildSignalGsi3pk, extractFirstInReplyTo, extractReferencedOutboundMsgId } from "./message-id.js";
@@ -1093,7 +1093,11 @@ export class IncomingEmailProcessor {
 
           if (isEmailSignal(existing) && isInboundEmailSignalData(existing.data)) {
             const retryCalendarExtraction = await new CalendarExtractor(this.contentStore, this.logger).extract(existing.data.attachments ?? []);
-            const calendarResult = await this.processCalendarAttachment({ ...existing, data: existing.data }, thread, accountId, retryCalendarExtraction, existing.retentionDuration);
+            if (retryCalendarExtraction.isErr()) {
+              this.logCalendarAttachmentReadFailure(retryCalendarExtraction.error, { signal: existing, thread, msg, receiveCount, opts });
+              return err(dbError(retryCalendarExtraction.error.cause));
+            }
+            const calendarResult = await this.processCalendarAttachment({ ...existing, data: existing.data }, thread, accountId, retryCalendarExtraction.value, existing.retentionDuration);
             if (calendarResult.isErr()) return err(calendarResult.error);
           }
 
@@ -1737,7 +1741,12 @@ export class IncomingEmailProcessor {
     // write as every other label/field change, instead of a second updateThread call to
     // the same item right after. Deferred until past the block/quarantine short-circuits
     // above so a message that never reaches the thread never pays for the S3 fetch + parse.
-    const calendarExtraction = await new CalendarExtractor(this.contentStore, this.logger).extract(signalShell.data.attachments ?? []);
+    const calendarExtractionResult = await new CalendarExtractor(this.contentStore, this.logger).extract(signalShell.data.attachments ?? []);
+    if (calendarExtractionResult.isErr()) {
+      this.logCalendarAttachmentReadFailure(calendarExtractionResult.error, { signal: signalShell, thread, msg, receiveCount, opts });
+      return err(dbError(calendarExtractionResult.error.cause));
+    }
+    const calendarExtraction = calendarExtractionResult.value;
     if (calendarExtraction && calendarExtraction.validEvents.length > 0 && !thread.labels.includes("system:calendar")) {
       thread.labels = [...thread.labels, "system:calendar"];
     }
@@ -2014,44 +2023,21 @@ export class IncomingEmailProcessor {
    * system:calendar label could be folded into that one write instead of a second update
    * to the same item) and turns it into signals: creates one calendar signal per distinct
    * event (source: "signal", type: "calendar_event"), each with its own raw .ics stored as
-   * an S3 attachment, plus a calendar_invite_invalid signal per rejected attachment.
-   *
-   * A REPLY/COUNTER attachment with no matching invite in the same batch can't be
-   * turned into a full calendar_event on its own and is skipped (see
-   * `collapseCalendarEvents`); a REPLY/COUNTER alongside a matching invite instead
-   * updates that invite's attendee PARTSTAT.
+   * an S3 attachment. An attachment the parser rejects is logged and otherwise ignored: the user
+   * is never told about a broken invite, since there is nothing they can do about it.
    *
    * On unexpected crash: does NOT catch — lets the exception propagate so SQS retries naturally.
    */
+  /** The content sanitizer wrote this attachment, so failing to read it back is unexpected; the message is retried. */
+  private logCalendarAttachmentReadFailure(error: CalendarAttachmentReadError, context: Record<string, unknown>): void {
+    this.logger.error(`Calendar attachment could not be read (${error.kind}): ${error.message}`, { code: "processor.calendar.attachment_read_failed", ...context, attachment: error.attachment, error });
+  }
+
   private async processCalendarAttachment(signal: Signal<InboundEmailSignalData>, thread: Thread, accountId: string, extraction: CalendarAttachmentExtractionResult | null, retentionDuration?: RetentionDuration): Promise<Result<void, DbError>> {
     if (!extraction) return ok(undefined);
 
     for (const invalid of extraction.invalidAttachments) {
-      const invalidId = generateId("sgn-");
-      const invalidTimestamp = DateTime.utc().toISO()!;
-      const invalidSignal: Signal<CalendarInviteInvalidData> = {
-        id: invalidId,
-        signalLookupId: invalidId,
-        threadId: thread.id,
-        accountId,
-        source: "signal",
-        type: "calendar_invite_invalid",
-        status: "active",
-        labels: [],
-        createdAt: invalidTimestamp,
-        // Inherits the parent email's retention; saveSignal derives the ttl from it.
-        ...(retentionDuration !== undefined ? { retentionDuration } : {}),
-        data: {
-          reason: invalid.reason,
-          linkedSignalId: signal.id,
-        },
-      };
-      const saveInvalidResult = await this.threadDb.saveSignal(invalidSignal);
-      if (saveInvalidResult.isErr()) {
-        this.logger.warn("Failed to save calendar_invite_invalid signal — failing so the message is retried.", { code: "system_signal.write_failed", signal, thread, accountId, type: "calendar_invite_invalid", error: saveInvalidResult.error });
-        return err(saveInvalidResult.error);
-      }
-      this.logger.warn("Calendar attachment rejected by ICS parser.", { code: "processor.calendar.parse_rejected", signal, thread, reason: invalid.reason, filename: invalid.attachment.filename });
+      this.logger.warn(`Calendar attachment rejected by ICS parser (${invalid.error.type}): ${invalid.error.message}`, { code: "processor.calendar.parse_rejected", signal, thread, accountId, attachment: invalid.attachment, error: invalid.error });
     }
 
     let hasCalendarForward = signal.data.matchedRules?.some(r => r.actions.some(a => a.type === "forwardCalendarInvite")) ?? false;

@@ -21,9 +21,16 @@ export interface IcsEventsParseResult {
   rawIcsContent: string;
 }
 
+/** Why the parser refused an .ics. Every one is an expected outcome of hostile or broken input. */
+export type IcsParseErrorType = "file_too_large" | "malformed_ical" | "no_vevent" | "excessive_nesting" | "vtimezone_bomb" | "parse_timeout" | "parsed_data_too_large";
+
 export interface IcsParseError {
-  reason: string;
+  kind: "ics_parse_error";
+  type: IcsParseErrorType;
+  message: string;
 }
+
+const icsParseError = (type: IcsParseErrorType, message: string): IcsParseError => ({ kind: "ics_parse_error", type, message });
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -143,7 +150,7 @@ interface ParsedVCalendar {
 function parseVCalendar(icsBytes: Uint8Array): Result<ParsedVCalendar, IcsParseError> {
   // --- Size limit ---
   if (icsBytes.byteLength > MAX_FILE_SIZE) {
-    return err({ reason: "File exceeds 1 MB size limit" });
+    return err(icsParseError("file_too_large", "File exceeds 1 MB size limit"));
   }
 
   const rawIcsContent = new TextDecoder().decode(icsBytes);
@@ -155,19 +162,19 @@ function parseVCalendar(icsBytes: Uint8Array): Result<ParsedVCalendar, IcsParseE
     jCalData = ICAL.parse(rawIcsContent);
   } catch (e) {
     const message = e instanceof Error ? e.message : "unknown parse error";
-    return err({ reason: `Malformed iCal structure: ${message}` });
+    return err(icsParseError("malformed_ical", `Malformed iCal structure: ${message}`));
   }
 
   if (Date.now() - startTime > PARSE_TIMEOUT_MS) {
-    return err({ reason: "Parse timeout exceeded 5 seconds" });
+    return err(icsParseError("parse_timeout", "Parse timeout exceeded 5 seconds"));
   }
 
   // --- Nesting depth check ---
   if (!Array.isArray(jCalData) || jCalData.length < 3) {
-    return err({ reason: "Malformed iCal structure: invalid jCal data" });
+    return err(icsParseError("malformed_ical", "Malformed iCal structure: invalid jCal data"));
   }
   if (!checkNestingDepth(jCalData as unknown[], 1)) {
-    return err({ reason: "Excessive nesting depth" });
+    return err(icsParseError("excessive_nesting", "Excessive nesting depth"));
   }
 
   const vcalendar = new ICAL.Component(jCalData as unknown[]);
@@ -175,7 +182,7 @@ function parseVCalendar(icsBytes: Uint8Array): Result<ParsedVCalendar, IcsParseE
   // --- VTIMEZONE bomb check ---
   const vtimezones = vcalendar.getAllSubcomponents("vtimezone");
   if (vtimezones.length > MAX_VTIMEZONE_COMPONENTS) {
-    return err({ reason: "Suspected VTIMEZONE bomb" });
+    return err(icsParseError("vtimezone_bomb", "Suspected VTIMEZONE bomb"));
   }
 
   // --- Strip all VALARM components ---
@@ -325,7 +332,7 @@ export function parseIcs(icsBytes: Uint8Array): Result<IcsParseResult, IcsParseE
 
   const vevent = vcalendar.getFirstSubcomponent("vevent");
   if (!vevent) {
-    return err({ reason: "Malformed iCal structure: no VEVENT component found" });
+    return err(icsParseError("no_vevent", "Malformed iCal structure: no VEVENT component found"));
   }
 
   const calendarData = buildEventData(vevent, method);
@@ -333,12 +340,12 @@ export function parseIcs(icsBytes: Uint8Array): Result<IcsParseResult, IcsParseE
   // --- Output size limit ---
   const serialized = JSON.stringify(calendarData);
   if (Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_SIZE) {
-    return err({ reason: "Parsed calendar data exceeds 100 KB limit" });
+    return err(icsParseError("parsed_data_too_large", "Parsed calendar data exceeds 100 KB limit"));
   }
 
   // --- Post-parse timeout check ---
   if (Date.now() - startTime > PARSE_TIMEOUT_MS) {
-    return err({ reason: "Parse timeout exceeded 5 seconds" });
+    return err(icsParseError("parse_timeout", "Parse timeout exceeded 5 seconds"));
   }
 
   return ok({ calendarData, rawIcsContent });
@@ -359,7 +366,7 @@ export function parseIcsEvents(icsBytes: Uint8Array): Result<IcsEventsParseResul
 
   const vevents = vcalendar.getAllSubcomponents("vevent");
   if (vevents.length === 0) {
-    return err({ reason: "Malformed iCal structure: no VEVENT component found" });
+    return err(icsParseError("no_vevent", "Malformed iCal structure: no VEVENT component found"));
   }
 
   const events = vevents.map((vevent) => buildEventData(vevent, method));
@@ -367,12 +374,12 @@ export function parseIcsEvents(icsBytes: Uint8Array): Result<IcsEventsParseResul
   // --- Output size limit ---
   const serialized = JSON.stringify(events);
   if (Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_SIZE) {
-    return err({ reason: "Parsed calendar data exceeds 100 KB limit" });
+    return err(icsParseError("parsed_data_too_large", "Parsed calendar data exceeds 100 KB limit"));
   }
 
   // --- Post-parse timeout check ---
   if (Date.now() - startTime > PARSE_TIMEOUT_MS) {
-    return err({ reason: "Parse timeout exceeded 5 seconds" });
+    return err(icsParseError("parse_timeout", "Parse timeout exceeded 5 seconds"));
   }
 
   return ok({ events, rawIcsContent });

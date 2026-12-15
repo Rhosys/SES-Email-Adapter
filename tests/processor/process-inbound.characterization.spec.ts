@@ -2038,16 +2038,34 @@ describe("processInbound — calendar attachments", () => {
     expect(calendar.data).toMatchObject({ sequence: 0, method: "REQUEST" });
   });
 
-  it("saves a calendar_invite_invalid signal and warns when the attachment does not parse", async () => {
+  it("on an attachment the parser rejects, logs a WARN naming the failure type with full context, stores nothing for it, and completes", async () => {
     const h = makeHarness();
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
     h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode("not an ics file"));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
-    const invalid = h.threadDb.saveSignal.mock.calls.map(c => c[0]).find(s => s.type === "calendar_invite_invalid");
-    expect(invalid).toMatchObject({ data: { linkedSignalId: onlySavedEmailSignal(h).id } });
-    expect(logCodes(h, "warn")).toContain("processor.calendar.parse_rejected");
+    expect(h.threadDb.saveSignal.mock.calls.map(c => c[0].type)).toEqual(["email"]);
+    expect(h.threadDb.saveCalendarEventSignal).not.toHaveBeenCalled();
+    const warning = h.logger.calls.find(c => c.method === "warn" && c.context?.["code"] === "processor.calendar.parse_rejected");
+    expect(warning?.message).toContain("malformed_ical");
+    expect(warning?.context).toMatchObject({ attachment: ICS_ATTACHMENT, error: { kind: "ics_parse_error", type: "malformed_ical" } });
+    expect(warning?.context).toHaveProperty("signal");
+    expect(warning?.context).toHaveProperty("thread");
     expect(h.threadDb.createThread.mock.calls[0]![0].labels).not.toContain("system:calendar");
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("when an attachment cannot be read, logs an ERROR naming the failure with full context and fails the message", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockRejectedValue(new Error("NoSuchKey"));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
+    const failure = h.logger.calls.find(c => c.method === "error" && c.context?.["code"] === "processor.calendar.attachment_read_failed");
+    expect(failure?.message).toContain("NoSuchKey");
+    expect(failure?.context).toMatchObject({ attachment: ICS_ATTACHMENT });
+    expect(failure?.context).toHaveProperty("error");
+    expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
   });
 
   it("fails with a WARN and stops before Aurora and dispatch when the calendar_event save fails", async () => {
@@ -2060,18 +2078,6 @@ describe("processInbound — calendar attachments", () => {
     const warning = h.logger.calls.find(c => c.method === "warn" && c.context?.["code"] === "system_signal.write_failed");
     expect(warning?.context).toMatchObject({ type: "calendar_event", accountId: ACCOUNT_ID });
     expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
-    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
-  });
-
-  it("fails with a WARN and stops before Aurora and dispatch when the calendar_invite_invalid save fails", async () => {
-    const h = makeHarness();
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
-    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode("not an ics file"));
-    h.threadDb.saveSignal.mockImplementation(async (s) => s.type === "calendar_invite_invalid" ? err(dbError("signal table down")) : ok(undefined));
-    const result = await run(h);
-    expect(result.isErr() && result.error.kind).toBe("db_error");
-    const warning = h.logger.calls.find(c => c.method === "warn" && c.context?.["code"] === "system_signal.write_failed");
-    expect(warning?.context).toMatchObject({ type: "calendar_invite_invalid", accountId: ACCOUNT_ID });
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
   });
 
