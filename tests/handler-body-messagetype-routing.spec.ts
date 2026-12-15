@@ -13,7 +13,7 @@ process.env["SES_CONFIGURATION_SET_ARN"] = "arn:aws:ses:eu-west-1:123456789012:c
 // ---------------------------------------------------------------------------
 
 const mockFollowupProcess = vi.fn();
-const mockRsvpReminderProcess = vi.fn();
+const mockCalendarReminderProcess = vi.fn();
 const mockDigestDispatch = vi.fn();
 const mockEmxDispatch = vi.fn();
 
@@ -21,8 +21,8 @@ vi.mock("../src/scheduler/followup-handler.js", () => ({
   FollowupHandler: vi.fn().mockImplementation(() => ({ process: mockFollowupProcess })),
 }));
 
-vi.mock("../src/scheduler/rsvp-reminder-handler.js", () => ({
-  RsvpReminderHandler: vi.fn().mockImplementation(() => ({ process: mockRsvpReminderProcess })),
+vi.mock("../src/scheduler/calendar-reminder-handler.js", () => ({
+  CalendarReminderHandler: vi.fn().mockImplementation(() => ({ process: mockCalendarReminderProcess })),
 }));
 
 vi.mock("../src/digest/digest-dispatcher.js", () => ({
@@ -286,15 +286,25 @@ describe("Handler: body.sqsMessageAttributeMessageType fallback routing (EventBr
     expect(result.batchItemFailures).toHaveLength(0);
   });
 
-  it("routes body.sqsMessageAttributeMessageType 'rsvp_reminder' to RsvpReminderHandler.process()", async () => {
-    const body = { sqsMessageAttributeMessageType: "rsvp_reminder", accountId: "acc-123", calendarSignalId: "sig-456", threadId: "arc-789" };
-    mockRsvpReminderProcess.mockResolvedValue(ok(undefined));
+  it.each(["rsvp_reminder", "calendar_day_of_reminder"])("routes body.sqsMessageAttributeMessageType '%s' to CalendarReminderHandler.process()", async (purpose) => {
+    const body = { sqsMessageAttributeMessageType: purpose, accountId: "acc-123", signalLookupId: "sgn-meeting", sortKey: "000000#REQUEST#~", threadId: "arc-789" };
+    mockCalendarReminderProcess.mockResolvedValue(ok(undefined));
 
     const event = makeSqsEvent([makeSchedulerSqsRecord(body)]);
     const result = await handler(event, dummyContext) as { batchItemFailures: Array<{ itemIdentifier: string }> };
 
-    expect(mockRsvpReminderProcess).toHaveBeenCalledOnce();
-    expect(mockRsvpReminderProcess).toHaveBeenCalledWith(body);
+    expect(mockCalendarReminderProcess).toHaveBeenCalledOnce();
+    expect(mockCalendarReminderProcess).toHaveBeenCalledWith(body);
+    expect(result.batchItemFailures).toHaveLength(0);
+  });
+
+  it("drops a calendar reminder without its calendar event signal's keys and logs ERROR", async () => {
+    const body = { sqsMessageAttributeMessageType: "rsvp_reminder", accountId: "acc-123", threadId: "arc-789" };
+
+    const event = makeSqsEvent([makeSchedulerSqsRecord(body)]);
+    const result = await handler(event, dummyContext) as { batchItemFailures: Array<{ itemIdentifier: string }> };
+
+    expect(mockCalendarReminderProcess).not.toHaveBeenCalled();
     expect(result.batchItemFailures).toHaveLength(0);
   });
 

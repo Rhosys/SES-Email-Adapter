@@ -79,7 +79,7 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
   public readonly reindexWorker = notWired<HandlerDependencies['reindexWorker']>('reindexWorker');
   public readonly draftSendWorker = notWired<HandlerDependencies['draftSendWorker']>('draftSendWorker');
   public readonly followupHandler = notWired<HandlerDependencies['followupHandler']>('followupHandler');
-  public readonly rsvpReminderHandler = notWired<HandlerDependencies['rsvpReminderHandler']>('rsvpReminderHandler');
+  public readonly calendarReminderHandler = notWired<HandlerDependencies['calendarReminderHandler']>('calendarReminderHandler');
   public readonly digestDispatcher = notWired<HandlerDependencies['digestDispatcher']>('digestDispatcher');
   public readonly digestWorker = notWired<HandlerDependencies['digestWorker']>('digestWorker');
   public readonly sesFeedbackProcessor = notWired<HandlerDependencies['sesFeedbackProcessor']>('sesFeedbackProcessor');

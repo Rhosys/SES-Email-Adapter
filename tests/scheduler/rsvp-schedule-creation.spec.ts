@@ -91,10 +91,14 @@ function makeContentSanitizer(): ContentSanitizerClient {
 function makeSchedulerClientMock(): { [K in keyof SchedulerClient]: ReturnType<typeof vi.fn> } {
   return {
     createFollowupSchedule: vi.fn().mockResolvedValue(ok(undefined)),
-    createRsvpReminderSchedule: vi.fn().mockResolvedValue(ok(undefined)),
+    createCalendarReminderSchedule: vi.fn().mockResolvedValue(ok(undefined)),
     deleteFollowup: vi.fn().mockResolvedValue(ok(undefined)),
     getSchedule: vi.fn().mockResolvedValue(ok(null)),
   };
+}
+
+function rsvpReminderCalls(schedulerClient: ReturnType<typeof makeSchedulerClientMock>) {
+  return schedulerClient.createCalendarReminderSchedule.mock.calls.filter(c => c[0].purpose === "rsvp_reminder");
 }
 
 function makeArcMatcher(): ThreadMatcherPort {
@@ -210,14 +214,14 @@ describe("Feature: calendar-rsvp-reminder, Property 1: RSVP schedule creation gu
 
   describe("method=REQUEST with startTime >24h from now → creates RSVP schedule", () => {
     const CREATES_CASES = [
-      { label: "exactly 24h + 1s ahead", now: "2025-06-10T12:00:00Z", startTime: "20250611T120001Z", expectedFireAt: "2025-06-10T12:00:01.000Z", expectedSuffix: "rsvp.20250611" },
-      { label: "far future (30 days)", now: "2025-01-10T12:00:00Z", startTime: "20250209T140000Z", expectedFireAt: "2025-02-08T14:00:00.000Z", expectedSuffix: "rsvp.20250209" },
-      { label: "midnight UTC crossing (event at 00:30 next day)", now: "2025-03-10T00:00:00Z", startTime: "20250311T003000Z", expectedFireAt: "2025-03-10T00:30:00.000Z", expectedSuffix: "rsvp.20250311" },
-      { label: "event on Dec 31 (year boundary)", now: "2025-12-29T08:00:00Z", startTime: "20251231T120000Z", expectedFireAt: "2025-12-30T12:00:00.000Z", expectedSuffix: "rsvp.20251231" },
-      { label: "event on Jan 1 next year", now: "2025-12-30T08:00:00Z", startTime: "20260101T120000Z", expectedFireAt: "2025-12-31T12:00:00.000Z", expectedSuffix: "rsvp.20260101" },
+      { label: "exactly 24h + 1s ahead", now: "2025-06-10T12:00:00Z", startTime: "20250611T120001Z", expectedFireAt: "2025-06-10T12:00:01.000Z" },
+      { label: "far future (30 days)", now: "2025-01-10T12:00:00Z", startTime: "20250209T140000Z", expectedFireAt: "2025-02-08T14:00:00.000Z" },
+      { label: "midnight UTC crossing (event at 00:30 next day)", now: "2025-03-10T00:00:00Z", startTime: "20250311T003000Z", expectedFireAt: "2025-03-10T00:30:00.000Z" },
+      { label: "event on Dec 31 (year boundary)", now: "2025-12-29T08:00:00Z", startTime: "20251231T120000Z", expectedFireAt: "2025-12-30T12:00:00.000Z" },
+      { label: "event on Jan 1 next year", now: "2025-12-30T08:00:00Z", startTime: "20260101T120000Z", expectedFireAt: "2025-12-31T12:00:00.000Z" },
     ];
 
-    it.each(CREATES_CASES)("$label → fireAt=$expectedFireAt, suffix=$expectedSuffix", async ({ now, startTime, expectedFireAt, expectedSuffix }) => {
+    it.each(CREATES_CASES)("$label → fireAt=$expectedFireAt", async ({ now, startTime, expectedFireAt }) => {
       vi.setSystemTime(new Date(now));
 
       const schedulerClient = makeSchedulerClientMock();
@@ -226,13 +230,11 @@ describe("Feature: calendar-rsvp-reminder, Property 1: RSVP schedule creation gu
       const result = await processor.processInbound(makeMessage(`msg-rsvp-create-${startTime}`), 1);
       expect(result.isOk(), `processInbound failed: ${result.isErr() ? (result.error as { message?: string }).message ?? result.error.kind : ""}`).toBe(true);
 
-      // Find the RSVP schedule creation call (suffix starts with "rsvp.")
-      const rsvpCalls = schedulerClient.createRsvpReminderSchedule.mock.calls;
+      const rsvpCalls = rsvpReminderCalls(schedulerClient);
       expect(rsvpCalls).toHaveLength(1);
 
       const call = rsvpCalls[0]![0];
       expect(call.fireAt).toBe(expectedFireAt);
-      expect(call.suffix).toBe(expectedSuffix);
       expect(call.accountId).toBe(TEST_ACCOUNT_ID);
     });
   });
@@ -260,7 +262,7 @@ describe("Feature: calendar-rsvp-reminder, Property 1: RSVP schedule creation gu
       await processor.processInbound(makeMessage(`msg-rsvp-skip-${startTime}`), 1);
 
       // No RSVP schedule call (may still have day-of calendar schedule)
-      const rsvpCalls = schedulerClient.createRsvpReminderSchedule.mock.calls;
+      const rsvpCalls = rsvpReminderCalls(schedulerClient);
       expect(rsvpCalls).toHaveLength(0);
     });
   });
@@ -287,7 +289,7 @@ describe("Feature: calendar-rsvp-reminder, Property 1: RSVP schedule creation gu
 
       await processor.processInbound(makeMessage(`msg-rsvp-method-${method}`), 1);
 
-      const rsvpCalls = schedulerClient.createRsvpReminderSchedule.mock.calls;
+      const rsvpCalls = rsvpReminderCalls(schedulerClient);
       expect(rsvpCalls).toHaveLength(0);
     });
   });
@@ -310,7 +312,7 @@ describe("Feature: calendar-rsvp-reminder, Property 1: RSVP schedule creation gu
 
       await processor.processInbound(makeMessage(`msg-rsvp-case-${method}`), 1);
 
-      const rsvpCalls = schedulerClient.createRsvpReminderSchedule.mock.calls;
+      const rsvpCalls = rsvpReminderCalls(schedulerClient);
       expect(rsvpCalls).toHaveLength(1);
     });
   });
@@ -344,44 +346,11 @@ describe("Feature: calendar-rsvp-reminder, Property 1: RSVP schedule creation gu
 
       await processor.processInbound(makeMessage("msg-rsvp-no-dtstart"), 1);
 
-      const rsvpCalls = schedulerClient.createRsvpReminderSchedule.mock.calls;
+      const rsvpCalls = rsvpReminderCalls(schedulerClient);
       expect(rsvpCalls).toHaveLength(0);
 
-      const warnLogs = mockLogger.calls.filter(c => c.method === "warn" && c.context?.code === "processor.calendar.rsvp_missing_start_time");
+      const warnLogs = mockLogger.calls.filter(c => c.method === "warn" && c.context?.code === "processor.calendar.invalid_start_time");
       expect(warnLogs).toHaveLength(1);
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // Suffix format: rsvp.YYYYMMDD in UTC
-  // Validates: Requirement 1.4
-  // -------------------------------------------------------------------------
-
-  describe("suffix is rsvp.YYYYMMDD using UTC date of event start", () => {
-    it("event at 01:00 UTC Jan 1 → suffix uses Jan 1 (not Dec 31)", async () => {
-      vi.setSystemTime(new Date("2024-12-29T12:00:00Z"));
-
-      const schedulerClient = makeSchedulerClientMock();
-      const processor = buildProcessor({ mockLogger, schedulerClient, icsContent: makeIcsContent("20250101T010000Z", "REQUEST") });
-
-      await processor.processInbound(makeMessage("msg-rsvp-suffix-utc"), 1);
-
-      const rsvpCalls = schedulerClient.createRsvpReminderSchedule.mock.calls;
-      expect(rsvpCalls).toHaveLength(1);
-      expect(rsvpCalls[0]![0].suffix).toBe("rsvp.20250101");
-    });
-
-    it("event at 23:59 UTC → suffix uses same day", async () => {
-      vi.setSystemTime(new Date("2025-06-01T08:00:00Z"));
-
-      const schedulerClient = makeSchedulerClientMock();
-      const processor = buildProcessor({ mockLogger, schedulerClient, icsContent: makeIcsContent("20250615T235900Z", "REQUEST") });
-
-      await processor.processInbound(makeMessage("msg-rsvp-suffix-eod"), 1);
-
-      const rsvpCalls = schedulerClient.createRsvpReminderSchedule.mock.calls;
-      expect(rsvpCalls).toHaveLength(1);
-      expect(rsvpCalls[0]![0].suffix).toBe("rsvp.20250615");
     });
   });
 });

@@ -6,7 +6,7 @@ import { isStepFunctionTaskEvent } from "./onboarding/types.js";
 import type { InboundSignalMessage, SideEffectPayload } from "./processor/incoming-email-processor.js";
 import type { SESMessage, SESReceiptS3Action } from "aws-lambda";
 import type { FollowupMessage } from "./scheduler/followup-handler.js";
-import type { RsvpReminderMessage } from "./scheduler/rsvp-reminder.js";
+import type { CalendarReminderMessage } from "./scheduler/calendar-reminder.js";
 import type { IDigestSendMessage } from "./digest/digest-worker.js";
 import type { ReindexSegmentMessage } from "./jobs/reindex/reindex-dispatcher.js";
 import type { DraftSendPayload } from "./processor/draft-send-dispatcher.js";
@@ -16,7 +16,7 @@ import type { Logger } from "./logger.js";
 import { isRsvpReplyAddress } from "./processor/inbound-router.js";
 import type { WsClientFrame, WsConnectedFrame } from "./notifier/types.js";
 
-const [MSG_TYPE_REINDEX, MSG_TYPE_SIDE_EFFECT, MSG_TYPE_DRAFT_SEND, MSG_TYPE_SIGNAL_FOLLOWUP, MSG_TYPE_RSVP_REMINDER, MSG_TYPE_DIGEST_DISPATCH, MSG_TYPE_DIGEST_SEND, MSG_TYPE_EMX_INBOUND, MSG_TYPE_EMX_DISPATCH, MSG_TYPE_EMX_IDLE] = SQS_MESSAGE_TYPES;
+const [MSG_TYPE_REINDEX, MSG_TYPE_SIDE_EFFECT, MSG_TYPE_DRAFT_SEND, MSG_TYPE_SIGNAL_FOLLOWUP, MSG_TYPE_RSVP_REMINDER, MSG_TYPE_DIGEST_DISPATCH, MSG_TYPE_DIGEST_SEND, MSG_TYPE_EMX_INBOUND, MSG_TYPE_EMX_DISPATCH, MSG_TYPE_EMX_IDLE, MSG_TYPE_CALENDAR_DAY_OF_REMINDER] = SQS_MESSAGE_TYPES;
 // Not a retry limit: the signals queue has no redrive policy/DLQ, so a failing message is
 // redelivered until its 14-day retention expires. Past this receive count the failure is
 // logged at ERROR instead of INFO, because it is clearly not a transient problem.
@@ -79,7 +79,7 @@ type HttpAuthorizerResponse = {
 // ---------------------------------------------------------------------------
 
 export function createHandler(root: HandlerDependencies) {
-  const { logger, processor, rsvpProcessor, mailDomain, onboardingHandler, domainHealthJob, healthcheckJob, reindexWorker, draftSendWorker, followupHandler, rsvpReminderHandler, digestDispatcher, digestWorker, sesFeedbackProcessor, authService, deviceStore, emxInboundWorker, emxDispatchWorker, emxIdleWorker, wsDeliverer, app } = root;
+  const { logger, processor, rsvpProcessor, mailDomain, onboardingHandler, domainHealthJob, healthcheckJob, reindexWorker, draftSendWorker, followupHandler, calendarReminderHandler, digestDispatcher, digestWorker, sesFeedbackProcessor, authService, deviceStore, emxInboundWorker, emxDispatchWorker, emxIdleWorker, wsDeliverer, app } = root;
 
   // ---------------------------------------------------------------------------
   // Lambda entry point
@@ -266,13 +266,13 @@ export function createHandler(root: HandlerDependencies) {
       return followupHandler.process(message);
     }
 
-    if (messageType === MSG_TYPE_RSVP_REMINDER) {
-      const message = body as RsvpReminderMessage;
-      if (!message.accountId || !message.calendarSignalId || !message.threadId) {
-        logger.error("Malformed rsvp_reminder payload — missing required fields. Dropping message.", { code: "handler.sqs.malformed_rsvp_reminder", sqsMessageId });
+    if (messageType === MSG_TYPE_RSVP_REMINDER || messageType === MSG_TYPE_CALENDAR_DAY_OF_REMINDER) {
+      const message = body as CalendarReminderMessage;
+      if (!message.accountId || !message.signalLookupId || !message.sortKey || !message.threadId) {
+        logger.error(`Malformed ${messageType} payload — missing required fields. Dropping message.`, { code: "handler.sqs.malformed_calendar_reminder", sqsMessageId, messageType, body });
         return ok(undefined);
       }
-      return rsvpReminderHandler.process(message);
+      return calendarReminderHandler.process(message);
     }
 
     if (messageType === MSG_TYPE_DIGEST_DISPATCH) {

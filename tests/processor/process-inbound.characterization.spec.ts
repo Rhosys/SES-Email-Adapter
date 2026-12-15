@@ -220,12 +220,12 @@ function makeRule(id: string, actions: RuleAction[]): Rule {
   return { id, accountId: ACCOUNT_ID, name: `Rule ${id}`, condition: "{}", actions, status: "enabled", priorityOrder: 1000, createdAt: "2024-01-01T00:00:00Z", updatedAt: "2024-01-01T00:00:00Z" };
 }
 
-function makeIcs(eventDate = "20240120"): string {
+function makeIcs(eventDate = "20240120", method = "REQUEST"): string {
   return [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
     "PRODID:-//Test//Test//EN",
-    "METHOD:REQUEST",
+    `METHOD:${method}`,
     "BEGIN:VEVENT",
     `DTSTART:${eventDate}T100000Z`,
     `DTEND:${eventDate}T110000Z`,
@@ -336,7 +336,7 @@ function makeHarness(): Harness {
   retentionService.applyPlanRetention.mockResolvedValue({ s3Key: S3_KEY });
   sqsDispatcher.sendMessage.mockResolvedValue(ok(undefined));
   schedulerClient.createFollowupSchedule.mockResolvedValue(ok(undefined));
-  schedulerClient.createRsvpReminderSchedule.mockResolvedValue(ok(undefined));
+  schedulerClient.createCalendarReminderSchedule.mockResolvedValue(ok(undefined));
 
   const processor = new IncomingEmailProcessor({
     threadDb,
@@ -2081,21 +2081,57 @@ describe("processInbound — calendar attachments", () => {
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["day-of reminder", "createFollowupSchedule", "processor.calendar.schedule_failed"],
-    ["RSVP reminder", "createRsvpReminderSchedule", "processor.calendar.rsvp_schedule_failed"],
-  ] as const)("logs a WARN with the cause and still completes when the %s schedule cannot be created", async (_name, failingMethod, code) => {
+  it.each(["calendar_day_of_reminder", "rsvp_reminder"] as const)("logs a WARN with the cause and still completes when the %s schedule cannot be created", async (failingPurpose) => {
     const h = makeHarness();
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
     h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs("20990120")));
-    h.schedulerClient[failingMethod].mockResolvedValue(err(dbError("scheduler throttled")));
+    h.schedulerClient.createCalendarReminderSchedule.mockImplementation(async (params) => params.purpose === failingPurpose ? err(dbError("scheduler throttled")) : ok(undefined));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
-    expect(h.schedulerClient.createFollowupSchedule).toHaveBeenCalledTimes(1);
-    expect(h.schedulerClient.createRsvpReminderSchedule).toHaveBeenCalledTimes(1);
-    const failure = h.logger.calls.find(c => c.method === "warn" && c.context?.["code"] === code);
-    expect(failure?.context).toMatchObject({ calendarSignalId: h.threadDb.saveCalendarEventSignal.mock.calls[0]![0].id, fireAt: expect.any(String), error: expect.objectContaining({ message: "scheduler throttled" }) });
+    expect(h.schedulerClient.createCalendarReminderSchedule.mock.calls.map(c => c[0].purpose).sort()).toEqual(["calendar_day_of_reminder", "rsvp_reminder"]);
+    const calendar = h.threadDb.saveCalendarEventSignal.mock.calls[0]![0];
+    const failure = h.logger.calls.find(c => c.method === "warn" && c.context?.["code"] === "processor.calendar.schedule_failed");
+    expect(failure?.message).toContain(failingPurpose);
+    expect(failure?.message).toContain("scheduler throttled");
+    expect(failure?.context).toMatchObject({ purpose: failingPurpose, calendarSignal: calendar, fireAt: expect.any(String), error: expect.objectContaining({ message: "scheduler throttled" }) });
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { method: "REQUEST", purposes: ["calendar_day_of_reminder", "rsvp_reminder"] },
+    { method: "PUBLISH", purposes: ["calendar_day_of_reminder"] },
+    { method: "CANCEL", purposes: [] },
+  ])("a future $method creates the $purposes reminder schedules, keyed by the calendar event signal's DynamoDB keys", async ({ method, purposes }) => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs("20990120", method)));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const calendar = h.threadDb.saveCalendarEventSignal.mock.calls[0]![0];
+    const calls = h.schedulerClient.createCalendarReminderSchedule.mock.calls.map(c => c[0]);
+    expect(calls.map(c => c.purpose).sort()).toEqual(purposes);
+    for (const call of calls) {
+      expect(call).toMatchObject({ accountId: ACCOUNT_ID, threadId: calendar.threadId, signalLookupId: calendar.signalLookupId, sortKey: `000000#${method}#~` });
+    }
+  });
+
+  it("fires the day-of reminder at 08:00 UTC on the start date and the RSVP reminder 24 hours before the start", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs("20990120")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    const fireAtByPurpose = Object.fromEntries(h.schedulerClient.createCalendarReminderSchedule.mock.calls.map(c => [c[0].purpose, c[0].fireAt]));
+    expect(fireAtByPurpose).toEqual({ calendar_day_of_reminder: "2099-01-20T08:00:00.000Z", rsvp_reminder: "2099-01-19T10:00:00.000Z" });
+  });
+
+  it("creates no reminder schedule for a meeting that has already started", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
+    h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs("20200120")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(h.schedulerClient.createCalendarReminderSchedule).not.toHaveBeenCalled();
   });
 
   it("on retry after a failed calendar_event save, writes the calendar event for the already-saved email and completes", async () => {

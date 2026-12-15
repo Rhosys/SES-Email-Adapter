@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { buildScheduleName } from "../../src/scheduler/schedule-name.js";
+import { createHash } from "node:crypto";
+import { buildCalendarScheduleName, buildScheduleName } from "../../src/scheduler/schedule-name.js";
 
 /**
  * Property 1: Schedule name is always valid
@@ -103,5 +104,35 @@ describe("buildScheduleName — passthrough when within limit", () => {
     const result = buildScheduleName("acc-1234", "sgn-5678", suffix);
     expect(result).not.toBe(`acc-1234.sgn-5678.${suffix}`);
     expect(result.length).toBeLessThanOrEqual(MAX_LENGTH);
+  });
+});
+
+describe("buildCalendarScheduleName", () => {
+  const ACCOUNT_ID = "acc-abcdefghij123";
+  const LOOKUP_ID = "sgn-4vJ9nR2kQ8wE5tY7uI1oP3aS6dF8gH0jK2lZ4xC6vB8nM1qW3eR5tY7uI9oP1xyz";
+  const SORT_KEY = "000001#REQUEST#~";
+
+  it("is {accountId}.{base64url(sha256(signalLookupId \\0 sortKey \\0 purpose))}", () => {
+    const hash = createHash("sha256").update(`${LOOKUP_ID}\0${SORT_KEY}\0rsvp_reminder`).digest("base64url");
+    expect(buildCalendarScheduleName(ACCOUNT_ID, LOOKUP_ID, SORT_KEY, "rsvp_reminder")).toBe(`${ACCOUNT_ID}.${hash}`);
+  });
+
+  it("fits Amazon EventBridge Scheduler's 64-character [0-9a-zA-Z-_.]+ limit for a real account id", () => {
+    const name = buildCalendarScheduleName(ACCOUNT_ID, LOOKUP_ID, SORT_KEY, "calendar_day_of_reminder");
+    expect(name.length).toBeLessThanOrEqual(MAX_LENGTH);
+    expect(name).toMatch(VALID_PATTERN);
+  });
+
+  it("is the same on every delivery of the same calendar event signal", () => {
+    expect(buildCalendarScheduleName(ACCOUNT_ID, LOOKUP_ID, SORT_KEY, "rsvp_reminder")).toBe(buildCalendarScheduleName(ACCOUNT_ID, LOOKUP_ID, SORT_KEY, "rsvp_reminder"));
+  });
+
+  it.each([
+    { label: "another purpose", accountId: ACCOUNT_ID, lookupId: LOOKUP_ID, sortKey: SORT_KEY, purpose: "calendar_day_of_reminder" as const },
+    { label: "another calendar event signal of the meeting", accountId: ACCOUNT_ID, lookupId: LOOKUP_ID, sortKey: "000002#REQUEST#~", purpose: "rsvp_reminder" as const },
+    { label: "another meeting", accountId: ACCOUNT_ID, lookupId: "sgn-other", sortKey: SORT_KEY, purpose: "rsvp_reminder" as const },
+    { label: "another account", accountId: "acc-zzzzzzzzzz999", lookupId: LOOKUP_ID, sortKey: SORT_KEY, purpose: "rsvp_reminder" as const },
+  ])("differs for $label", ({ accountId, lookupId, sortKey, purpose }) => {
+    expect(buildCalendarScheduleName(accountId, lookupId, sortKey, purpose)).not.toBe(buildCalendarScheduleName(ACCOUNT_ID, LOOKUP_ID, SORT_KEY, "rsvp_reminder"));
   });
 });

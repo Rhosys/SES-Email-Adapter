@@ -3,11 +3,14 @@ import { mockClient } from "aws-sdk-client-mock";
 import {
   SchedulerClient as AwsSchedulerClient,
   CreateScheduleCommand,
+  UpdateScheduleCommand,
   DeleteScheduleCommand,
   GetScheduleCommand,
+  ConflictException,
   ResourceNotFoundException,
 } from "@aws-sdk/client-scheduler";
 import { EventBridgeSchedulerClient } from "../../src/scheduler/scheduler-client.js";
+import { buildCalendarScheduleName } from "../../src/scheduler/schedule-name.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 
 const schedulerMock = mockClient(AwsSchedulerClient);
@@ -131,31 +134,40 @@ describe("EventBridgeSchedulerClient", () => {
     });
   });
 
-  describe("createRsvpReminderSchedule", () => {
-    it("target input carries calendarSignalId, keyed on the calendar signal", async () => {
+  describe("createCalendarReminderSchedule", () => {
+    it.each(["rsvp_reminder", "calendar_day_of_reminder"] as const)("%s: named for the calendar event signal and purpose, and its message names the calendar event signal by its DynamoDB keys", async (purpose) => {
       schedulerMock.on(CreateScheduleCommand).resolves({});
 
-      const result = await client.createRsvpReminderSchedule({
+      const result = await client.createCalendarReminderSchedule({
+        purpose,
         accountId: "acc-123",
         threadId: "arc-789",
-        calendarSignalId: "sgn-cal-evt-001",
+        signalLookupId: "sgn-meeting",
+        sortKey: "000001#REQUEST#~",
         fireAt: "2025-08-01T10:00:00Z",
-        suffix: "rsvp.20250802",
       });
 
       expect(result.isOk()).toBe(true);
-
-      const calls = schedulerMock.commandCalls(CreateScheduleCommand);
-      expect(calls).toHaveLength(1);
-      // Schedule name is keyed on the calendar signal, not the thread.
-      expect(calls[0]!.args[0].input.Name).toBe("acc-123.sgn-cal-evt-001.rsvp.20250802");
-      const targetInput = JSON.parse(calls[0]!.args[0].input.Target!.Input!);
-      expect(targetInput).toEqual({
-        sqsMessageAttributeMessageType: "rsvp_reminder",
+      const input = schedulerMock.commandCalls(CreateScheduleCommand)[0]!.args[0].input;
+      expect(input.Name).toBe(buildCalendarScheduleName("acc-123", "sgn-meeting", "000001#REQUEST#~", purpose));
+      expect(input.ScheduleExpression).toBe("at(2025-08-01T10:00:00)");
+      expect(JSON.parse(input.Target!.Input!)).toEqual({
+        sqsMessageAttributeMessageType: purpose,
         accountId: "acc-123",
         threadId: "arc-789",
-        calendarSignalId: "sgn-cal-evt-001",
+        signalLookupId: "sgn-meeting",
+        sortKey: "000001#REQUEST#~",
       });
+    });
+
+    it("on a redelivery (the schedule already exists), updates it in place", async () => {
+      schedulerMock.on(CreateScheduleCommand).rejects(new ConflictException({ message: "exists", Message: "exists", $metadata: {} }));
+      schedulerMock.on(UpdateScheduleCommand).resolves({});
+
+      const result = await client.createCalendarReminderSchedule({ purpose: "rsvp_reminder", accountId: "acc-123", threadId: "arc-789", signalLookupId: "sgn-meeting", sortKey: "000001#REQUEST#~", fireAt: "2025-08-01T10:00:00Z" });
+
+      expect(result.isOk()).toBe(true);
+      expect(schedulerMock.commandCalls(UpdateScheduleCommand)[0]!.args[0].input.Name).toBe(buildCalendarScheduleName("acc-123", "sgn-meeting", "000001#REQUEST#~", "rsvp_reminder"));
     });
   });
 

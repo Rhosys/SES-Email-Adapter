@@ -42,7 +42,7 @@ import { ReindexWorker } from "./jobs/reindex/reindex-worker.js";
 import { AuthWorkflowHandler } from "./workflow/auth-handler.js";
 import { HandlerRegistry } from "./workflow/registry.js";
 import { FollowupHandler } from "./scheduler/followup-handler.js";
-import { RsvpReminderHandler } from "./scheduler/rsvp-reminder-handler.js";
+import { CalendarReminderHandler } from "./scheduler/calendar-reminder-handler.js";
 import { EventBridgeSchedulerClient } from "./scheduler/scheduler-client.js";
 import { SchedulerClient as AwsSchedulerClient } from "@aws-sdk/client-scheduler";
 import { EmailService } from "./email/email-service.js";
@@ -94,7 +94,7 @@ export class CompositeRoot {
   public readonly reindexWorker: ReindexWorker;
   public readonly draftSendWorker: DraftSendWorker;
   public readonly followupHandler: FollowupHandler;
-  public readonly rsvpReminderHandler: RsvpReminderHandler;
+  public readonly calendarReminderHandler: CalendarReminderHandler;
   public readonly digestDispatcher: DigestDispatcher;
   public readonly digestWorker: DigestWorker;
   public readonly sesFeedbackProcessor: SesFeedbackProcessor;
@@ -344,7 +344,7 @@ export class CompositeRoot {
       logger,
     });
 
-    const rsvpReminderHandler = new RsvpReminderHandler({
+    const calendarReminderHandler = new CalendarReminderHandler({
       threadDb,
       notifier: new DeviceNotifier({
         deviceStore,
@@ -479,7 +479,7 @@ export class CompositeRoot {
     this.reindexWorker = reindexWorker;
     this.draftSendWorker = draftSendWorker;
     this.followupHandler = followupHandler;
-    this.rsvpReminderHandler = rsvpReminderHandler;
+    this.calendarReminderHandler = calendarReminderHandler;
     this.digestDispatcher = digestDispatcher;
     this.digestWorker = digestWorker;
     this.sesFeedbackProcessor = sesFeedbackProcessor;

@@ -27,7 +27,7 @@ export interface Deliverer {
 
 // ─── Notification Payload ────────────────────────────────────────────────────
 
-export type NotificationReason = "new_signal" | "followup" | "rsvp_reminder";
+export type NotificationReason = "new_signal" | "followup" | "rsvp_reminder" | "calendar_day_of_reminder";
 
 export interface NotificationPayload {
   type: "thread:updated";

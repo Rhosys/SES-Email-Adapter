@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { CalendarReminderPurpose } from "./calendar-reminder.js";
 
 const MAX_LENGTH = 64;
 
@@ -18,4 +19,13 @@ export function buildScheduleName(accountId: string, signalId: string, suffix: s
   const budget = MAX_LENGTH - prefix.length;
   const hash = createHash("sha1").update(suffix).digest("base64url");
   return `${prefix}${hash.slice(0, budget)}`;
+}
+
+/**
+ * The schedule name of a calendar reminder: one per calendar event signal per purpose, rebuilt
+ * identically on every delivery from the signal's DynamoDB keys (its `id` is regenerated on a
+ * redelivery). Hashing keeps it within the 64-character limit: 17 (account id) + 1 + 43.
+ */
+export function buildCalendarScheduleName(accountId: string, signalLookupId: string, sortKey: string, purpose: CalendarReminderPurpose): string {
+  return `${accountId}.${createHash("sha256").update(`${signalLookupId}\0${sortKey}\0${purpose}`).digest("base64url")}`;
 }

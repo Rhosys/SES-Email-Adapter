@@ -9,7 +9,8 @@ import { zParse } from "./validate.js";
 import { toApiThread, SignalTransformer } from "./signal-transforms.js";
 import { collapseCalendarSignals } from "./calendar-collapse.js";
 import type * as Api from "./schemas.js";
-import { buildScheduleName } from "../scheduler/schedule-name.js";
+import { buildCalendarScheduleName } from "../scheduler/schedule-name.js";
+import { calendarEventSortKey } from "../processor/calendar/signal-lookup.js";
 import { durationToSeconds } from "../retention.js";
 import { isCalendarMeetingSignal, isCalendarRsvpSignal, isEmailSignal } from "../types/index.js";
 import type { AnySignal } from "../types/index.js";
@@ -786,17 +787,13 @@ export class ThreadsApi {
         return err(c, 500, "Internal Server Error");
       }
 
-      if (schedulerClient && calendarData.startTime) {
-        const eventStart = DateTime.fromISO(calendarData.startTime, { zone: "utc" });
-        if (eventStart.isValid && eventStart > DateTime.utc()) {
-          const scheduleName = buildScheduleName(accountId, signal.id, `rsvp.${eventStart.toFormat("yyyyMMdd")}`);
-          const deleteResult = await schedulerClient.deleteFollowup(scheduleName);
-          if (deleteResult.isErr()) {
-            logger.warn("Failed to delete RSVP reminder schedule — fire-time check will handle.", { code: "rsvp.cancel.delete_failed", signal, thread, scheduleName, error: deleteResult.error });
-          }
+      // The fire-time check already drops an answered RSVP reminder; deleting it saves the wasted fire.
+      if (schedulerClient && DateTime.fromISO(winnerInvite.startTime, { zone: "utc" }) > DateTime.utc()) {
+        const scheduleName = buildCalendarScheduleName(accountId, winnerSignal.signalLookupId, calendarEventSortKey(winnerInvite), "rsvp_reminder");
+        const deleteResult = await schedulerClient.deleteFollowup(scheduleName);
+        if (deleteResult.isErr()) {
+          logger.warn("Failed to delete RSVP reminder schedule — fire-time check will handle.", { code: "rsvp.cancel.delete_failed", winnerSignal, thread, scheduleName, error: deleteResult.error });
         }
-      } else if (schedulerClient && !calendarData.startTime) {
-        logger.track("Calendar event has no startTime — skipping RSVP schedule cancellation.", { code: "rsvp.cancel.no_start_time", signal, thread });
       }
 
       logger.info("RSVP sent", { code: "api.threads.rsvp_sent", accountId, threadId, signalId, decision: body.decision });

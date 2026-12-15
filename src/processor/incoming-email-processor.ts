@@ -48,11 +48,12 @@ import { BillingHandler } from "../billing/billing-handler.js";
 import type { HandlerRegistry } from "../workflow/registry.js";
 import { CalendarExtractor } from "./calendar/calendar-event-extraction.js";
 import type { CalendarAttachmentExtractionResult, CalendarAttachmentReadError } from "./calendar/calendar-event-extraction.js";
-import { buildCalendarSignalLookupId } from "./calendar/signal-lookup.js";
+import { buildCalendarSignalLookupId, calendarEventSortKey } from "./calendar/signal-lookup.js";
 import { CalendarForwarder } from "./calendar/calendar-forwarder.js";
 import type { CalendarMeetingData } from "../types/calendar.js";
 import type { SchedulerClient } from "../scheduler/scheduler-client.js";
-import { RSVP_REMINDER_HOURS_BEFORE } from "../scheduler/rsvp-reminder.js";
+import { RSVP_REMINDER_HOURS_BEFORE } from "../scheduler/calendar-reminder.js";
+import type { CalendarReminderPurpose } from "../scheduler/calendar-reminder.js";
 import { extractMsgId, buildSignalGsi3pk, extractFirstInReplyTo, extractReferencedOutboundMsgId } from "./message-id.js";
 
 const EPOCH = new Date(0).toISOString(); // 1970-01-01T00:00:00.000Z
@@ -2028,6 +2029,41 @@ export class IncomingEmailProcessor {
    *
    * On unexpected crash: does NOT catch — lets the exception propagate so SQS retries naturally.
    */
+  /**
+   * Every calendar event signal gets its own reminders; none is ever rescheduled or deleted, the
+   * fire-time check in CalendarReminderHandler drops any whose calendar event signal stopped being
+   * the winner. A CANCEL gets none: it can only win as a cancelled meeting. A lost reminder is not
+   * worth retrying the message for, so failures are logged and skipped.
+   */
+  private async scheduleCalendarReminders(signal: Signal<InboundEmailSignalData>, thread: Thread, calendarSignal: Signal<CalendarMeetingData>): Promise<void> {
+    const calendarData = calendarSignal.data;
+    const eventStart = DateTime.fromISO(calendarData.startTime, { zone: "utc" });
+    if (!eventStart.isValid) {
+      this.logger.warn("Calendar event has no valid startTime — skipping its reminders.", { code: "processor.calendar.invalid_start_time", signal, thread, calendarSignal });
+      return;
+    }
+    const now = DateTime.utc();
+    const reminders: Array<{ purpose: CalendarReminderPurpose; fireAt: DateTime }> = [];
+    if (calendarData.method !== "CANCEL") reminders.push({ purpose: "calendar_day_of_reminder", fireAt: eventStart.startOf("day").set({ hour: 8 }) });
+    if (calendarData.method === "REQUEST") reminders.push({ purpose: "rsvp_reminder", fireAt: eventStart.minus({ hours: RSVP_REMINDER_HOURS_BEFORE }) });
+
+    for (const { purpose, fireAt } of reminders) {
+      if (eventStart <= now || (purpose === "rsvp_reminder" && fireAt <= now)) continue;
+      const fireAtIso = fireAt.toISO()!;
+      const scheduleResult = await this.schedulerClient.createCalendarReminderSchedule({
+        purpose,
+        accountId: calendarSignal.accountId,
+        threadId: thread.id,
+        signalLookupId: calendarSignal.signalLookupId,
+        sortKey: calendarEventSortKey(calendarData),
+        fireAt: fireAtIso,
+      });
+      if (scheduleResult.isErr()) {
+        this.logger.warn(`Failed to create ${purpose} schedule: ${scheduleResult.error.message}`, { code: "processor.calendar.schedule_failed", purpose, signal, thread, calendarSignal, fireAt: fireAtIso, error: scheduleResult.error });
+      }
+    }
+  }
+
   /** The content sanitizer wrote this attachment, so failing to read it back is unexpected; the message is retried. */
   private logCalendarAttachmentReadFailure(error: CalendarAttachmentReadError, context: Record<string, unknown>): void {
     this.logger.error(`Calendar attachment could not be read (${error.kind}): ${error.message}`, { code: "processor.calendar.attachment_read_failed", ...context, attachment: error.attachment, error });
@@ -2087,58 +2123,7 @@ export class IncomingEmailProcessor {
       // (see the calendarExtraction computation above the updateThread/saveThread call) —
       // nothing to apply here.
 
-      // Schedule a day-of reminder if event startTime is in the future
-      if (calendarData.startTime) {
-        const eventStart = DateTime.fromISO(calendarData.startTime, { zone: "utc" });
-        const now = DateTime.utc();
-        if (eventStart.isValid && eventStart > now) {
-          const fireAt = eventStart.startOf("day").set({ hour: 8 }).toISO()!;
-          const suffix = `calendar.${eventStart.toFormat("yyyyMMdd")}`;
-          const scheduleResult = await this.schedulerClient.createFollowupSchedule({
-            accountId,
-            threadId: thread.id,
-            scheduleKeyId: calendarSignalId,
-            fireAt,
-            suffix,
-          });
-          if (scheduleResult.isErr()) {
-            this.logger.warn(`Failed to create calendar day-of schedule: ${scheduleResult.error.message}`, { code: "processor.calendar.schedule_failed", signal, thread, calendarSignalId, fireAt, error: scheduleResult.error });
-          }
-        }
-      }
-
-      // Schedule an RSVP reminder 24h before event start (only for REQUEST invites)
-      if (calendarData.method?.toUpperCase() === "REQUEST") {
-        if (!calendarData.startTime) {
-          this.logger.warn("Calendar REQUEST missing startTime — skipping RSVP schedule.", { code: "processor.calendar.rsvp_missing_start_time", signal, thread });
-        } else {
-          const eventStart = DateTime.fromISO(calendarData.startTime, { zone: "utc" });
-          if (!eventStart.isValid) {
-            this.logger.warn("Calendar REQUEST has invalid startTime — skipping RSVP schedule.", { code: "processor.calendar.rsvp_invalid_start_time", signal, thread, startTime: calendarData.startTime });
-          } else {
-            const now = DateTime.utc();
-            const reminderTime = eventStart.minus({ hours: RSVP_REMINDER_HOURS_BEFORE });
-            if (reminderTime > now) {
-              const fireAt = reminderTime.toISO()!;
-              const suffix = `rsvp.${eventStart.toFormat("yyyyMMdd")}`;
-              const rsvpResult = await this.schedulerClient.createRsvpReminderSchedule({
-                accountId,
-                threadId: thread.id,
-                calendarSignalId,
-                fireAt,
-                suffix,
-              });
-              if (rsvpResult.isErr()) {
-                this.logger.warn(`Failed to create RSVP reminder schedule: ${rsvpResult.error.message}`, {
-                  code: "processor.calendar.rsvp_schedule_failed",
-                  signal, thread, calendarSignalId, fireAt,
-                  error: rsvpResult.error,
-                });
-              }
-            }
-          }
-        }
-      }
+      await this.scheduleCalendarReminders(signal, thread, calendarSignal);
 
       // Inject forwardCalendarInvite action into the signal's matchedRules (once) so the
       // side-effect handler triggers forwarding. The system rule (SR-19) won't match

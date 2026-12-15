@@ -175,7 +175,7 @@ function makeAuditDb() {
 function makeSchedulerClient(): { [K in keyof SchedulerClient]: ReturnType<typeof vi.fn> } {
   return {
     createFollowupSchedule: vi.fn().mockResolvedValue(ok(undefined)),
-    createRsvpReminderSchedule: vi.fn().mockResolvedValue(ok(undefined)),
+    createCalendarReminderSchedule: vi.fn().mockResolvedValue(ok(undefined)),
     deleteFollowup: vi.fn().mockResolvedValue(ok(undefined)),
     getSchedule: vi.fn().mockResolvedValue(ok(null)),
   };
