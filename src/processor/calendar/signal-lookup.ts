@@ -17,5 +17,5 @@ export function buildCalendarSignalLookupId(event: { from: string; organizer: st
  * sorts the item after `…#RSVP` (`R` 0x52), the RSVP answering it.
  */
 export function calendarEventSortKey(data: Pick<CalendarEventData, "sequence" | "method">): string {
-  return `${String(data.sequence).padStart(6, "0")}#${data.method.toUpperCase()}#~`;
+  return `${String(data.sequence).padStart(6, "0")}#${data.method}#~`;
 }

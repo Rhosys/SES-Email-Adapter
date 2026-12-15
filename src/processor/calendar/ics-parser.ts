@@ -3,7 +3,8 @@ import { ok, err } from "neverthrow";
 import type { Result } from "neverthrow";
 
 import type { Attachment } from "../../types/index.js";
-import type { CalendarEventData, CalendarAttendee } from "../../types/calendar.js";
+import type { CalendarEventData, CalendarAttendee, ParsedCalendarEvent } from "../../types/calendar.js";
+import { isCalendarMeetingMethod } from "../../types/calendar.js";
 import type { Logger } from "../../logger.js";
 
 // ---------------------------------------------------------------------------
@@ -11,12 +12,12 @@ import type { Logger } from "../../logger.js";
 // ---------------------------------------------------------------------------
 
 export interface IcsParseResult {
-  calendarData: CalendarEventData;
+  calendarData: ParsedCalendarEvent;
   rawIcsContent: string;
 }
 
 export interface IcsEventsParseResult {
-  events: CalendarEventData[];
+  events: ParsedCalendarEvent[];
   rawIcsContent: string;
 }
 
@@ -200,7 +201,7 @@ function parseVCalendar(icsBytes: Uint8Array): Result<ParsedVCalendar, IcsParseE
  * Extracts structured CalendarEventData from a single VEVENT component.
  * Pure function — no I/O.
  */
-function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: string | null): CalendarEventData {
+function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: string | null): ParsedCalendarEvent {
   const title = (vevent.getFirstPropertyValue("summary") as string | null) ?? "";
   const description = vevent.getFirstPropertyValue("description") as string | null;
   const location = vevent.getFirstPropertyValue("location") as string | null;
@@ -308,7 +309,7 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
     ...(Object.keys(xProperties).length > 0 ? { xProperties } : {}),
     originalVeventUid: uid,
     linkedSignalId: "",
-  } satisfies CalendarEventData;
+  } satisfies ParsedCalendarEvent;
 }
 
 /**
@@ -400,10 +401,8 @@ export function hasCalendarAttachment(attachments: Attachment[]): boolean {
 // Event grouping / collapse
 // ---------------------------------------------------------------------------
 
-const REPLY_LIKE_METHODS = new Set(["REPLY", "COUNTER"]);
-
 export interface CalendarEventRecord {
-  event: CalendarEventData;
+  event: ParsedCalendarEvent;
   rawIcsContent: string;
 }
 
@@ -415,10 +414,6 @@ export interface CollapsedCalendarEvent {
 
 export interface CollapseCalendarEventsResult {
   collapsed: CollapsedCalendarEvent[];
-  // REPLY/COUNTER groups with no accompanying REQUEST/CANCEL/PUBLISH record in the
-  // same batch — there's no base snapshot to attach the attendee status to, so
-  // no calendar_event can be built from them here.
-  skippedReplyOnly: number;
 }
 
 /** Grouping key: RECURRENCE-ID exceptions are distinct from their master series. */
@@ -430,49 +425,43 @@ function eventGroupKey(event: CalendarEventData): string {
  * Groups extracted VEVENTs (potentially from multiple .ics attachments on one
  * signal) by event identity (UID, or UID+RECURRENCE-ID for occurrence
  * exceptions), then collapses each group down to the one CalendarEventData
- * snapshot that should become that event's calendar_event signal:
+ * that should become that event's calendar_event signal:
  *
+ * - Only REQUEST, CANCEL and PUBLISH are stored. Any other METHOD (REPLY,
+ *   COUNTER, ADD, REFRESH, DECLINECOUNTER, …) is dropped with a TRACK log.
  * - Any CANCEL record in the group cancels the event (status set to CANCELLED).
- * - Otherwise the highest-SEQUENCE REQUEST/PUBLISH record wins as the snapshot.
- * - REPLY/COUNTER records never become the snapshot themselves — they only
- *   overlay their attendee's PARTSTAT onto the winning snapshot's attendees.
- * - A group made up entirely of REPLY/COUNTER records (no REQUEST/CANCEL/PUBLISH
- *   in this same batch to carry title/organizer/start/etc.) can't produce a
- *   valid calendar_event and is skipped — reported via `skippedReplyOnly` and a
- *   TRACK log so it's visible rather than silently dropped.
+ * - Otherwise the highest-SEQUENCE record wins.
  */
 function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logger): CollapseCalendarEventsResult {
-  const groups = new Map<string, CalendarEventRecord[]>();
+  const groups = new Map<string, { event: CalendarEventData; rawIcsContent: string }[]>();
   for (const record of records) {
-    const key = eventGroupKey(record.event);
-    const group = groups.get(key);
-    if (group) {
-      group.push(record);
-      continue;
-    }
-    groups.set(key, [record]);
-  }
-
-  const collapsed: CollapsedCalendarEvent[] = [];
-  let skippedReplyOnly = 0;
-
-  for (const [key, group] of groups) {
-    const fullRecords = group.filter((r) => !REPLY_LIKE_METHODS.has(r.event.method));
-    const replyRecords = group.filter((r) => REPLY_LIKE_METHODS.has(r.event.method));
-
-    if (fullRecords.length === 0) {
-      skippedReplyOnly++;
-      logger.track("REPLY/COUNTER calendar record has no matching invite in this batch; cannot build a calendar_event from it alone.", {
-        code: "ics_parser.reply_only_group_skipped",
-        key,
-        veventUid: group[0]!.event.veventUid,
-        count: replyRecords.length,
+    const method = record.event.method.toUpperCase();
+    if (!isCalendarMeetingMethod(method)) {
+      logger.track(`Calendar record with METHOD ${method} is not stored; only REQUEST, CANCEL and PUBLISH become calendar event signals.`, {
+        code: "ics_parser.unhandled_method",
+        method,
+        veventUid: record.event.veventUid,
+        recurrenceId: record.event.recurrenceId,
+        sequence: record.event.sequence,
+        organizer: record.event.organizer,
       });
       continue;
     }
+    const event: CalendarEventData = { ...record.event, method };
+    const key = eventGroupKey(event);
+    const group = groups.get(key);
+    if (group) {
+      group.push({ event, rawIcsContent: record.rawIcsContent });
+      continue;
+    }
+    groups.set(key, [{ event, rawIcsContent: record.rawIcsContent }]);
+  }
 
-    const winnerRecord = [...fullRecords].sort((a, b) => a.event.sequence - b.event.sequence).at(-1)!;
-    const cancelled = fullRecords.some((r) => r.event.method === "CANCEL");
+  const collapsed: CollapsedCalendarEvent[] = [];
+
+  for (const [key, group] of groups) {
+    const winnerRecord = [...group].sort((a, b) => a.event.sequence - b.event.sequence).at(-1)!;
+    const cancelled = group.some((r) => r.event.method === "CANCEL");
 
     if (group.length > 1) {
       logger.track(`Calendar event ${key} assembled from ${group.length} record(s) across attachments; collapsed to one signal.`, {
@@ -484,27 +473,15 @@ function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logg
       });
     }
 
-    let attendees = winnerRecord.event.attendees;
-    for (const reply of replyRecords) {
-      for (const incoming of reply.event.attendees) {
-        if (!incoming.partstat) continue;
-        const idx = attendees.findIndex((a) => a.address.toLowerCase() === incoming.address.toLowerCase());
-        if (idx === -1) continue;
-        if (attendees === winnerRecord.event.attendees) attendees = [...attendees];
-        attendees[idx] = { ...attendees[idx]!, partstat: incoming.partstat };
-      }
-    }
-
     const data: CalendarEventData = {
       ...winnerRecord.event,
-      attendees,
       ...(cancelled ? { status: "CANCELLED" } : {}),
     };
 
     collapsed.push({ key, data, rawIcsContent: winnerRecord.rawIcsContent });
   }
 
-  return { collapsed, skippedReplyOnly };
+  return { collapsed };
 }
 
 // ---------------------------------------------------------------------------

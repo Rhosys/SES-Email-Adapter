@@ -11,6 +11,14 @@ export interface CalendarAttendee {
   role?: string;
 }
 
+/** The iCalendar METHODs stored as calendar event signals; every other METHOD is dropped. */
+export const CALENDAR_MEETING_METHODS = ["REQUEST", "CANCEL", "PUBLISH"] as const;
+export type CalendarMeetingMethod = (typeof CALENDAR_MEETING_METHODS)[number];
+
+export function isCalendarMeetingMethod(method: string): method is CalendarMeetingMethod {
+  return (CALENDAR_MEETING_METHODS as readonly string[]).includes(method);
+}
+
 export interface CalendarEventData {
   title: string;
   description?: string;
@@ -22,7 +30,7 @@ export interface CalendarEventData {
   organizerCn?: string;
   attendees: CalendarAttendee[];
   veventUid: string;
-  method: string;
+  method: CalendarMeetingMethod;
   sequence: number;
   /** iCalendar DTSTAMP: when the organizer's calendar produced this message. Orders messages that share a SEQUENCE. */
   dtstamp?: string;
@@ -48,6 +56,9 @@ export interface CalendarEventData {
    */
   sesMessageId?: string;
 }
+
+/** One VEVENT as read from an .ics, before its METHOD is checked: any METHOD, including REPLY. */
+export type ParsedCalendarEvent = Omit<CalendarEventData, "method" | "rsvpResponse" | "sesMessageId"> & { method: string };
 
 export interface CalendarRsvpResponse {
   decision: "accepted" | "declined" | "tentative";

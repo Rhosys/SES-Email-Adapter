@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { IcsParser, parseIcs, parseIcsEvents, sanitizeUrl } from "../../../src/processor/calendar/ics-parser.js";
 import { createMockLogger } from "../../helpers/mock-logger.js";
 import type { Attachment } from "../../../src/types/index.js";
-import type { CalendarEventData } from "../../../src/types/calendar.js";
+import type { ParsedCalendarEvent } from "../../../src/types/calendar.js";
 
 function makeAttachment(overrides: Partial<Attachment> = {}): Attachment {
   return {
@@ -104,7 +104,7 @@ describe("findCalendarAttachments — returns every calendar attachment", () => 
 // parseIcsEvents / collapseCalendarEvents — multi-event, multi-attachment flow
 // ---------------------------------------------------------------------------
 
-function makeCalendarEvent(overrides: Partial<CalendarEventData> = {}): CalendarEventData {
+function makeCalendarEvent(overrides: Partial<ParsedCalendarEvent> = {}): ParsedCalendarEvent {
   return {
     title: "Event",
     startTime: "2026-01-01T10:00:00.000Z",
@@ -160,44 +160,42 @@ describe("collapseCalendarEvents — grouping and method collapse", () => {
     expect(collapsed[0]!.data.status).toBe("CANCELLED");
   });
 
-  it("merges REPLY attendee PARTSTAT onto the matching invite without overwriting other fields", () => {
+  it.each(["REPLY", "COUNTER", "ADD", "REFRESH", "DECLINECOUNTER", "X-CUSTOM"])("does not store a %s record and logs TRACK naming the method", (method) => {
+    const logger = createMockLogger();
+    const records = [{ event: makeCalendarEvent({ method, veventUid: "uid-unhandled" }), rawIcsContent: "raw-unhandled" }];
+
+    const { collapsed } = new IcsParser(logger).collapseCalendarEvents(records);
+
+    expect(collapsed).toHaveLength(0);
+    const track = logger.calls.find(c => c.method === "track" && c.context?.["code"] === "ics_parser.unhandled_method");
+    expect(track?.message).toContain(method);
+    expect(track?.context).toMatchObject({ method, veventUid: "uid-unhandled", sequence: 0 });
+  });
+
+  it("drops a REPLY in the same .ics as its invite without changing the invite's attendees", () => {
     const logger = createMockLogger();
     const records = [
-      {
-        event: makeCalendarEvent({
-          title: "Invite",
-          attendees: [{ address: "bob@example.com", partstat: "NEEDS-ACTION" }],
-        }),
-        rawIcsContent: "raw-invite",
-      },
-      {
-        event: makeCalendarEvent({
-          method: "REPLY",
-          title: "",
-          attendees: [{ address: "bob@example.com", partstat: "ACCEPTED" }],
-        }),
-        rawIcsContent: "raw-reply",
-      },
+      { event: makeCalendarEvent({ title: "Invite", attendees: [{ address: "bob@example.com", partstat: "NEEDS-ACTION" }] }), rawIcsContent: "raw-invite" },
+      { event: makeCalendarEvent({ method: "REPLY", title: "", attendees: [{ address: "bob@example.com", partstat: "ACCEPTED" }] }), rawIcsContent: "raw-reply" },
     ];
 
     const { collapsed } = new IcsParser(logger).collapseCalendarEvents(records);
 
     expect(collapsed).toHaveLength(1);
     expect(collapsed[0]!.data.title).toBe("Invite");
-    expect(collapsed[0]!.data.attendees).toEqual([{ address: "bob@example.com", partstat: "ACCEPTED" }]);
+    expect(collapsed[0]!.data.attendees).toEqual([{ address: "bob@example.com", partstat: "NEEDS-ACTION" }]);
   });
 
-  it("skips a REPLY-only group with no matching invite in the batch", () => {
+  it.each([
+    { raw: "request", stored: "REQUEST" },
+    { raw: "Cancel", stored: "CANCEL" },
+    { raw: "publish", stored: "PUBLISH" },
+  ])("stores METHOD $raw as $stored", ({ raw, stored }) => {
     const logger = createMockLogger();
-    const records = [
-      { event: makeCalendarEvent({ method: "REPLY" }), rawIcsContent: "raw-reply" },
-    ];
 
-    const { collapsed, skippedReplyOnly } = new IcsParser(logger).collapseCalendarEvents(records);
+    const { collapsed } = new IcsParser(logger).collapseCalendarEvents([{ event: makeCalendarEvent({ method: raw }), rawIcsContent: "raw" }]);
 
-    expect(collapsed).toHaveLength(0);
-    expect(skippedReplyOnly).toBe(1);
-    expect(logger.calls).toContainEqual(expect.objectContaining({ method: "track" }));
+    expect(collapsed[0]!.data.method).toBe(stored);
   });
 });
 

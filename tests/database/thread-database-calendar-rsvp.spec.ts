@@ -134,7 +134,7 @@ describe("ThreadDatabase.saveCalendarEventSignal", () => {
     { label: "an update with a higher sequence", data: { sequence: 2 }, sk: "000002#REQUEST#~" },
     { label: "a CANCEL at the same sequence as the REQUEST", data: { method: "CANCEL" }, sk: "000001#CANCEL#~" },
     { label: "a PUBLISH", data: { method: "PUBLISH", sequence: 0 }, sk: "000000#PUBLISH#~" },
-  ])("stores $label as its own item in the same partition", async ({ data, sk }) => {
+  ] as const)("stores $label as its own item in the same partition", async ({ data, sk }) => {
     ddbMock.on(PutCommand).resolves({});
 
     await db.saveCalendarEventSignal(calendarEvent({ data }));

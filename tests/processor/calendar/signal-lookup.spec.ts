@@ -41,8 +41,7 @@ describe("calendarEventSortKey", () => {
     { sequence: 0, method: "REQUEST", expected: "000000#REQUEST#~" },
     { sequence: 1, method: "CANCEL", expected: "000001#CANCEL#~" },
     { sequence: 123456, method: "PUBLISH", expected: "123456#PUBLISH#~" },
-    { sequence: 2, method: "request", expected: "000002#REQUEST#~" },
-  ])("sequence $sequence, method $method → $expected", ({ sequence, method, expected }) => {
+  ] as const)("sequence $sequence, method $method → $expected", ({ sequence, method, expected }) => {
     expect(calendarEventSortKey({ sequence, method })).toBe(expected);
   });
 

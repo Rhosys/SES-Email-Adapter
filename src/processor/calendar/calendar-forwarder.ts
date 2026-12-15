@@ -20,6 +20,7 @@
 
 import type { EmailService, EmailServiceError } from "../../email/email-service.js";
 import type { Signal, CalendarEventData } from "../../types/index.js";
+import type { ParsedCalendarEvent } from "../../types/calendar.js";
 import type { DbError, Result } from "../../errors.js";
 import { ok, err, dbError } from "../../errors.js";
 import type { Logger } from "../../logger.js";
@@ -313,7 +314,7 @@ export class CalendarForwarder {
    * on the forwarded invite). Any rejection is returned typed, with its log code,
    * for the caller to log-and-drop — nothing here writes or sends.
    */
-  async validateRsvp(calendarData: CalendarEventData): Promise<Result<ValidatedRsvp, RsvpRejection>> {
+  async validateRsvp(calendarData: ParsedCalendarEvent): Promise<Result<ValidatedRsvp, RsvpRejection>> {
     // Must be a REPLY. REQUEST/CANCEL/PUBLISH at this address are not RSVPs.
     if (calendarData.method.toUpperCase() !== "REPLY") {
       return err({ kind: "not_reply_method", code: "processor.calendar_response.no_reply_method", method: calendarData.method });

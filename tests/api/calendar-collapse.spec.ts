@@ -1,12 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { collapseCalendarSignals } from "../../src/api/calendar-collapse.js";
 import type { Signal } from "../../src/types/index.js";
-import type { CalendarEventData } from "../../src/types/calendar.js";
+import type { CalendarEventData, CalendarMeetingMethod } from "../../src/types/calendar.js";
 
 function cal(overrides: {
   id: string;
   veventUid?: string;
-  method?: string;
+  method?: CalendarMeetingMethod;
   sequence?: number;
   createdAt?: string;
   data?: Partial<CalendarEventData>;
