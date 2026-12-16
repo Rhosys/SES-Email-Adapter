@@ -6,6 +6,9 @@ import type { Attachment } from "../../types/index.js";
 import type { CalendarMeetingData, CalendarAttendee, ParsedCalendarEvent } from "../../types/calendar.js";
 import { isCalendarMeetingMethod } from "../../types/calendar.js";
 import { calendarMeetingKey } from "./signal-lookup.js";
+import { readOriginalCalendarParts, readOriginalVevent } from "./ics-original-values.js";
+import type { UntrackedIcalProperty } from "./ics-original-values.js";
+import type { OriginalCalendar } from "../../types/calendar.js";
 import type { Logger } from "../../logger.js";
 
 // ---------------------------------------------------------------------------
@@ -15,11 +18,13 @@ import type { Logger } from "../../logger.js";
 export interface IcsParseResult {
   calendarData: ParsedCalendarEvent;
   rawIcsContent: string;
+  untrackedProperties: UntrackedIcalProperty[];
 }
 
 export interface IcsEventsParseResult {
   events: ParsedCalendarEvent[];
   rawIcsContent: string;
+  untrackedProperties: UntrackedIcalProperty[];
 }
 
 /** Why the parser refused an .ics. Every one is an expected outcome of hostile or broken input. */
@@ -209,28 +214,21 @@ function parseVCalendar(icsBytes: Uint8Array): Result<ParsedVCalendar, IcsParseE
  * Extracts structured CalendarEventData from a single VEVENT component.
  * Pure function — no I/O.
  */
-function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: string | null): ParsedCalendarEvent {
+function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: string | null, original: OriginalCalendar): ParsedCalendarEvent {
   const title = (vevent.getFirstPropertyValue("summary") as string | null) ?? "";
   const description = vevent.getFirstPropertyValue("description") as string | null;
   const location = vevent.getFirstPropertyValue("location") as string | null;
   const urlRaw = vevent.getFirstPropertyValue("url") as string | null;
   const uid = (vevent.getFirstPropertyValue("uid") as string | null) ?? "";
   const status = vevent.getFirstPropertyValue("status") as string | null;
-  const transparency = vevent.getFirstPropertyValue("transp") as string | null;
   const sequenceRaw = vevent.getFirstPropertyValue("sequence");
   const sequence = typeof sequenceRaw === "number" ? sequenceRaw : 0;
 
   // Time fields
   const dtstart = vevent.getFirstPropertyValue("dtstart");
   const dtend = vevent.getFirstPropertyValue("dtend");
-  const created = vevent.getFirstPropertyValue("created");
-  const lastModified = vevent.getFirstPropertyValue("last-modified");
   const dtstamp = vevent.getFirstPropertyValue("dtstamp");
   const recurrenceId = vevent.getFirstPropertyValue("recurrence-id");
-
-  // RRULE
-  const rruleProp = vevent.getFirstProperty("rrule");
-  const recurrenceRule = rruleProp ? rruleProp.getFirstValue()?.toString() : undefined;
 
   // --- ORGANIZER ---
   const organizerProp = vevent.getFirstProperty("organizer");
@@ -266,18 +264,6 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
     });
   }
 
-  // --- X-Properties ---
-  const allProps = vevent.getAllProperties();
-  const xProperties: Record<string, string> = {};
-  for (const prop of allProps) {
-    if (prop.name.startsWith("x-")) {
-      const val = prop.getFirstValue();
-      if (typeof val === "string") {
-        xProperties[prop.name.toUpperCase()] = val;
-      }
-    }
-  }
-
   // --- URL sanitization ---
   const sanitizedUrl = urlRaw ? sanitizeUrl(urlRaw) : undefined;
 
@@ -288,8 +274,6 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
   // event template): an end before the start isn't a usable range, so drop it rather
   // than surface a nonsensical date span.
   const endTimeIso = dtendIso && startTimeIso && dtendIso < startTimeIso ? undefined : dtendIso;
-  const createdIso = created ? icalTimeToIso(created) : undefined;
-  const lastModifiedIso = lastModified ? icalTimeToIso(lastModified) : undefined;
   const dtstampIso = dtstamp ? icalTimeToIso(dtstamp) : undefined;
   const recurrenceIdIso = recurrenceId ? icalTimeToIso(recurrenceId) : undefined;
 
@@ -309,14 +293,10 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
     sequence,
     ...(dtstampIso !== undefined ? { dtstamp: dtstampIso } : {}),
     ...(status !== null ? { status } : {}),
-    ...(transparency !== null ? { transparency } : {}),
-    ...(createdIso !== undefined ? { created: createdIso } : {}),
-    ...(lastModifiedIso !== undefined ? { lastModified: lastModifiedIso } : {}),
-    ...(recurrenceRule !== undefined ? { recurrenceRule } : {}),
     ...(recurrenceIdIso !== undefined ? { recurrenceId: recurrenceIdIso } : {}),
-    ...(Object.keys(xProperties).length > 0 ? { xProperties } : {}),
     originalVeventUid: uid,
     linkedSignalId: "",
+    original,
   } satisfies ParsedCalendarEvent;
 }
 
@@ -336,7 +316,9 @@ export function parseIcs(icsBytes: Uint8Array): Result<IcsParseResult, IcsParseE
     return err(icsParseError("no_vevent", "Malformed iCal structure: no VEVENT component found"));
   }
 
-  const calendarData = buildEventData(vevent, method);
+  const calendarParts = readOriginalCalendarParts(vcalendar);
+  const { vevent: originalVevent, untracked } = readOriginalVevent(vevent);
+  const calendarData = buildEventData(vevent, method, { vevent: originalVevent, vcalendar: calendarParts.vcalendar, vtimezones: calendarParts.vtimezones });
 
   // --- Output size limit ---
   const serialized = JSON.stringify(calendarData);
@@ -349,7 +331,7 @@ export function parseIcs(icsBytes: Uint8Array): Result<IcsParseResult, IcsParseE
     return err(icsParseError("parse_timeout", "Parse timeout exceeded 5 seconds"));
   }
 
-  return ok({ calendarData, rawIcsContent });
+  return ok({ calendarData, rawIcsContent, untrackedProperties: [...calendarParts.untracked, ...untracked] });
 }
 
 /**
@@ -370,7 +352,13 @@ export function parseIcsEvents(icsBytes: Uint8Array): Result<IcsEventsParseResul
     return err(icsParseError("no_vevent", "Malformed iCal structure: no VEVENT component found"));
   }
 
-  const events = vevents.map((vevent) => buildEventData(vevent, method));
+  const calendarParts = readOriginalCalendarParts(vcalendar);
+  const untrackedProperties = [...calendarParts.untracked];
+  const events = vevents.map((vevent) => {
+    const { vevent: originalVevent, untracked } = readOriginalVevent(vevent);
+    untrackedProperties.push(...untracked);
+    return buildEventData(vevent, method, { vevent: originalVevent, vcalendar: calendarParts.vcalendar, vtimezones: calendarParts.vtimezones });
+  });
 
   // --- Output size limit ---
   const serialized = JSON.stringify(events);
@@ -383,7 +371,7 @@ export function parseIcsEvents(icsBytes: Uint8Array): Result<IcsEventsParseResul
     return err(icsParseError("parse_timeout", "Parse timeout exceeded 5 seconds"));
   }
 
-  return ok({ events, rawIcsContent });
+  return ok({ events, rawIcsContent, untrackedProperties });
 }
 
 /**

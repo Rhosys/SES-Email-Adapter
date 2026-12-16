@@ -7,6 +7,7 @@ import { createMockLogger } from "../helpers/mock-logger.js";
 import type { Notifier } from "../../src/notifier/types.js";
 import type { Signal, Thread } from "../../src/types/index.js";
 import type { CalendarEventData, CalendarMeetingData, CalendarMeetingMethod, CalendarRsvpData } from "../../src/types/calendar.js";
+import { originalCalendar } from "../helpers/original-calendar.js";
 
 const ACCOUNT_ID = "acc-reminder-001";
 const LOOKUP_ID = "sgn-meeting";
@@ -36,6 +37,7 @@ function meeting(overrides: { id?: string; threadId?: string; sequence?: number;
       sequence: overrides.sequence ?? 0,
       ...(overrides.dtstamp ? { dtstamp: overrides.dtstamp } : {}),
       linkedSignalId: "sgn-email-1",
+      original: originalCalendar(),
     },
   };
 }

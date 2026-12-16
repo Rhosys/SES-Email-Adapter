@@ -79,6 +79,16 @@ export class CalendarExtractor {
         continue;
       }
 
+      for (const untracked of parseResult.value.untrackedProperties) {
+        this.logger.warn(`iCalendar property ${untracked.property} on ${untracked.component} is not tracked; it is not kept or forwarded.`, {
+          code: "ics_parser.untracked_property",
+          levelThreshold: 20,
+          untracked,
+          attachment,
+          calendarEvents: parseResult.value.events,
+        });
+      }
+
       for (const event of parseResult.value.events) {
         records.push({ event, rawIcsContent: parseResult.value.rawIcsContent });
       }

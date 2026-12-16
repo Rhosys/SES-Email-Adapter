@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { buildForwardIcs, buildReplyIcs } from "../../../src/processor/calendar/ics-builder.js";
 import type { CalendarMeetingData } from "../../../src/types/calendar.js";
 import ICAL from "ical.js";
+import { originalCalendar } from "../../helpers/original-calendar.js";
 
 function makeCalendarData(overrides: Partial<CalendarMeetingData> = {}): CalendarMeetingData {
   return {
@@ -19,6 +20,7 @@ function makeCalendarData(overrides: Partial<CalendarMeetingData> = {}): Calenda
     description: "Weekly sync",
     status: "CONFIRMED",
     linkedSignalId: "sig-001",
+    original: originalCalendar(),
     ...overrides,
   };
 }
@@ -192,7 +194,7 @@ describe("buildForwardIcs — proxy ORGANIZER format and CN", () => {
 
 describe("buildForwardIcs — occurrence exception", () => {
   const ics = buildForwardIcs({
-    calendarData: makeCalendarData({ recurrenceId: "2025-03-22T10:00:00.000Z", recurrenceRule: "FREQ=WEEKLY" }),
+    calendarData: makeCalendarData({ recurrenceId: "2025-03-22T10:00:00.000Z", original: originalCalendar({ rrule: "FREQ=WEEKLY" }) }),
     proxyUid: "acc-abc123.arc-def456.uid-original-123.hmac1234567890ab@platform.email.rhosys.cloud",
     proxyOrganizer: "mailto:arc-def456@acc-abc123.platform.email.rhosys.cloud",
     organizerCn: "Alice Smith",

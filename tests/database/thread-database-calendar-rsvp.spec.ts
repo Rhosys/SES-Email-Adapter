@@ -8,6 +8,7 @@ import type { Signal } from "../../src/types/index.js";
 import type { CalendarMeetingData } from "../../src/types/calendar.js";
 import { buildSignalGsi3pk } from "../../src/processor/message-id.js";
 import { validateId } from "../../src/utils/id.js";
+import { originalCalendar } from "../helpers/original-calendar.js";
 
 const ddbMock = mockClient(DynamoDBDocumentClient);
 
@@ -42,6 +43,7 @@ function calendarEvent(overrides: { id?: string; threadId?: string; signalLookup
       method: "REQUEST",
       sequence: 1,
       linkedSignalId: "sgn-email-2",
+      original: originalCalendar(),
       ...overrides.data,
     },
   };

@@ -253,24 +253,20 @@ describe("ICS conformance — real-world calendar provider samples", () => {
     expect(Object.keys(calendarData)).not.toContain("alarm");
   });
 
-  it("Google Calendar: X-GOOGLE-CONFERENCE preserved as x-property", () => {
+  it("Google Calendar: X-GOOGLE-CONFERENCE preserved", () => {
     const result = parseIcs(toBytes(GOOGLE_CALENDAR_ICS));
     expect(result.isOk()).toBe(true);
     const { calendarData } = result._unsafeUnwrap();
 
-    expect(calendarData.xProperties).toBeDefined();
-    expect(calendarData.xProperties!["X-GOOGLE-CONFERENCE"]).toBe(
-      "https://meet.google.com/abc-defg-hij"
-    );
+    expect(calendarData.original.vevent.xGoogleConference).toBe("https://meet.google.com/abc-defg-hij");
   });
 
-  it("Outlook: X-MICROSOFT-CDO-BUSYSTATUS preserved as x-property", () => {
+  it("Outlook: X-MICROSOFT-CDO-BUSYSTATUS preserved", () => {
     const result = parseIcs(toBytes(OUTLOOK_ICS));
     expect(result.isOk()).toBe(true);
     const { calendarData } = result._unsafeUnwrap();
 
-    expect(calendarData.xProperties).toBeDefined();
-    expect(calendarData.xProperties!["X-MICROSOFT-CDO-BUSYSTATUS"]).toBe("BUSY");
+    expect(calendarData.original.vevent.xMicrosoftCdoBusystatus).toBe("BUSY");
   });
 
   it("Google Calendar: attendees parsed with CN and PARTSTAT", () => {
@@ -315,9 +311,9 @@ describe("ICS conformance — RFC 5545 edge cases via ical.js", () => {
     expect(result.isOk()).toBe(true);
     const { calendarData } = result._unsafeUnwrap();
     // ical.js may reorder RRULE parts — verify all parts are present
-    expect(calendarData.recurrenceRule).toContain("FREQ=MONTHLY");
-    expect(calendarData.recurrenceRule).toContain("BYDAY=2MO");
-    expect(calendarData.recurrenceRule).toContain("COUNT=12");
+    expect(calendarData.original.vevent.rrule).toContain("FREQ=MONTHLY");
+    expect(calendarData.original.vevent.rrule).toContain("BYDAY=2MO");
+    expect(calendarData.original.vevent.rrule).toContain("COUNT=12");
   });
 
   it("handles RECURRENCE-ID for exception to recurring event", () => {

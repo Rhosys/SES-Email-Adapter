@@ -297,6 +297,7 @@ describe("toApiSignal — calendar event signal rsvpResponse", () => {
       data: {
         title: "Standup", startTime: "2025-03-20T10:00:00Z", organizer: "alice@example.com", attendees: [],
         veventUid: "uid-1", originalVeventUid: "uid-1", method: "REQUEST", sequence: 1, dtstamp: "2025-03-16T08:00:00.000Z", linkedSignalId: "sgn-email-2",
+        original: { vevent: {}, vcalendar: {}, vtimezones: [] },
       },
     } as AnySignal;
   }

@@ -12,6 +12,7 @@ import { createMockLogger } from "../helpers/mock-logger.js";
 import { ok, err, dbError } from "../../src/errors.js";
 import type { Signal, AnySignal } from "../../src/types/index.js";
 import type { CalendarMeetingData } from "../../src/types/calendar.js";
+import { originalCalendar } from "../helpers/original-calendar.js";
 
 // ---------------------------------------------------------------------------
 // IncomingCalendarRsvpProcessor — the lifecycle half of the inbound calendar
@@ -183,6 +184,7 @@ function storedInvite(overrides: Partial<CalendarMeetingData> = {}): Signal<Cale
       method: "REQUEST",
       sequence: 0,
       linkedSignalId: "sgn-email-001",
+      original: originalCalendar(),
       ...overrides,
     },
   };
@@ -372,7 +374,7 @@ describe("IncomingCalendarRsvpProcessor — happy path", () => {
 });
 
 describe("IncomingCalendarRsvpProcessor — recurring meeting", () => {
-  const master = { ...storedInvite({ recurrenceRule: "FREQ=WEEKLY" }), id: "sgn-cal-master" };
+  const master = { ...storedInvite({ original: originalCalendar({ rrule: "FREQ=WEEKLY" }) }), id: "sgn-cal-master" };
   const occurrence = { ...storedInvite({ recurrenceId: "2025-03-22T10:00:00.000Z", sequence: 1 }), id: "sgn-cal-occurrence", signalLookupId: "cal-occurrence" };
 
   async function answeredSignalId(recurrenceId?: string): Promise<string> {

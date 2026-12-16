@@ -13,6 +13,7 @@ import { createMockLogger } from "../../helpers/mock-logger.js";
 // ---------------------------------------------------------------------------
 
 import { makeHmacGeneratorFake } from "../../helpers/hmac-generator-fake.js";
+import { originalCalendar } from "../../helpers/original-calendar.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -77,6 +78,7 @@ function makeCalendarSignal(method: string): Signal<CalendarMeetingData> {
       method,
       sequence: 1,
       linkedSignalId: "sgn-email-001",
+      original: originalCalendar(),
     },
   } as Signal<CalendarMeetingData>;
 }
@@ -274,6 +276,7 @@ function makeReplyCalendarData(overrides: Partial<CalendarMeetingData> = {}): Ca
     method: "REQUEST",
     sequence: 0,
     linkedSignalId: "sgn-email-001",
+    original: originalCalendar(),
     ...overrides,
   };
 }

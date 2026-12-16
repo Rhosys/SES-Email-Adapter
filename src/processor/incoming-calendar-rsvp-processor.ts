@@ -137,6 +137,15 @@ export class IncomingCalendarRsvpProcessor {
       });
       return ok(undefined);
     }
+    for (const untracked of parseResult.value.untrackedProperties) {
+      this.logger.warn(`iCalendar property ${untracked.property} on ${untracked.component} is not tracked; it is not kept or forwarded.`, {
+        code: "ics_parser.untracked_property",
+        levelThreshold: 20,
+        untracked,
+        recipient,
+        calendarEvent: parseResult.value.calendarData,
+      });
+    }
 
     // --- 3. Stateless validation (METHOD:REPLY + PARTSTAT + proxy-UID HMAC) ---
     const validation = await this.calendarForwarder.validateRsvp(parseResult.value.calendarData);

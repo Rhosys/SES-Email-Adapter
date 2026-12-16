@@ -35,15 +35,96 @@ export interface CalendarMeetingData {
   /** iCalendar DTSTAMP: when the organizer's calendar produced this message. Orders messages that share a SEQUENCE. */
   dtstamp?: string;
   status?: string;
-  transparency?: string;
-  created?: string;
-  lastModified?: string;
-  recurrenceRule?: string;
+  /** RECURRENCE-ID as UTC ISO; with veventUid it names the meeting (calendarMeetingKey). */
   recurrenceId?: string;
-  xProperties?: Record<string, string>;
   proxyUid?: string;
   originalVeventUid: string;
   linkedSignalId: string;
+  /**
+   * The organizer's own iCalendar values, kept so the forward reproduces the meeting exactly: a
+   * recurring meeting expanded from UTC instead of its TZID drifts by an hour across daylight saving.
+   */
+  original: OriginalCalendar;
+}
+
+/**
+ * An iCalendar date or date-time exactly as sent. The value's format carries its type:
+ * "2026-01-01" is a DATE (all-day), "2026-01-01T10:00:00" a local time in `tzid`, "…Z" UTC.
+ * An RDATE period is "start/end".
+ */
+export interface IcalTime {
+  value: string;
+  tzid?: string;
+}
+
+export interface OriginalCalendar {
+  vevent: OriginalVevent;
+  vcalendar: OriginalVcalendar;
+  vtimezones: OriginalVtimezone[];
+}
+
+export interface OriginalVevent {
+  dtstart?: IcalTime;
+  dtend?: IcalTime;
+  duration?: string;
+  recurrenceId?: IcalTime;
+  rrule?: string;
+  exdate?: IcalTime[];
+  rdate?: IcalTime[];
+  created?: string;
+  lastModified?: string;
+  transp?: string;
+  class?: string;
+  priority?: number;
+  categories?: string[];
+  resources?: string[];
+  contact?: string[];
+  comment?: string[];
+  geo?: { latitude: number; longitude: number };
+  xGoogleConference?: string;
+  xMicrosoftCdoBusystatus?: string;
+  xMicrosoftCdoIntendedstatus?: string;
+  xMicrosoftCdoImportance?: string;
+  xMicrosoftMsncalendarAlldayevent?: string;
+  xMicrosoftDisallowCounter?: string;
+  xAppleStructuredLocation?: AppleStructuredLocation;
+  xAppleTravelAdvisoryBehavior?: string;
+  xAppleTravelDuration?: string;
+  xAppleTravelStart?: string;
+}
+
+/** X-APPLE-STRUCTURED-LOCATION: a `geo:` URI with the place's address and title as parameters. */
+export interface AppleStructuredLocation {
+  value: string;
+  xAddress?: string;
+  xTitle?: string;
+  xAppleRadius?: string;
+  xAppleMapkitHandle?: string;
+}
+
+export interface OriginalVcalendar {
+  xWrTimezone?: string;
+  xWrCalname?: string;
+  xWrCaldesc?: string;
+}
+
+export interface OriginalVtimezone {
+  tzid: string;
+  tzurl?: string;
+  lastModified?: string;
+  xLicLocation?: string;
+  standard: OriginalVtimezoneRule[];
+  daylight: OriginalVtimezoneRule[];
+}
+
+export interface OriginalVtimezoneRule {
+  dtstart: string;
+  tzoffsetfrom: string;
+  tzoffsetto: string;
+  rrule?: string;
+  rdate?: string[];
+  tzname?: string[];
+  comment?: string[];
 }
 
 /**

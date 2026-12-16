@@ -27,6 +27,7 @@ import type { Account, Alias, AliasSender, Domain, Label, Rule, RuleAction, Sign
 import { deriveThreadIdFromSignalId } from "../../src/utils/id.js";
 import { buildCalendarSignalLookupId } from "../../src/processor/calendar/signal-lookup.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
+import { originalCalendar } from "../helpers/original-calendar.js";
 
 const PRIMARY_MODEL = "amazon.titan-embed-text-v2:0";
 
@@ -2237,7 +2238,7 @@ describe("processSideEffect — calendar forward", () => {
   function calendarSignal(id: string, veventUid: string): Signal<CalendarMeetingData> {
     return {
       id, signalLookupId: `sgn-meeting-${veventUid}`, threadId: thread.id, accountId: ACCOUNT_ID, source: "signal", type: "calendar_event", status: "active", labels: [], createdAt: TIMESTAMP,
-      data: { title: veventUid, startTime: "2099-01-01T10:00:00.000Z", organizer: "organizer@sender.org", attendees: [], veventUid, originalVeventUid: veventUid, method: "REQUEST", sequence: 0, linkedSignalId: emailWithForward.id },
+      data: { title: veventUid, startTime: "2099-01-01T10:00:00.000Z", organizer: "organizer@sender.org", attendees: [], veventUid, originalVeventUid: veventUid, method: "REQUEST", sequence: 0, linkedSignalId: emailWithForward.id, original: originalCalendar() },
     };
   }
 

@@ -6,6 +6,7 @@ import { ok, err } from "../../../src/errors.js";
 import { createMockLogger } from "../../helpers/mock-logger.js";
 import { makeHmacGeneratorFake } from "../../helpers/hmac-generator-fake.js";
 import ICAL from "ical.js";
+import { originalCalendar } from "../../helpers/original-calendar.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -47,6 +48,7 @@ function makeCalendarData(overrides: Partial<CalendarMeetingData> = {}): Calenda
     method: "REQUEST",
     sequence: 2,
     linkedSignalId: "sig-001",
+    original: originalCalendar(),
     ...overrides,
   };
 }

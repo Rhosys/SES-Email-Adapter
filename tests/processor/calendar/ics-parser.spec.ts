@@ -3,6 +3,7 @@ import { IcsParser, parseIcs, parseIcsEvents, sanitizeUrl } from "../../../src/p
 import { createMockLogger } from "../../helpers/mock-logger.js";
 import type { Attachment } from "../../../src/types/index.js";
 import type { ParsedCalendarEvent } from "../../../src/types/calendar.js";
+import { originalCalendar } from "../../helpers/original-calendar.js";
 
 function makeAttachment(overrides: Partial<Attachment> = {}): Attachment {
   return {
@@ -115,6 +116,7 @@ function makeCalendarEvent(overrides: Partial<ParsedCalendarEvent> = {}): Parsed
     sequence: 0,
     originalVeventUid: "uid-1",
     linkedSignalId: "",
+    original: originalCalendar(),
     ...overrides,
   };
 }
@@ -833,14 +835,14 @@ describe("parseIcsEvents — RRULE and RECURRENCE-ID", () => {
   ].join("\r\n");
   const [master, occurrence] = parseIcsEvents(new TextEncoder().encode(ics))._unsafeUnwrap().events;
 
-  it("the master carries the RRULE as recurrenceRule and has no recurrenceId", () => {
-    expect(master!.recurrenceRule).toBe("FREQ=WEEKLY");
+  it("the master carries the RRULE and has no recurrenceId", () => {
+    expect(master!.original.vevent.rrule).toBe("FREQ=WEEKLY");
     expect(master!.recurrenceId).toBeUndefined();
   });
 
-  it("the occurrence carries the start time of the occurrence it replaces as recurrenceId and has no recurrenceRule", () => {
+  it("the occurrence carries the start time of the occurrence it replaces as recurrenceId and has no RRULE", () => {
     expect(occurrence!.recurrenceId).toBe("2026-01-08T10:00:00.000Z");
-    expect(occurrence!.recurrenceRule).toBeUndefined();
+    expect(occurrence!.original.vevent.rrule).toBeUndefined();
   });
 
   it("the occurrence's own start time is its DTSTART, not its recurrenceId", () => {
