@@ -105,11 +105,21 @@ export function sanitizeHtml(rawHtml: string, window: Window): SanitizeResult {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const purify = DOMPurify(window as any);
 
+  // Leaf elements hidden with an inline style (preheader text) are removed from the raw
+  // markup, before parsing. Senders often put these <div>s directly inside a <table>
+  // (invalid HTML); happy-dom hoists the empty div out of the table but leaves its text
+  // behind as loose table content, which browsers then render visibly above the table.
+  // Only leaf elements (no nested tags) are matched, so nothing with real content is lost.
+  const preparedHtml = rawHtml.replace(
+    /<(div|span|p)\b[^>]*\sstyle\s*=\s*(["'])[^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden)[^"']*\2[^>]*>[^<]*<\/\1>/gi,
+    "",
+  );
+
   // Configure DOMPurify to strip dangerous elements. WHOLE_DOCUMENT keeps <html>, <head>
   // and the head's <style> blocks: email builders put most of their layout there (fonts,
   // card/button classes, responsive media queries), so returning only the body contents
   // renders the message unstyled.
-  const clean = purify.sanitize(rawHtml, {
+  const clean = purify.sanitize(preparedHtml, {
     FORBID_TAGS: FORBIDDEN_TAGS,
     FORBID_ATTR: FORBIDDEN_ATTRS,
     ALLOW_DATA_ATTR: false,

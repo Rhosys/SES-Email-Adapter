@@ -84,6 +84,13 @@ describe("html-sanitizer", () => {
   });
 
   describe("hidden text removal", () => {
+    it("does not leave hidden preheader text behind when its divs sit directly inside a table", () => {
+      const input = `<html><body><table width="100%"><div style="display: none; max-height: 0px; overflow: hidden;">Save your group</div><div style="display: none; max-height: 0px; overflow: hidden;">&nbsp;&zwnj;&nbsp;</div><tbody><tr><td>Real content</td></tr></tbody></table></body></html>`;
+      const result = sanitizeHtml(input, testWindow);
+      expect(result.html).not.toContain("Save your group");
+      expect(result.html).toContain("Real content");
+    });
+
     it("removes elements with display:none", () => {
       const input = `<p>Visible</p><span style="display:none">Hidden tracking text</span>`;
       const result = sanitizeHtml(input, testWindow);
