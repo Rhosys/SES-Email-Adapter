@@ -1,5 +1,5 @@
 import ICAL from "ical.js";
-import type { CalendarMeetingData } from "../../types/calendar.js";
+import type { CalendarMeetingData, IcalTime } from "../../types/calendar.js";
 import { BUILD_VERSION, PRODUCT_NAME } from "../../constants.js";
 import { buildVtimezone, writeOriginalVcalendar, writeOriginalVevent } from "./ics-original-values.js";
 
@@ -131,7 +131,7 @@ export function buildForwardIcs(opts: {
  */
 export function buildReplyIcs(opts: {
   veventUid: string;
-  recurrenceId?: string;
+  recurrenceId?: IcalTime;
   sequence: number;
   attendeeAddress: string;
   decision: "ACCEPTED" | "DECLINED" | "TENTATIVE";
@@ -149,11 +149,7 @@ export function buildReplyIcs(opts: {
   // UID — original VEVENT UID, not proxy
   vevent.addPropertyWithValue("uid", veventUid);
 
-  if (recurrenceId !== undefined) {
-    const recurrenceIdProperty = new ICAL.Property("recurrence-id");
-    recurrenceIdProperty.setValue(isoToIcalTime(recurrenceId));
-    vevent.addProperty(recurrenceIdProperty);
-  }
+  if (recurrenceId !== undefined) writeOriginalVevent(vevent, { recurrenceId });
 
   // SEQUENCE
   vevent.addPropertyWithValue("sequence", sequence);

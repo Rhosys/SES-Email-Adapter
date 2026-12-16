@@ -4,6 +4,7 @@ import type { CalendarMeetingData } from "../../../src/types/calendar.js";
 import ICAL from "ical.js";
 import { originalCalendar } from "../../helpers/original-calendar.js";
 import { parseIcs } from "../../../src/processor/calendar/ics-parser.js";
+import type { IcalTime } from "../../../src/types/calendar.js";
 
 function makeCalendarData(overrides: Partial<CalendarMeetingData> = {}): CalendarMeetingData {
   return {
@@ -273,7 +274,7 @@ describe("buildForwardIcs — occurrence and all-day values", () => {
 });
 
 describe("buildReplyIcs — occurrence exception", () => {
-  const replyVevent = (recurrenceId?: string) => new ICAL.Component(ICAL.parse(buildReplyIcs({
+  const replyVevent = (recurrenceId?: IcalTime) => new ICAL.Component(ICAL.parse(buildReplyIcs({
     veventUid: "uid-original-123",
     ...(recurrenceId ? { recurrenceId } : {}),
     sequence: 3,
@@ -283,7 +284,12 @@ describe("buildReplyIcs — occurrence exception", () => {
   }))).getFirstSubcomponent("vevent")!;
 
   it("writes RECURRENCE-ID so the organizer applies the answer to that occurrence only", () => {
-    expect(replyVevent("2025-03-22T10:00:00.000Z").getFirstPropertyValue("recurrence-id")!.toString()).toBe("2025-03-22T10:00:00Z");
+    expect(replyVevent({ value: "2025-03-22T10:00:00", tzid: "Europe/Zurich" }).getFirstProperty("recurrence-id")!.toJSON())
+      .toEqual(["recurrence-id", { tzid: "Europe/Zurich" }, "date-time", "2025-03-22T10:00:00"]);
+  });
+
+  it("writes an all-day occurrence's RECURRENCE-ID as a DATE, matching the organizer's DTSTART", () => {
+    expect(replyVevent({ value: "2025-03-22" }).getFirstProperty("recurrence-id")!.toJSON()).toEqual(["recurrence-id", {}, "date", "2025-03-22"]);
   });
 
   it("writes no RECURRENCE-ID when answering the master", () => {

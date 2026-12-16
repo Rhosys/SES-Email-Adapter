@@ -289,7 +289,7 @@ export class CalendarForwarder {
 
     const icsContent = buildReplyIcs({
       veventUid,
-      ...(originalCalendarMeetingInvite.recurrenceId !== undefined ? { recurrenceId: originalCalendarMeetingInvite.recurrenceId } : {}),
+      ...(originalCalendarMeetingInvite.original.vevent.recurrenceId !== undefined ? { recurrenceId: originalCalendarMeetingInvite.original.vevent.recurrenceId } : {}),
       sequence: originalCalendarMeetingInvite.sequence,
       attendeeAddress: aliasAddress,
       decision: PARTSTAT_MAP[decision],
