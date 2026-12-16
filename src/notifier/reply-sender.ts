@@ -86,7 +86,7 @@ export class ReplySenderService implements ReplySender {
     accountId?: string;
     signalId?: string;
     threadId?: string;
-    /** Hop count read off the message being replied to (its `X-Numaeel-Hop-Count` header, if any). Omit for a compose-from-scratch with no prior hop. */
+    /** Hop count read off the message being replied to (its `TAG_HOP_COUNT` header, if any). Omit for a compose-from-scratch with no prior hop. */
     hopCount?: number;
     /** RFC 3834 — set for messages a human did not compose (pongs, vacation-style auto-replies). Never set for a user's own draft send. */
     autoSubmitted?: boolean;

@@ -29,7 +29,7 @@ import { buildForwardIcs, buildReplyIcs } from "./ics-builder.js";
 import { buildMimeMessage } from "../../email/mime-builder.js";
 import { formatAddress } from "../../email/address.js";
 import { buildOutboundMsgId } from "../message-id.js";
-import { TAG_SIGNAL_ID, TAG_THREAD_ID, TAG_ACCOUNT_ID } from "../../email/ses-tags.js";
+import { TAG_PREFIX, TAG_SIGNAL_ID, TAG_THREAD_ID, TAG_ACCOUNT_ID } from "../../email/ses-tags.js";
 import type { HmacSecretGenerator } from "./hmac-secret-generator.js";
 
 // ---------------------------------------------------------------------------
@@ -215,7 +215,7 @@ export class CalendarForwarder {
       method: calendarData.method,
       tenant: this.emailService.platformTenant,
       sendType: "calendar-forward",
-      headers: [{ Name: "X-Numaeel-Calendar-Signal-Id", Value: calendarSignal.id }],
+      headers: [{ Name: `${TAG_PREFIX}Calendar-Signal-Id`, Value: calendarSignal.id }],
       permanentLogCode: "calendar_forwarder.send_permanent",
       logContext: { accountId, signalId: calendarSignal.id },
     }, logger);

@@ -1,5 +1,6 @@
 import ICAL from "ical.js";
 import type { CalendarMeetingData } from "../../types/calendar.js";
+import { PRODUCT_NAME } from "../../constants.js";
 
 /**
  * Parse an ISO 8601 date-time string into an ICAL.Time in UTC.
@@ -41,7 +42,7 @@ export function buildForwardIcs(opts: {
 
   const cal = new ICAL.Component("vcalendar");
   cal.addPropertyWithValue("version", "2.0");
-  cal.addPropertyWithValue("prodid", "-//Numaeel//Calendar Proxy//EN");
+  cal.addPropertyWithValue("prodid", `-//${PRODUCT_NAME}//Calendar Proxy//EN`);
   cal.addPropertyWithValue("method", calendarData.method);
 
   const vevent = new ICAL.Component("vevent");
@@ -131,7 +132,7 @@ export function buildReplyIcs(opts: {
 
   const cal = new ICAL.Component("vcalendar");
   cal.addPropertyWithValue("version", "2.0");
-  cal.addPropertyWithValue("prodid", "-//Numaeel//Calendar Proxy//EN");
+  cal.addPropertyWithValue("prodid", `-//${PRODUCT_NAME}//Calendar Proxy//EN`);
   cal.addPropertyWithValue("method", "REPLY");
 
   const vevent = new ICAL.Component("vevent");

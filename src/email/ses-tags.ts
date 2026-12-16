@@ -1,5 +1,7 @@
+import { PRODUCT_NAME } from "../constants.js";
+
 /** Centralised tag prefix — single source of truth for the codename namespace. */
-export const TAG_PREFIX = "X-Numaeel-";
+export const TAG_PREFIX = `X-${PRODUCT_NAME}-`;
 
 /** Pre-built tag name constants for use in feedback processing. */
 export const TAG_TYPE = `${TAG_PREFIX}Type`;

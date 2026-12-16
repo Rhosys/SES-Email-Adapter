@@ -7,6 +7,7 @@
 // The processor quarantines tagged signals; the workflow captures what kind of
 // email it is (or is pretending to be), which is more actionable than just "spam".
 import type { Workflow } from "./workflow-registry.js";
+import { PRODUCT_NAME } from "../constants.js";
 export { WORKFLOWS } from "./workflow-registry.js";
 export type { Workflow } from "./workflow-registry.js";
 
@@ -329,8 +330,8 @@ export interface Alias {
 // Platform-level senders: not stored in the DB (not user-owned aliases), just hardcoded
 // local-part + display name pairs used to build a "Name <local@MAIL_DOMAIN>" From address.
 export const PLATFORM_ALIASES = {
-  notifications: { localPart: "noreply", name: "Numaeel" },
-  digest: { localPart: "digest", name: "Numaeel Digest" },
+  notifications: { localPart: "noreply", name: PRODUCT_NAME },
+  digest: { localPart: "digest", name: `${PRODUCT_NAME} Digest` },
 } as const;
 
 export function platformFromAddress(key: keyof typeof PLATFORM_ALIASES, domain: string): string {

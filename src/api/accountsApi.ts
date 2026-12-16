@@ -11,6 +11,7 @@ import { UpdateAccountRequest, InviteUserRequest, UpdateUserRequest } from "./re
 import { Account as AccountSchema, Pagination as PaginationSchema } from "./schemas.js";
 import type * as Api from "./schemas.js";
 import { timezoneAllowlist } from "./timezone-allowlist.js";
+import { PRODUCT_NAME } from "../constants.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import type { Logger } from "../logger.js";
 import type { Account as DbAccount, Account, Pagination } from "../types/index.js";
@@ -323,8 +324,8 @@ export class AccountsApi {
       const triggerId = `invite-${inviteId}`;
       const htmlBody = await renderTemplate("team-invite", { accountName, inviteUrl, domain: emailService.appDomain, emailType: "team-invite" });
       const tags = buildEmailTags({ accountId, fullDate, invocationId: logger.getInvocationId(), triggerId });
-      const textBody = `You've been invited to join ${accountName} on Numaeel.\n\nAccept your invite: ${inviteUrl}\n\nView your account: ${emailService.appBaseUrl}/a/`;
-      const sendResult = await emailService.send({ to: [body.email], subject: `You've been invited to join ${accountName} on Numaeel`, textBody, htmlBody, sendType: "account-invite", tags, fromSender: platformFromAddress("notifications", MAIL_DOMAIN), accountId: emailService.platformTenant });
+      const textBody = `You've been invited to join ${accountName} on ${PRODUCT_NAME}.\n\nAccept your invite: ${inviteUrl}\n\nView your account: ${emailService.appBaseUrl}/a/`;
+      const sendResult = await emailService.send({ to: [body.email], subject: `You've been invited to join ${accountName} on ${PRODUCT_NAME}`, textBody, htmlBody, sendType: "account-invite", tags, fromSender: platformFromAddress("notifications", MAIL_DOMAIN), accountId: emailService.platformTenant });
       if (sendResult.isErr()) {
         if (sendResult.error.kind === "permanent_ses_error") {
           logger.warn("Team invite email permanently rejected by SES — will not retry.", { code: "invite.email_send_permanent", accountId, email: body.email, inviteId, error: sendResult.error });
