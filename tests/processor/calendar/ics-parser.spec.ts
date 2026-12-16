@@ -808,3 +808,42 @@ describe("parseIcs — METHOD fallback by ORGANIZER presence", () => {
     expect(result._unsafeUnwrap().calendarData.method).toBe("PUBLISH");
   });
 });
+
+describe("parseIcsEvents — RRULE and RECURRENCE-ID", () => {
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Test//Test//EN",
+    "METHOD:REQUEST",
+    "BEGIN:VEVENT",
+    "UID:weekly-uid",
+    "DTSTART:20260101T100000Z",
+    "RRULE:FREQ=WEEKLY",
+    "SUMMARY:Weekly sync",
+    "ORGANIZER:mailto:org@example.com",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:weekly-uid",
+    "RECURRENCE-ID:20260108T100000Z",
+    "DTSTART:20260108T130000Z",
+    "SUMMARY:Weekly sync moved",
+    "ORGANIZER:mailto:org@example.com",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  const [master, occurrence] = parseIcsEvents(new TextEncoder().encode(ics))._unsafeUnwrap().events;
+
+  it("the master carries the RRULE as recurrenceRule and has no recurrenceId", () => {
+    expect(master!.recurrenceRule).toBe("FREQ=WEEKLY");
+    expect(master!.recurrenceId).toBeUndefined();
+  });
+
+  it("the occurrence carries the start time of the occurrence it replaces as recurrenceId and has no recurrenceRule", () => {
+    expect(occurrence!.recurrenceId).toBe("2026-01-08T10:00:00.000Z");
+    expect(occurrence!.recurrenceRule).toBeUndefined();
+  });
+
+  it("the occurrence's own start time is its DTSTART, not its recurrenceId", () => {
+    expect(occurrence!.startTime).toBe("2026-01-08T13:00:00.000Z");
+  });
+});
