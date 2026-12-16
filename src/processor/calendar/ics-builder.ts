@@ -123,12 +123,13 @@ export function buildForwardIcs(opts: {
  */
 export function buildReplyIcs(opts: {
   veventUid: string;
+  recurrenceId?: string;
   sequence: number;
   attendeeAddress: string;
   decision: "ACCEPTED" | "DECLINED" | "TENTATIVE";
   organizerAddress: string;
 }): string {
-  const { veventUid, sequence, attendeeAddress, decision, organizerAddress } = opts;
+  const { veventUid, recurrenceId, sequence, attendeeAddress, decision, organizerAddress } = opts;
 
   const cal = new ICAL.Component("vcalendar");
   cal.addPropertyWithValue("version", "2.0");
@@ -139,6 +140,12 @@ export function buildReplyIcs(opts: {
 
   // UID — original VEVENT UID, not proxy
   vevent.addPropertyWithValue("uid", veventUid);
+
+  if (recurrenceId !== undefined) {
+    const recurrenceIdProperty = new ICAL.Property("recurrence-id");
+    recurrenceIdProperty.setValue(isoToIcalTime(recurrenceId));
+    vevent.addProperty(recurrenceIdProperty);
+  }
 
   // SEQUENCE
   vevent.addPropertyWithValue("sequence", sequence);

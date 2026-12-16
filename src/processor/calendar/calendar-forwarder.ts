@@ -263,7 +263,7 @@ export class CalendarForwarder {
     // Cancelled: the invite's latest collapsed state is a CANCEL. Accept the RSVP, don't relay.
     if (cancelled) {
       logger.info("RSVP for a cancelled calendar invite — accepted but not relayed to the organizer.", {
-        code: "rsvp.invite_cancelled", accountId, veventUid,
+        code: "rsvp.invite_cancelled", accountId, calendarEvent: originalCalendarMeetingInvite,
       });
       return ok({ messageId: "", outboundMsgId: "" });
     }
@@ -272,7 +272,7 @@ export class CalendarForwarder {
     // RSVP to. Expected traffic, not a failure — drop with INFO.
     if (originalCalendarMeetingInvite.method.toUpperCase() !== "REQUEST") {
       logger.info("RSVP for a non-REQUEST calendar invite — not RSVP-eligible. Dropping.", {
-        code: "rsvp.not_rsvpable_method", accountId, veventUid, method: originalCalendarMeetingInvite.method,
+        code: "rsvp.not_rsvpable_method", accountId, calendarEvent: originalCalendarMeetingInvite,
       });
       return ok({ messageId: "", outboundMsgId: "" });
     }
@@ -282,13 +282,14 @@ export class CalendarForwarder {
     // never normal traffic, hence ERROR. Short-circuit before building the MIME or calling SES.
     if (!organizerAddress.trim()) {
       logger.error("RSVP invite has no organizer address — non-conformant (RFC 5546 requires ORGANIZER on a REQUEST). Dropping.", {
-        code: "rsvp.no_organizer_address", accountId, veventUid,
+        code: "rsvp.no_organizer_address", accountId, calendarEvent: originalCalendarMeetingInvite,
       });
       return ok({ messageId: "", outboundMsgId: "" });
     }
 
     const icsContent = buildReplyIcs({
       veventUid,
+      ...(originalCalendarMeetingInvite.recurrenceId !== undefined ? { recurrenceId: originalCalendarMeetingInvite.recurrenceId } : {}),
       sequence: originalCalendarMeetingInvite.sequence,
       attendeeAddress: aliasAddress,
       decision: PARTSTAT_MAP[decision],

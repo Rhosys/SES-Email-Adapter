@@ -214,16 +214,21 @@ describe("buildForwardIcs — occurrence exception", () => {
 });
 
 describe("buildReplyIcs — occurrence exception", () => {
-  const vevent = new ICAL.Component(ICAL.parse(buildReplyIcs({
+  const replyVevent = (recurrenceId?: string) => new ICAL.Component(ICAL.parse(buildReplyIcs({
     veventUid: "uid-original-123",
+    ...(recurrenceId ? { recurrenceId } : {}),
     sequence: 3,
     attendeeAddress: "alias@example.com",
     decision: "ACCEPTED",
     organizerAddress: "alice@example.com",
   }))).getFirstSubcomponent("vevent")!;
 
-  it("does not write RECURRENCE-ID", () => {
-    expect(vevent.getFirstPropertyValue("recurrence-id")).toBeNull();
+  it("writes RECURRENCE-ID so the organizer applies the answer to that occurrence only", () => {
+    expect(replyVevent("2025-03-22T10:00:00.000Z").getFirstPropertyValue("recurrence-id")!.toString()).toBe("2025-03-22T10:00:00Z");
+  });
+
+  it("writes no RECURRENCE-ID when answering the master", () => {
+    expect(replyVevent().getFirstPropertyValue("recurrence-id")).toBeNull();
   });
 });
 
