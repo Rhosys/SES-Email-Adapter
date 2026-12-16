@@ -33,6 +33,7 @@ import ICAL from "ical.js";
 // ---------------------------------------------------------------------------
 
 import { makeHmacGeneratorFake } from "../../helpers/hmac-generator-fake.js";
+import { originalCalendar } from "../../helpers/original-calendar.js";
 
 const hmac = makeHmacGeneratorFake();
 
@@ -97,6 +98,7 @@ function makeCalendarSignal(overrides: Partial<CalendarMeetingData> = {}): Signa
       sequence: 1,
       status: "CONFIRMED",
       linkedSignalId: "sgn-email-001",
+      original: originalCalendar(),
       ...overrides,
     },
   } as Signal<CalendarMeetingData>;

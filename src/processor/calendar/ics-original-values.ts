@@ -142,6 +142,121 @@ const VTIMEZONE_RULE_READERS: ReadersFor<OriginalVtimezoneRule> = {
   comment: allText("comment"),
 };
 
+// ---------------------------------------------------------------------------
+// Writers: the inverse of the readers, used to forward the organizer's values unchanged.
+// ---------------------------------------------------------------------------
+
+function icalTimeJCal(name: string, time: IcalTime): unknown[] {
+  const parameters = time.tzid !== undefined ? { tzid: time.tzid } : {};
+  if (time.value.includes("/")) return [name, parameters, "period", time.value.split("/")];
+  return [name, parameters, time.value.length === 10 ? "date" : "date-time", time.value];
+}
+
+function addJCal(component: IcalComponent, jCal: unknown[]): void {
+  component.addProperty(new ICAL.Property(jCal as never));
+}
+
+function addRecurrenceRule(component: IcalComponent, rule: string): void {
+  component.addPropertyWithValue("rrule", ICAL.Recur.fromString(rule));
+}
+
+type WritersFor<T> = { [K in keyof T]-?: (component: IcalComponent, value: Exclude<T[K], undefined>) => void };
+
+const writeTime = (name: string) => (component: IcalComponent, time: IcalTime) => addJCal(component, icalTimeJCal(name, time));
+const writeTimes = (name: string) => (component: IcalComponent, times: IcalTime[]) => times.forEach(time => addJCal(component, icalTimeJCal(name, time)));
+const writeDateTime = (name: string) => (component: IcalComponent, value: string) => addJCal(component, [name, {}, "date-time", value]);
+const writeText = (name: string) => (component: IcalComponent, value: string) => addJCal(component, [name, {}, "text", value]);
+const writeTexts = (name: string) => (component: IcalComponent, values: string[]) => values.forEach(value => addJCal(component, [name, {}, "text", value]));
+// X- values are written untyped so ical.js neither escapes nor re-types what the organizer sent.
+const writeUnknown = (name: string) => (component: IcalComponent, value: string) => addJCal(component, [name, {}, "unknown", value]);
+
+const VEVENT_WRITERS: WritersFor<OriginalVevent> = {
+  dtstart: writeTime("dtstart"),
+  dtend: writeTime("dtend"),
+  duration: (component, value) => addJCal(component, ["duration", {}, "duration", value]),
+  recurrenceId: writeTime("recurrence-id"),
+  rrule: addRecurrenceRule,
+  exdate: writeTimes("exdate"),
+  rdate: writeTimes("rdate"),
+  created: writeDateTime("created"),
+  lastModified: writeDateTime("last-modified"),
+  transp: writeText("transp"),
+  class: writeText("class"),
+  priority: (component, value) => addJCal(component, ["priority", {}, "integer", value]),
+  categories: (component, values) => addJCal(component, ["categories", {}, "text", ...values]),
+  resources: (component, values) => addJCal(component, ["resources", {}, "text", ...values]),
+  contact: writeTexts("contact"),
+  comment: writeTexts("comment"),
+  geo: (component, { latitude, longitude }) => addJCal(component, ["geo", {}, "float", [latitude, longitude]]),
+  xGoogleConference: writeUnknown("x-google-conference"),
+  xMicrosoftCdoBusystatus: writeUnknown("x-microsoft-cdo-busystatus"),
+  xMicrosoftCdoIntendedstatus: writeUnknown("x-microsoft-cdo-intendedstatus"),
+  xMicrosoftCdoImportance: writeUnknown("x-microsoft-cdo-importance"),
+  xMicrosoftMsncalendarAlldayevent: writeUnknown("x-microsoft-msncalendar-alldayevent"),
+  xMicrosoftDisallowCounter: writeUnknown("x-microsoft-disallow-counter"),
+  xAppleStructuredLocation: (component, location) => addJCal(component, ["x-apple-structured-location", {
+    ...(location.xAddress !== undefined ? { "x-address": location.xAddress } : {}),
+    ...(location.xTitle !== undefined ? { "x-title": location.xTitle } : {}),
+    ...(location.xAppleRadius !== undefined ? { "x-apple-radius": location.xAppleRadius } : {}),
+    ...(location.xAppleMapkitHandle !== undefined ? { "x-apple-mapkit-handle": location.xAppleMapkitHandle } : {}),
+  }, "uri", location.value]),
+  xAppleTravelAdvisoryBehavior: writeUnknown("x-apple-travel-advisory-behavior"),
+  xAppleTravelDuration: writeUnknown("x-apple-travel-duration"),
+  xAppleTravelStart: writeUnknown("x-apple-travel-start"),
+};
+
+const VCALENDAR_WRITERS: WritersFor<OriginalVcalendar> = {
+  xWrTimezone: writeUnknown("x-wr-timezone"),
+  xWrCalname: writeUnknown("x-wr-calname"),
+  xWrCaldesc: writeUnknown("x-wr-caldesc"),
+};
+
+const VTIMEZONE_RULE_WRITERS: WritersFor<OriginalVtimezoneRule> = {
+  dtstart: writeDateTime("dtstart"),
+  tzoffsetfrom: (component, value) => addJCal(component, ["tzoffsetfrom", {}, "utc-offset", value]),
+  tzoffsetto: (component, value) => addJCal(component, ["tzoffsetto", {}, "utc-offset", value]),
+  rrule: addRecurrenceRule,
+  rdate: (component, values) => values.forEach(value => addJCal(component, icalTimeJCal("rdate", { value }))),
+  tzname: writeTexts("tzname"),
+  comment: writeTexts("comment"),
+};
+
+function writeComponent<T extends object>(component: IcalComponent, values: T, writers: WritersFor<T>): void {
+  for (const key of Object.keys(writers) as (keyof T)[]) {
+    const value = values[key];
+    if (value !== undefined) writers[key](component, value as Exclude<T[keyof T], undefined>);
+  }
+}
+
+export function writeOriginalVevent(vevent: IcalComponent, values: OriginalVevent): void {
+  writeComponent(vevent, values, VEVENT_WRITERS);
+}
+
+export function writeOriginalVcalendar(vcalendar: IcalComponent, values: OriginalVcalendar): void {
+  writeComponent(vcalendar, values, VCALENDAR_WRITERS);
+}
+
+const VTIMEZONE_WRITERS: WritersFor<Omit<OriginalVtimezone, "standard" | "daylight">> = {
+  tzid: writeText("tzid"),
+  tzurl: (component, value) => addJCal(component, ["tzurl", {}, "uri", value]),
+  lastModified: writeDateTime("last-modified"),
+  xLicLocation: writeUnknown("x-lic-location"),
+};
+
+export function buildVtimezone(timezone: OriginalVtimezone): IcalComponent {
+  const vtimezone = new ICAL.Component("vtimezone");
+  const { standard, daylight, ...properties } = timezone;
+  writeComponent(vtimezone, properties, VTIMEZONE_WRITERS);
+  for (const [name, rules] of [["daylight", daylight], ["standard", standard]] as const) {
+    for (const rule of rules) {
+      const ruleComponent = new ICAL.Component(name);
+      writeComponent(ruleComponent, rule, VTIMEZONE_RULE_WRITERS);
+      vtimezone.addSubcomponent(ruleComponent);
+    }
+  }
+  return vtimezone;
+}
+
 /** iCalendar properties stored in their own `CalendarMeetingData` field rather than in `original`. */
 export const READ_INTO_CALENDAR_MEETING_DATA = {
   method: "method",

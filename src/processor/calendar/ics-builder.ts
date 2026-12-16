@@ -1,6 +1,7 @@
 import ICAL from "ical.js";
 import type { CalendarMeetingData } from "../../types/calendar.js";
 import { BUILD_VERSION, PRODUCT_NAME } from "../../constants.js";
+import { buildVtimezone, writeOriginalVcalendar, writeOriginalVevent } from "./ics-original-values.js";
 
 /**
  * Parse an ISO 8601 date-time string into an ICAL.Time in UTC.
@@ -44,6 +45,8 @@ export function buildForwardIcs(opts: {
   cal.addPropertyWithValue("version", "2.0");
   cal.addPropertyWithValue("prodid", `-//${PRODUCT_NAME}//Calendar Proxy ${BUILD_VERSION.releaseDate}//EN`);
   cal.addPropertyWithValue("method", calendarData.method);
+  writeOriginalVcalendar(cal, calendarData.original.vcalendar);
+  for (const timezone of calendarData.original.vtimezones) cal.addSubcomponent(buildVtimezone(timezone));
 
   const vevent = new ICAL.Component("vevent");
 
@@ -53,17 +56,22 @@ export function buildForwardIcs(opts: {
   // SEQUENCE
   vevent.addPropertyWithValue("sequence", calendarData.sequence);
 
-  // DTSTART
-  const dtstart = new ICAL.Property("dtstart");
-  dtstart.setValue(isoToIcalTime(calendarData.startTime));
-  vevent.addProperty(dtstart);
-
-  // DTEND (optional)
-  if (calendarData.endTime !== undefined) {
+  const original = calendarData.original.vevent;
+  // A CANCEL may omit DTSTART (RFC 5546 allows it once METHOD is set); the UTC times still name the meeting.
+  if (original.dtstart === undefined) {
+    const dtstart = new ICAL.Property("dtstart");
+    dtstart.setValue(isoToIcalTime(calendarData.startTime));
+    vevent.addProperty(dtstart);
+  }
+  if (original.dtend === undefined && original.duration === undefined && calendarData.endTime !== undefined) {
     const dtend = new ICAL.Property("dtend");
     dtend.setValue(isoToIcalTime(calendarData.endTime));
     vevent.addProperty(dtend);
   }
+  writeOriginalVevent(vevent, original);
+
+  // URL — the sanitized value, never the organizer's raw one.
+  if (calendarData.url) vevent.addPropertyWithValue("url", calendarData.url);
 
   // SUMMARY
   vevent.addPropertyWithValue("summary", calendarData.title);

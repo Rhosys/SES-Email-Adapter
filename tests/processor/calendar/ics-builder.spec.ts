@@ -3,6 +3,7 @@ import { buildForwardIcs, buildReplyIcs } from "../../../src/processor/calendar/
 import type { CalendarMeetingData } from "../../../src/types/calendar.js";
 import ICAL from "ical.js";
 import { originalCalendar } from "../../helpers/original-calendar.js";
+import { parseIcs } from "../../../src/processor/calendar/ics-parser.js";
 
 function makeCalendarData(overrides: Partial<CalendarMeetingData> = {}): CalendarMeetingData {
   return {
@@ -192,26 +193,82 @@ describe("buildForwardIcs — proxy ORGANIZER format and CN", () => {
   });
 });
 
-describe("buildForwardIcs — occurrence exception", () => {
-  const ics = buildForwardIcs({
-    calendarData: makeCalendarData({ recurrenceId: "2025-03-22T10:00:00.000Z", original: originalCalendar({ rrule: "FREQ=WEEKLY" }) }),
-    proxyUid: "acc-abc123.arc-def456.uid-original-123.hmac1234567890ab@platform.email.rhosys.cloud",
+describe("buildForwardIcs — forwards the organizer's original values", () => {
+  const sourceIcs = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Google Inc//Google Calendar 70.9054//EN", "METHOD:REQUEST",
+    "X-WR-TIMEZONE:Europe/Zurich", "X-WR-CALNAME:Work",
+    "BEGIN:VTIMEZONE", "TZID:Europe/Zurich", "X-LIC-LOCATION:Europe/Zurich",
+    "BEGIN:DAYLIGHT", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200", "TZNAME:CEST", "DTSTART:19700329T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "END:DAYLIGHT",
+    "BEGIN:STANDARD", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "TZNAME:CET", "DTSTART:19701025T030000", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "END:STANDARD",
+    "END:VTIMEZONE",
+    "BEGIN:VEVENT", "UID:weekly-1@google.com", "DTSTAMP:20260101T000000Z", "SEQUENCE:2", "SUMMARY:Weekly sync", "ORGANIZER;CN=Alice:mailto:alice@example.com",
+    "DTSTART;TZID=Europe/Zurich:20260105T100000", "DTEND;TZID=Europe/Zurich:20260105T110000",
+    "RRULE:FREQ=WEEKLY;BYDAY=MO", "EXDATE;TZID=Europe/Zurich:20260112T100000", "RDATE;TZID=Europe/Zurich:20260124T100000",
+    "CREATED:20251201T080000Z", "LAST-MODIFIED:20251202T080000Z", "TRANSP:OPAQUE", "CLASS:PUBLIC", "PRIORITY:5",
+    "CATEGORIES:WORK,PLANNING", "RESOURCES:PROJECTOR", "CONTACT:Jim Dolittle", "COMMENT:Bring the slides", "GEO:47.37;8.54",
+    "X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij", "X-MICROSOFT-CDO-BUSYSTATUS:BUSY",
+    "X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS=Bahnhofstrasse 1;X-TITLE=Office:geo:47.37,8.54",
+    "X-NOT-TRACKED:dropped",
+    "END:VEVENT", "END:VCALENDAR",
+  ].join("\r\n");
+  const source = parseIcs(new TextEncoder().encode(sourceIcs))._unsafeUnwrap().calendarData;
+  const forwarded = buildForwardIcs({
+    calendarData: { ...source, method: "REQUEST" },
+    proxyUid: "acc-abc123.arc-def456.weekly-1@google.com.hmac1234567890ab@platform.email.rhosys.cloud",
     proxyOrganizer: "mailto:arc-def456@acc-abc123.platform.email.rhosys.cloud",
-    organizerCn: "Alice Smith",
+    organizerCn: "Alice",
     attendeeAddress: "user@gmail.com",
   });
-  const vevent = new ICAL.Component(ICAL.parse(ics)).getFirstSubcomponent("vevent")!;
+  const reparsed = parseIcs(new TextEncoder().encode(forwarded))._unsafeUnwrap();
 
-  it("writes the proxy UID as the VEVENT UID", () => {
-    expect(vevent.getFirstPropertyValue("uid")).toBe("acc-abc123.arc-def456.uid-original-123.hmac1234567890ab@platform.email.rhosys.cloud");
+  it("every tracked VEVENT value survives the forward unchanged", () => {
+    expect(reparsed.calendarData.original.vevent).toEqual(source.original.vevent);
   });
 
-  it("does not write RECURRENCE-ID", () => {
-    expect(vevent.getFirstPropertyValue("recurrence-id")).toBeNull();
+  it("the VCALENDAR X-WR values and the VTIMEZONE survive the forward unchanged", () => {
+    expect(reparsed.calendarData.original.vcalendar).toEqual(source.original.vcalendar);
+    expect(reparsed.calendarData.original.vtimezones).toEqual(source.original.vtimezones);
   });
 
-  it("does not write RRULE", () => {
-    expect(vevent.getFirstPropertyValue("rrule")).toBeNull();
+  it("DTSTART keeps its TZID rather than being converted to UTC", () => {
+    expect(forwarded).toContain("DTSTART;TZID=Europe/Zurich:20260105T100000");
+  });
+
+  it("an untracked property is not forwarded and the forward has nothing untracked", () => {
+    expect(forwarded).not.toContain("X-NOT-TRACKED");
+    expect(reparsed.untrackedProperties).toEqual([]);
+  });
+
+  it("still writes the proxy UID", () => {
+    expect(reparsed.calendarData.veventUid).toBe("acc-abc123.arc-def456.weekly-1@google.com.hmac1234567890ab@platform.email.rhosys.cloud");
+  });
+});
+
+describe("buildForwardIcs — occurrence and all-day values", () => {
+  const forwardOf = (veventLines: string[]) => {
+    const source = parseIcs(new TextEncoder().encode([
+      "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//Test//EN", "METHOD:REQUEST",
+      "BEGIN:VEVENT", "UID:uid-1", "DTSTAMP:20260101T000000Z", "SUMMARY:Event", "ORGANIZER:mailto:alice@example.com",
+      ...veventLines, "END:VEVENT", "END:VCALENDAR",
+    ].join("\r\n")))._unsafeUnwrap().calendarData;
+    const ics = buildForwardIcs({ calendarData: { ...source, method: "REQUEST" }, proxyUid: "proxy@platform.email.rhosys.cloud", proxyOrganizer: "mailto:p@platform.email.rhosys.cloud", organizerCn: "Alice", attendeeAddress: "user@gmail.com" });
+    return new ICAL.Component(ICAL.parse(ics)).getFirstSubcomponent("vevent")!;
+  };
+
+  it("writes RECURRENCE-ID so the occurrence does not replace its master", () => {
+    const vevent = forwardOf(["RECURRENCE-ID:20260112T100000Z", "DTSTART:20260112T130000Z"]);
+    expect(vevent.getFirstProperty("recurrence-id")!.toJSON()).toEqual(["recurrence-id", {}, "date-time", "2026-01-12T10:00:00Z"]);
+  });
+
+  it("keeps an all-day event as a DATE", () => {
+    const vevent = forwardOf(["DTSTART;VALUE=DATE:20260105", "DTEND;VALUE=DATE:20260106"]);
+    expect(vevent.getFirstProperty("dtstart")!.toJSON()).toEqual(["dtstart", {}, "date", "2026-01-05"]);
+  });
+
+  it("writes DURATION when the source has no DTEND", () => {
+    const vevent = forwardOf(["DTSTART:20260105T090000Z", "DURATION:PT1H30M"]);
+    expect(vevent.getFirstPropertyValue("duration")!.toString()).toBe("PT1H30M");
+    expect(vevent.getFirstProperty("dtend")).toBeNull();
   });
 });
 
