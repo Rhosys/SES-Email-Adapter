@@ -189,3 +189,40 @@ describe("buildForwardIcs — proxy ORGANIZER format and CN", () => {
     expect(organizer.getParameter("cn")).toBe("Alice Smith");
   });
 });
+
+describe("buildForwardIcs — occurrence exception", () => {
+  const ics = buildForwardIcs({
+    calendarData: makeCalendarData({ recurrenceId: "2025-03-22T10:00:00.000Z", recurrenceRule: "FREQ=WEEKLY" }),
+    proxyUid: "acc-abc123.arc-def456.uid-original-123.hmac1234567890ab@platform.email.rhosys.cloud",
+    proxyOrganizer: "mailto:arc-def456@acc-abc123.platform.email.rhosys.cloud",
+    organizerCn: "Alice Smith",
+    attendeeAddress: "user@gmail.com",
+  });
+  const vevent = new ICAL.Component(ICAL.parse(ics)).getFirstSubcomponent("vevent")!;
+
+  it("writes the proxy UID as the VEVENT UID", () => {
+    expect(vevent.getFirstPropertyValue("uid")).toBe("acc-abc123.arc-def456.uid-original-123.hmac1234567890ab@platform.email.rhosys.cloud");
+  });
+
+  it("does not write RECURRENCE-ID", () => {
+    expect(vevent.getFirstPropertyValue("recurrence-id")).toBeNull();
+  });
+
+  it("does not write RRULE", () => {
+    expect(vevent.getFirstPropertyValue("rrule")).toBeNull();
+  });
+});
+
+describe("buildReplyIcs — occurrence exception", () => {
+  const vevent = new ICAL.Component(ICAL.parse(buildReplyIcs({
+    veventUid: "uid-original-123",
+    sequence: 3,
+    attendeeAddress: "alias@example.com",
+    decision: "ACCEPTED",
+    organizerAddress: "alice@example.com",
+  }))).getFirstSubcomponent("vevent")!;
+
+  it("does not write RECURRENCE-ID", () => {
+    expect(vevent.getFirstPropertyValue("recurrence-id")).toBeNull();
+  });
+});
