@@ -226,3 +226,40 @@ describe("buildReplyIcs — occurrence exception", () => {
     expect(vevent.getFirstPropertyValue("recurrence-id")).toBeNull();
   });
 });
+
+describe("PRODID — product name and bundled release date", () => {
+  const expectedProdId = "-//Numaeel//Calendar Proxy 2026-01-01T00:00:00.000Z//EN";
+
+  it("buildForwardIcs writes the product name and release date", () => {
+    const ics = buildForwardIcs({
+      calendarData: makeCalendarData(),
+      proxyUid: "acc-abc123.arc-def456.uid-original-123.hmac1234567890ab@platform.email.rhosys.cloud",
+      proxyOrganizer: "mailto:arc-def456@acc-abc123.platform.email.rhosys.cloud",
+      organizerCn: "Alice Smith",
+      attendeeAddress: "user@gmail.com",
+    });
+    expect(new ICAL.Component(ICAL.parse(ics)).getFirstPropertyValue("prodid")).toBe(expectedProdId);
+  });
+
+  it("buildReplyIcs writes the product name and release date", () => {
+    const ics = buildReplyIcs({
+      veventUid: "uid-original-123",
+      sequence: 3,
+      attendeeAddress: "alias@example.com",
+      decision: "ACCEPTED",
+      organizerAddress: "alice@example.com",
+    });
+    expect(new ICAL.Component(ICAL.parse(ics)).getFirstPropertyValue("prodid")).toBe(expectedProdId);
+  });
+
+  it("VERSION stays the iCalendar standard version", () => {
+    const ics = buildReplyIcs({
+      veventUid: "uid-original-123",
+      sequence: 3,
+      attendeeAddress: "alias@example.com",
+      decision: "ACCEPTED",
+      organizerAddress: "alice@example.com",
+    });
+    expect(new ICAL.Component(ICAL.parse(ics)).getFirstPropertyValue("version")).toBe("2.0");
+  });
+});
