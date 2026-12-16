@@ -2,6 +2,8 @@ import { randomUUID } from "crypto";
 import stringify from "json-stringify-safe";
 import { DateTime } from "luxon";
 import { errorMessage } from "./errors.js";
+import { BUILD_VERSION } from "./constants.js";
+import type { BuildVersion } from "./constants.js";
 
 // TRACK sits between WARN and ERROR: it always means "investigate," but never urgently.
 // WARN = system compensated, alert only if volume crosses a threshold.
@@ -23,6 +25,7 @@ export interface LogEntry {
   timestamp: string;
   invocationId: string;
   containerId: string;
+  version: BuildVersion;
   trackPoints?: TrackPoint[];
   stack?: string;
   _truncated?: boolean;
@@ -311,6 +314,7 @@ export class RequestLogger implements Logger {
       timestamp: DateTime.utc().toISO()!,
       invocationId: this.invocationId,
       containerId: this.containerId,
+      version: BUILD_VERSION,
       ...(includeTrackPoints && this.trackPoints.length > 0 ? { trackPoints: this.trackPoints } : {}),
       ...(includeStack ? { stack: new Error().stack ?? "" } : {}),
     };
@@ -321,6 +325,7 @@ export class RequestLogger implements Logger {
     entry.levelThreshold = levelThreshold;
     entry.invocationId = this.invocationId;
     entry.containerId = this.containerId;
+    entry.version = BUILD_VERSION;
     if (code !== undefined) entry.code = code;
 
     // Emit the entry directly — Lambda JSON log format serializes objects natively
@@ -336,6 +341,7 @@ export class RequestLogger implements Logger {
         timestamp: entry.timestamp,
         invocationId: this.invocationId,
         containerId: this.containerId,
+        version: BUILD_VERSION,
         _serializationError: true,
       };
       fallbackEmitter(this.serialize ? stringify(fallbackEntry) : fallbackEntry);
@@ -351,6 +357,7 @@ export class RequestLogger implements Logger {
         timestamp: DateTime.utc().toISO()!,
         invocationId: this.invocationId,
         containerId: this.containerId,
+        version: BUILD_VERSION,
         originalTitle: title,
         originalSizeBytes: byteSize,
       };
@@ -364,6 +371,7 @@ export class RequestLogger implements Logger {
         timestamp: entry.timestamp,
         invocationId: this.invocationId,
         containerId: this.containerId,
+        version: BUILD_VERSION,
         _truncated: true,
       };
       truncatedEmitter(this.serialize ? stringify(truncatedEntry) : truncatedEntry);

@@ -68,6 +68,14 @@ program
     // Build all Lambda bundles
     // -----------------------------------------------------------------------
     const esbuildDefaults = {
+      define: {
+        VERSION_INFO: JSON.stringify({
+          releaseDate: new Date().toISOString(),
+          buildNumber: process.env['GITHUB_RUN_NUMBER'] ?? 'local',
+          buildRef: process.env['GITHUB_REF_NAME'] ?? 'local',
+          buildCommit: (process.env['GITHUB_SHA'] ?? 'unknown').slice(0, 7),
+        }),
+      },
       bundle: true,
       minify: true,
       sourcemap: true,
