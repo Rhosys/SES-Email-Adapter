@@ -369,3 +369,49 @@ describe("GET /accounts/:accountId/threads/:threadId/signals — calendar signal
     expect(body.signals[0]!.data.title).toBe("Team Standup");
   });
 });
+
+describe("POST /accounts/:accountId/threads/:threadId/signals/:id/rsvp — recurring meeting", () => {
+  const thread = { id: "arc-001", accountId: TEST_ACCOUNT_ID, workflow: "job", labels: [], status: "active", summary: "Test", lastSignalAt: "2025-03-15T09:00:00Z", createdAt: "2025-03-15T09:00:00Z", updatedAt: "2025-03-15T09:00:00Z" };
+  const master = makeCalendarEventSignal({ id: "sgn-cal-master", data: { ...makeCalendarEventSignal().data, startTime: "2099-03-15T10:00:00Z", recurrenceRule: "FREQ=WEEKLY" } });
+  const occurrence = makeCalendarEventSignal({
+    id: "sgn-cal-occurrence", signalLookupId: "cal-occurrence", createdAt: "2025-03-16T09:00:00Z",
+    data: { ...makeCalendarEventSignal().data, startTime: "2099-03-22T13:00:00Z", sequence: 1, recurrenceId: "2099-03-22T10:00:00.000Z" },
+  });
+  const emailSignal = { id: "sgn-email-001", type: "email", data: { recipientAddress: "alias@example.com" } };
+
+  async function answeredSignalIds(answered: Signal<CalendarMeetingData>): Promise<{ relayed: string; recorded: string }> {
+    const threadDb = { ...makeThreadDb(), setCalendarEventRsvp: vi.fn().mockResolvedValue(ok(true)) };
+    threadDb.getThread.mockResolvedValue(ok(thread));
+    threadDb.getSignalById.mockImplementation((_accountId: string, id: string) => Promise.resolve(ok(id === emailSignal.id ? emailSignal : answered)));
+    threadDb.listSignals.mockResolvedValue(ok({ items: [occurrence, master] }));
+    const accountDb = { ...makeAccountDb(), getDomainByName: vi.fn().mockResolvedValue(ok({ senderSetupComplete: true })) };
+    const sendRsvpToOrganizer = vi.fn().mockResolvedValue(ok({ messageId: "", outboundMsgId: "" }));
+    const app = createApp(makeAppDeps({
+      threadDb: threadDb as unknown as ThreadDatabase,
+      accountDb: accountDb as unknown as AccountDatabase,
+      auditDb: makeAuditDb() as unknown as AuditDatabase,
+      auth: makeAuth(),
+      access: makeAccess(),
+      logger: createMockLogger(),
+      calendarForwarder: { sendRsvpToOrganizer } as unknown as CalendarForwarder,
+      schedulerClient: { deleteFollowup: vi.fn().mockResolvedValue(ok(undefined)) } as never,
+    }));
+
+    const res = await app.fetch(new Request(`http://localhost${A}/threads/arc-001/signals/${answered.id}/rsvp`, {
+      method: "POST",
+      headers: { Authorization: "Bearer valid-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "accepted" }),
+    }));
+    expect(res.status).toBe(200);
+
+    return { relayed: sendRsvpToOrganizer.mock.calls[0]![0].calendarSignalId, recorded: threadDb.setCalendarEventRsvp.mock.calls[0]![1].id };
+  }
+
+  it("answering the occurrence relays and records the occurrence", async () => {
+    expect(await answeredSignalIds(occurrence)).toEqual({ relayed: "sgn-cal-occurrence", recorded: "sgn-cal-occurrence" });
+  });
+
+  it("answering the master relays and records the master, not the newer occurrence", async () => {
+    expect(await answeredSignalIds(master)).toEqual({ relayed: "sgn-cal-master", recorded: "sgn-cal-master" });
+  });
+});

@@ -10,7 +10,7 @@ import { toApiThread, SignalTransformer } from "./signal-transforms.js";
 import { collapseCalendarSignals } from "./calendar-collapse.js";
 import type * as Api from "./schemas.js";
 import { buildCalendarScheduleName } from "../scheduler/schedule-name.js";
-import { calendarEventSortKey } from "../processor/calendar/signal-lookup.js";
+import { calendarEventSortKey, calendarMeetingKey } from "../processor/calendar/signal-lookup.js";
 import { durationToSeconds } from "../retention.js";
 import { isCalendarMeetingSignal, isCalendarRsvpSignal, isEmailSignal } from "../types/index.js";
 import type { AnySignal } from "../types/index.js";
@@ -745,8 +745,8 @@ export class ThreadsApi {
       }
       const groupSignals = groupResult.value.items
         .filter(isCalendarMeetingSignal)
-        .filter(s => s.data.veventUid === calendarData.veventUid);
-      // All groupSignals share one veventUid, so collapse yields exactly one winner. We respond to
+        .filter(s => calendarMeetingKey(s.data) === calendarMeetingKey(calendarData));
+      // All groupSignals are one meeting, so collapse yields exactly one winner. We respond to
       // — and record against — the WINNER (the event's current state), not whichever signal the
       // request URL happened to name; a superseded invite must still resolve to the live event.
       const collapse = collapseCalendarSignals(groupSignals);
@@ -796,7 +796,7 @@ export class ThreadsApi {
         }
       }
 
-      logger.info("RSVP sent", { code: "api.threads.rsvp_sent", accountId, threadId, signalId, decision: body.decision });
+      logger.info("RSVP sent", { code: "api.threads.rsvp_sent", accountId, threadId, signalId, decision: body.decision, calendarEvent: winnerSignal });
       const apiEventResult = transformSignal(winnerSignal);
       if (apiEventResult.isErr()) return err(c, 404, "Signal not found", "SIGNAL_NOT_FOUND");
       const apiEvent = apiEventResult.value as Extract<Api.Signal, { type: "calendar_event" }>;
