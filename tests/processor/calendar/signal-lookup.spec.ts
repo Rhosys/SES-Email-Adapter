@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildCalendarSignalLookupId, calendarEventSortKey, rsvpSortKey } from "../../../src/processor/calendar/signal-lookup.js";
+import { buildCalendarSignalLookupId, calendarEventSortKey, calendarMeetingKey, rsvpSortKey } from "../../../src/processor/calendar/signal-lookup.js";
 import { deriveIdFromParts, validateId } from "../../../src/utils/id.js";
 
 const EVENT = { from: "alice@example.com", organizer: "alice@example.com", veventUid: "uid-123" };
@@ -65,5 +65,21 @@ describe("rsvpSortKey", () => {
     { sequence: 123456, expected: "123456#REQUEST#RSVP" },
   ])("sequence $sequence → $expected", ({ sequence, expected }) => {
     expect(rsvpSortKey({ sequence })).toBe(expected);
+  });
+});
+
+describe("calendarMeetingKey", () => {
+  it("a master and its RECURRENCE-ID occurrence have different keys", () => {
+    expect(calendarMeetingKey({ veventUid: "uid-1" })).not.toBe(calendarMeetingKey({ veventUid: "uid-1", recurrenceId: "2025-03-22T10:00:00.000Z" }));
+  });
+
+  it("two occurrences of the same meeting have different keys", () => {
+    expect(calendarMeetingKey({ veventUid: "uid-1", recurrenceId: "2025-03-22T10:00:00.000Z" }))
+      .not.toBe(calendarMeetingKey({ veventUid: "uid-1", recurrenceId: "2025-03-29T10:00:00.000Z" }));
+  });
+
+  it("the same veventUid and recurrenceId give the same key", () => {
+    expect(calendarMeetingKey({ veventUid: "uid-1", recurrenceId: "2025-03-22T10:00:00.000Z" }))
+      .toBe(calendarMeetingKey({ veventUid: "uid-1", recurrenceId: "2025-03-22T10:00:00.000Z" }));
   });
 });

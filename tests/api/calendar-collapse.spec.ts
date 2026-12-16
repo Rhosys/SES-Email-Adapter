@@ -40,6 +40,16 @@ function cal(overrides: {
 }
 
 describe("collapseCalendarSignals", () => {
+  it("a recurring meeting's master and its RECURRENCE-ID occurrence are two meetings, each its own winner", () => {
+    const master = cal({ id: "s1", sequence: 0, data: { recurrenceRule: "FREQ=WEEKLY" } });
+    const occurrence = cal({ id: "s2", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: { recurrenceId: "2025-03-22T10:00:00.000Z" } });
+
+    const result = collapseCalendarSignals([master, occurrence]);
+
+    expect([...result.winners.keys()].sort()).toEqual(["s1", "s2"]);
+    expect(result.superseded.size).toBe(0);
+  });
+
   it("single invite: winner with no enrichment, nothing superseded, no orphans", () => {
     const result = collapseCalendarSignals([cal({ id: "s1" })]);
     expect(result.winners.get("s1")).toEqual({ rsvpable: true });
@@ -80,9 +90,7 @@ describe("collapseCalendarSignals", () => {
     const result = collapseCalendarSignals([update]);
 
     expect(result.winners.get("s2")).toEqual({ rsvpable: true });
-    expect(result.orphans).toEqual([
-      { veventUid: "uid-1", signalId: "s2", method: "REQUEST", sequence: 3, reason: "update_without_prior" },
-    ]);
+    expect(result.orphans).toEqual([{ calendarEvent: update, reason: "update_without_prior" }]);
   });
 
   it("cancellation with prior: cancelledAt set from CANCEL, prior superseded, no orphan", () => {
@@ -102,9 +110,7 @@ describe("collapseCalendarSignals", () => {
     const result = collapseCalendarSignals([cancel]);
 
     expect(result.winners.get("s2")).toEqual({ rsvpable: false, cancelledAt: "2025-03-16T09:00:00Z" });
-    expect(result.orphans).toEqual([
-      { veventUid: "uid-1", signalId: "s2", method: "CANCEL", sequence: 0, reason: "cancellation_without_prior" },
-    ]);
+    expect(result.orphans).toEqual([{ calendarEvent: cancel, reason: "cancellation_without_prior" }]);
   });
 
   it("cancellation supersedes an update: cancelled wins, no previousValues diff computed", () => {

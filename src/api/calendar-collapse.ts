@@ -4,7 +4,7 @@
  * A single real-world event produces multiple stored calendar_event signals over its
  * lifetime: the original invite (METHOD:REQUEST, SEQUENCE 0), zero or more updates
  * (METHOD:REQUEST, SEQUENCE > 0), and possibly a cancellation (METHOD:CANCEL). They all
- * share a veventUid. The client should see ONE card that reflects the latest state, with
+ * share a veventUid and recurrenceId. The client should see ONE card that reflects the latest state, with
  * a cancellation badge or previous->current diff as appropriate — never one card per
  * stored signal.
  *
@@ -15,6 +15,7 @@
  */
 import type { Signal } from "../types/index.js";
 import type { CalendarMeetingData } from "../types/calendar.js";
+import { calendarMeetingKey } from "../processor/calendar/signal-lookup.js";
 
 // The changed-field snapshot the client renders as "previous -> current" arrows. Only the
 // fields that actually differ from the prior invite are present. `changedAt` is when the
@@ -57,10 +58,7 @@ export interface CalendarCollapseResult {
 }
 
 export interface OrphanReport {
-  veventUid: string;
-  signalId: string;
-  method: string;
-  sequence: number;
+  calendarEvent: Signal<CalendarMeetingData>;
   reason: "update_without_prior" | "cancellation_without_prior";
 }
 
@@ -95,7 +93,7 @@ function diffPreviousValues(
 }
 
 /**
- * Collapse the calendar_event signals of a single thread into one winner per veventUid.
+ * Collapse the calendar_event signals of a single thread into one winner per meeting (calendarMeetingKey).
  *
  * `calendarSignals` must be exactly the thread's calendar_event signals (already filtered).
  * The caller supplies the full loaded set; anything not in a group is left untouched.
@@ -103,19 +101,20 @@ function diffPreviousValues(
 export function collapseCalendarSignals(calendarSignals: Signal<CalendarMeetingData>[]): CalendarCollapseResult {
   const groups = new Map<string, Signal<CalendarMeetingData>[]>();
   for (const signal of calendarSignals) {
-    const group = groups.get(signal.data.veventUid);
+    const meetingKey = calendarMeetingKey(signal.data);
+    const group = groups.get(meetingKey);
     if (group) {
       group.push(signal);
       continue;
     }
-    groups.set(signal.data.veventUid, [signal]);
+    groups.set(meetingKey, [signal]);
   }
 
   const winners = new Map<string, CalendarEnrichment>();
   const superseded = new Set<string>();
   const orphans: OrphanReport[] = [];
 
-  for (const [veventUid, group] of groups) {
+  for (const group of groups.values()) {
     const ordered = [...group].sort(orderInGroup);
     const winner = ordered[ordered.length - 1]!;
     const prior = ordered.length > 1 ? ordered[ordered.length - 2]! : undefined;
@@ -140,10 +139,7 @@ export function collapseCalendarSignals(calendarSignals: Signal<CalendarMeetingD
     if (winnerIsCancel) {
       enrichment.cancelledAt = winner.createdAt;
       if (!prior) {
-        orphans.push({
-          veventUid, signalId: winner.id, method: winner.data.method, sequence: winner.data.sequence,
-          reason: "cancellation_without_prior",
-        });
+        orphans.push({ calendarEvent: winner, reason: "cancellation_without_prior" });
       }
     }
 
@@ -155,10 +151,7 @@ export function collapseCalendarSignals(calendarSignals: Signal<CalendarMeetingD
         const previousValues = diffPreviousValues(prior.data, winner.data, winner.createdAt);
         if (previousValues) enrichment.previousValues = previousValues;
       } else {
-        orphans.push({
-          veventUid, signalId: winner.id, method: winner.data.method, sequence: winner.data.sequence,
-          reason: "update_without_prior",
-        });
+        orphans.push({ calendarEvent: winner, reason: "update_without_prior" });
       }
     }
 

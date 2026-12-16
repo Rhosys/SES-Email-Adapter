@@ -5,6 +5,7 @@ import type { Result } from "neverthrow";
 import type { Attachment } from "../../types/index.js";
 import type { CalendarMeetingData, CalendarAttendee, ParsedCalendarEvent } from "../../types/calendar.js";
 import { isCalendarMeetingMethod } from "../../types/calendar.js";
+import { calendarMeetingKey } from "./signal-lookup.js";
 import type { Logger } from "../../logger.js";
 
 // ---------------------------------------------------------------------------
@@ -423,11 +424,6 @@ export interface CollapseCalendarEventsResult {
   collapsed: CollapsedCalendarEvent[];
 }
 
-/** Grouping key: RECURRENCE-ID exceptions are distinct from their master series. */
-function eventGroupKey(event: CalendarMeetingData): string {
-  return event.recurrenceId ? `${event.veventUid}::${event.recurrenceId}` : event.veventUid;
-}
-
 /**
  * Groups extracted VEVENTs (potentially from multiple .ics attachments on one
  * signal) by event identity (UID, or UID+RECURRENCE-ID for occurrence
@@ -455,7 +451,7 @@ function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logg
       continue;
     }
     const event: CalendarMeetingData = { ...record.event, method };
-    const key = eventGroupKey(event);
+    const key = calendarMeetingKey(event);
     const group = groups.get(key);
     if (group) {
       group.push({ event, rawIcsContent: record.rawIcsContent });

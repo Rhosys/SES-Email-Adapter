@@ -345,7 +345,7 @@ export class ThreadsApi {
         logger.warn("Calendar update/cancellation has no prior invite in the loaded thread signals; returning best-effort card without a previous-values diff.", {
           code: "api.thread.calendar_collapse_orphan",
           levelThreshold: 2,
-          accountId, threadId: thread.id, ...orphan,
+          accountId, threadId: thread.id, calendarEvent: orphan.calendarEvent, reason: orphan.reason,
         });
       }
 

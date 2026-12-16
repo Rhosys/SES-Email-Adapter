@@ -12,6 +12,15 @@ export function buildCalendarSignalLookupId(event: { from: string; organizer: st
 }
 
 /**
+ * Which meeting a calendar event signal belongs to, within one sender's messages: RFC 5545 names an
+ * occurrence exception by UID plus RECURRENCE-ID, so a master and each of its occurrences are
+ * separate meetings that share a UID.
+ */
+export function calendarMeetingKey(event: { veventUid: string; recurrenceId?: string }): string {
+  return `${event.veventUid}\0${event.recurrenceId ?? ""}`;
+}
+
+/**
  * The DynamoDB sort key of a calendar event signal within its meeting's partition: one item per
  * (SEQUENCE, METHOD), so a CANCEL never overwrites the REQUEST it cancels. The trailing `~` (0x7E)
  * sorts the item after `…#RSVP` (`R` 0x52), the RSVP answering it.
