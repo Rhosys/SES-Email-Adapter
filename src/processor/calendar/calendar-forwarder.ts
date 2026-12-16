@@ -110,6 +110,12 @@ export interface ValidatedRsvp {
   accountId: string;
   threadId: string;
   originalVeventUid: string;
+  /**
+   * The occurrence answered, from the REPLY's RECURRENCE-ID. Not covered by the HMAC: the master
+   * and its occurrences share one proxy UID, so this only chooses among the authenticated meeting's
+   * own calendar event signals.
+   */
+  recurrenceId?: string;
   organizerAddress: string;
 }
 
@@ -344,7 +350,11 @@ export class CalendarForwarder {
     }
 
     const { accountId, threadId, originalVeventUid } = uidResult.value;
-    return ok({ decision, accountId, threadId, originalVeventUid, organizerAddress: calendarData.organizer });
+    return ok({
+      decision, accountId, threadId, originalVeventUid,
+      ...(calendarData.recurrenceId !== undefined ? { recurrenceId: calendarData.recurrenceId } : {}),
+      organizerAddress: calendarData.organizer,
+    });
   }
 
   /**

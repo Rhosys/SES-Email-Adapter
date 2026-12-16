@@ -35,7 +35,7 @@ const buildProxyUid = (opts: Omit<Parameters<typeof buildProxyUidRaw>[0], "hmac"
   buildProxyUidRaw({ ...opts, hmac });
 
 /** A real RSVP email: multipart/mixed with the REPLY .ics as an attachment part. */
-function rawRsvpEmail(opts: { proxyUid: string; method?: string; partstat?: string }): Uint8Array {
+function rawRsvpEmail(opts: { proxyUid: string; method?: string; partstat?: string; recurrenceId?: string }): Uint8Array {
   const ics = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -43,6 +43,7 @@ function rawRsvpEmail(opts: { proxyUid: string; method?: string; partstat?: stri
     `METHOD:${opts.method ?? "REPLY"}`,
     "BEGIN:VEVENT",
     `UID:${opts.proxyUid}`,
+    ...(opts.recurrenceId ? [`RECURRENCE-ID:${opts.recurrenceId}`] : []),
     "SEQUENCE:1",
     "DTSTART:20250315T100000Z",
     "DTEND:20250315T110000Z",
@@ -367,6 +368,29 @@ describe("IncomingCalendarRsvpProcessor — happy path", () => {
     expect(result.isErr()).toBe(true);
     const failureLogs = logger.calls.filter(c => c.method === "error" && c.context?.code === "processor.calendar_response.attachment_failed");
     expect(failureLogs).toHaveLength(2);
+  });
+});
+
+describe("IncomingCalendarRsvpProcessor — recurring meeting", () => {
+  const master = { ...storedInvite({ recurrenceRule: "FREQ=WEEKLY" }), id: "sgn-cal-master" };
+  const occurrence = { ...storedInvite({ recurrenceId: "2025-03-22T10:00:00.000Z", sequence: 1 }), id: "sgn-cal-occurrence", signalLookupId: "cal-occurrence" };
+
+  async function answeredSignalId(recurrenceId?: string): Promise<string> {
+    const proxyUid = await buildProxyUid({ accountId: VALID_ACC_ID, threadId: VALID_ARC_ID, originalVeventUid: ORIGINAL_UID, serviceDomain: SERVICE_DOMAIN });
+    const threadStore = makeThreadStore({ listSignals: vi.fn().mockResolvedValue(ok({ items: [occurrence, master] })) });
+    const { processor } = makeProcessor({ raw: rawRsvpEmail({ proxyUid, ...(recurrenceId ? { recurrenceId } : {}) }), threadStore });
+
+    await processor.process(makeMessage());
+
+    return (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]![1].id;
+  }
+
+  it("a REPLY with RECURRENCE-ID records the RSVP on that occurrence", async () => {
+    expect(await answeredSignalId("20250322T100000Z")).toBe("sgn-cal-occurrence");
+  });
+
+  it("a REPLY without RECURRENCE-ID records the RSVP on the master", async () => {
+    expect(await answeredSignalId()).toBe("sgn-cal-master");
   });
 });
 

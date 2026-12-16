@@ -33,6 +33,7 @@ import type { CalendarForwarder } from "./calendar/calendar-forwarder.js";
 import { parseIcs } from "./calendar/ics-parser.js";
 import { collapseCalendarSignals } from "../api/calendar-collapse.js";
 import { isCalendarMeetingSignal } from "../types/calendar.js";
+import { calendarMeetingKey } from "./calendar/signal-lookup.js";
 import type { Logger } from "../logger.js";
 import { isEmailSignal } from "../types/index.js";
 import { extractFirstInReplyTo } from "./message-id.js";
@@ -148,7 +149,8 @@ export class IncomingCalendarRsvpProcessor {
       return ok(undefined);
     }
 
-    const { decision, accountId, threadId, originalVeventUid } = validation.value;
+    const { decision, accountId, threadId, originalVeventUid, recurrenceId } = validation.value;
+    const answeredMeetingKey = calendarMeetingKey({ veventUid: originalVeventUid, ...(recurrenceId !== undefined ? { recurrenceId } : {}) });
 
     // --- 4. Look up the thread (identity is HMAC-authoritative from here on) ---
     const threadResult = await this.threadStore.getThread(accountId, threadId);
@@ -171,13 +173,13 @@ export class IncomingCalendarRsvpProcessor {
     if (groupResult.isErr()) return err(groupResult.error);
     const inviteGroup = groupResult.value.items
       .filter(isCalendarMeetingSignal)
-      .filter(s => s.data.veventUid === originalVeventUid);
+      .filter(s => calendarMeetingKey(s.data) === answeredMeetingKey);
     if (inviteGroup.length === 0) {
       this.logger.warn("Calendar RSVP: no stored invite found for the event — dropping.", {
         code: "processor.calendar_response.invite_not_found",
         accountId,
         threadId,
-        veventUid: originalVeventUid,
+        rsvp: validation.value,
       });
       return ok(undefined);
     }
@@ -235,8 +237,8 @@ export class IncomingCalendarRsvpProcessor {
       code: "processor.calendar_response.success",
       accountId,
       threadId,
-      decision,
-      originalVeventUid,
+      rsvp: validation.value,
+      calendarEvent: winnerSignal,
     });
 
     return ok(undefined);
