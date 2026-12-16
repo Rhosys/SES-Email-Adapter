@@ -21,7 +21,7 @@ export class DomainHealthJob {
 
     const accountsResult = await this.db.scanAllDomains();
     if (accountsResult.isErr()) {
-      this.logger.track("Failed to fetch account list for domain health check run. The DynamoDB scan of all domains returned an error. No domains will be checked in this invocation. [Action Required] Investigate DynamoDB table health.", {
+      this.logger.track("Failed to fetch account list for domain health check run. The DynamoDB scan of all domains returned an error. No domains will be checked in this invocation. [Action Required] The next scheduled run only retries the same scan, so if the table is unhealthy no domain health is recorded on any run and nothing else alerts on it. Investigate DynamoDB table health.", {
         code: "domain_health.accounts_fetch_failed",
         error: accountsResult.error,
       });
@@ -34,7 +34,7 @@ export class DomainHealthJob {
     for (const { accountId, domains } of allAccounts) {
       const accountResult = await this.db.getAccount(accountId);
       if (accountResult.isErr()) {
-        this.logger.track("Failed to fetch account details during domain health check. The DynamoDB get for the account record returned an error. This account's domains will be skipped. [Action Required] Check DynamoDB read capacity.", {
+        this.logger.track("Failed to fetch account details during domain health check. The DynamoDB get for the account record returned an error. This account's domains will be skipped. [Action Required] A skipped account gets no health check until a later run reads it, and if reads keep failing its broken DNS is never surfaced to the owner. Check DynamoDB read capacity.", {
           code: "domain_health.account_fetch_failed",
           accountId,
           error: accountResult.error,
@@ -45,7 +45,7 @@ export class DomainHealthJob {
       for (const domain of domains) {
         const updateResult = await this.domainVerifier.verify(domain);
         if (updateResult.isErr()) {
-          this.logger.track("Failed to persist domain health check results. The DynamoDB update for the domain record returned an error. Health status won't be reflected in the UI until the next successful check. [Action Required] Check DynamoDB write capacity.", {
+          this.logger.track("Failed to persist domain health check results. The DynamoDB update for the domain record returned an error. Health status won't be reflected in the UI until the next successful check. [Action Required] The UI keeps showing the previous status, so if writes keep failing the owner never sees that their domain changed health. Check DynamoDB write capacity.", {
             code: "domain_health.update_health_failed",
             accountId,
             domainId: domain.domain,
@@ -56,7 +56,7 @@ export class DomainHealthJob {
 
         const failingRecords = (updateResult.value.records ?? []).filter((r) => r.status === "failing").map((r) => r.name);
         if (failingRecords.length > 0) {
-          this.logger.track(`[Action Required] Domain has failing DNS records. Account owner needs to be notified. domain=${domain.domain}, accountId=${accountId}`, {
+          this.logger.track(`[Action Required] Domain has failing DNS records, so mail for it can be rejected or marked as spam, and no code notifies the account owner, so it stays broken until a human tells them. Notify the account owner. domain=${domain.domain}, accountId=${accountId}`, {
             code: "domain_health.dns_alert_needed",
             accountId,
             domain: domain.domain,
@@ -69,7 +69,7 @@ export class DomainHealthJob {
       const cutoffDate = DateTime.utc().minus({ days: 7 }).toISO()!;
       const staleThreadsResult = await this.threadDb.listActiveThreadsBefore(accountId, cutoffDate);
       if (staleThreadsResult.isErr()) {
-        this.logger.track("Failed to query stale threads for account during staleness check. The DynamoDB query returned an error. This account's staleness report will be skipped. [Action Required] Check DynamoDB read capacity.", {
+        this.logger.track("Failed to query stale threads for account during staleness check. The DynamoDB query returned an error. This account's staleness report will be skipped. [Action Required] The owner gets no report of outstanding threads this run, and if reads keep failing they never do and nothing else tells them. Check DynamoDB read capacity.", {
           code: "staleness_checker.account_error",
           accountId,
           error: staleThreadsResult.error,
