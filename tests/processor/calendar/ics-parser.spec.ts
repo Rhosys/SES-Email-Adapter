@@ -169,7 +169,7 @@ describe("collapseCalendarEvents — grouping and method collapse", () => {
     expect(collapsed).toHaveLength(0);
     const track = logger.calls.find(c => c.method === "track" && c.context?.["code"] === "ics_parser.unhandled_method");
     expect(track?.message).toContain(method);
-    expect(track?.context).toMatchObject({ method, veventUid: "uid-unhandled", sequence: 0 });
+    expect(track?.context).toMatchObject({ method, calendarEvent: records[0]!.event });
   });
 
   it("drops a REPLY in the same .ics as its invite without changing the invite's attendees", () => {

@@ -443,10 +443,7 @@ function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logg
       logger.track(`Calendar record with METHOD ${method} is not stored; only REQUEST, CANCEL and PUBLISH become calendar event signals.`, {
         code: "ics_parser.unhandled_method",
         method,
-        veventUid: record.event.veventUid,
-        recurrenceId: record.event.recurrenceId,
-        sequence: record.event.sequence,
-        organizer: record.event.organizer,
+        calendarEvent: record.event,
       });
       continue;
     }
@@ -467,11 +464,10 @@ function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logg
     const cancelled = group.some((r) => r.event.method === "CANCEL");
 
     if (group.length > 1) {
-      logger.track(`Calendar event ${key} assembled from ${group.length} record(s) across attachments; collapsed to one signal.`, {
+      logger.track(`Calendar event assembled from ${group.length} record(s) across attachments; collapsed to one signal.`, {
         code: "ics_parser.multiple_records_collapsed",
-        key,
-        veventUid: winnerRecord.event.veventUid,
-        recordCount: group.length,
+        calendarEvents: group.map(r => r.event),
+        winner: winnerRecord.event,
         cancelled,
       });
     }

@@ -2123,7 +2123,7 @@ export class IncomingEmailProcessor {
 
       await this.scheduleCalendarReminders(signal, thread, calendarSignal);
 
-      this.logger.info("Calendar signal created from .ics attachment.", { code: "processor.calendar.signal_created", accountId, threadId: thread.id, signalId: signal.id, calendarSignalId, method: calendarData.method, veventUid: calendarData.veventUid, recurrenceId: calendarData.recurrenceId });
+      this.logger.info("Calendar signal created from .ics attachment.", { code: "processor.calendar.signal_created", accountId, threadId: thread.id, signalId: signal.id, calendarSignal });
       this.logger.trackPoint("calendar_signal_created", { calendarSignalId });
     }
     return ok(undefined);
