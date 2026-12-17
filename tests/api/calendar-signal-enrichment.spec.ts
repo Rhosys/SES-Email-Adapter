@@ -374,7 +374,7 @@ describe("GET /accounts/:accountId/threads/:threadId/signals — calendar signal
 
 describe("POST /accounts/:accountId/threads/:threadId/signals/:id/rsvp — recurring meeting", () => {
   const thread = { id: "arc-001", accountId: TEST_ACCOUNT_ID, workflow: "job", labels: [], status: "active", summary: "Test", lastSignalAt: "2025-03-15T09:00:00Z", createdAt: "2025-03-15T09:00:00Z", updatedAt: "2025-03-15T09:00:00Z" };
-  const master = makeCalendarEventSignal({ id: "sgn-cal-master", data: { ...makeCalendarEventSignal().data, startTime: "2099-03-15T10:00:00Z", original: originalCalendar({ rrule: "FREQ=WEEKLY" }) } });
+  const master = makeCalendarEventSignal({ id: "sgn-cal-master", data: { ...makeCalendarEventSignal().data, startTime: "2099-03-15T10:00:00Z", original: originalCalendar({ rrule: [{ value: "FREQ=WEEKLY" }] }) } });
   const occurrence = makeCalendarEventSignal({
     id: "sgn-cal-occurrence", signalLookupId: "cal-occurrence", createdAt: "2025-03-16T09:00:00Z",
     data: { ...makeCalendarEventSignal().data, startTime: "2099-03-22T13:00:00Z", sequence: 1, recurrenceId: "2099-03-22T10:00:00.000Z" },

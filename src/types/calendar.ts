@@ -68,14 +68,18 @@ export interface OriginalCalendar {
   vevent: OriginalVevent;
   vcalendar: OriginalVcalendar;
   vtimezones: OriginalVtimezone[];
-  /** X- properties no field tracks, forwarded as sent (each still logs the untracked WARN). */
-  veventXProperties?: OriginalXProperty[];
-  vcalendarXProperties?: OriginalXProperty[];
-  /** X- parameters on every other property, keyed by iCalendar property name, forwarded as sent. */
-  veventXParameters?: Record<string, Record<string, IcalParameterValue>>;
-  vcalendarXParameters?: Record<string, Record<string, IcalParameterValue>>;
 }
 
+/**
+ * One property line as sent: its value and the X- parameters on that line. A property RFC 5545
+ * allows more than once (EXDATE, CATEGORIES, …) is an array with one entry per line.
+ */
+export interface IcalLine<T> {
+  value: T;
+  xParameters?: Record<string, IcalParameterValue>;
+}
+
+/** An X- property no field tracks, kept whole so the forward carries it as sent. */
 export interface OriginalXProperty {
   name: string;
   value: string;
@@ -83,33 +87,40 @@ export interface OriginalXProperty {
 }
 
 export interface OriginalVevent {
-  dtstart?: IcalTime;
-  dtend?: IcalTime;
-  duration?: string;
-  recurrenceId?: IcalTime;
-  rrule?: string;
-  exdate?: IcalTime[];
-  rdate?: IcalTime[];
-  created?: string;
-  lastModified?: string;
-  transp?: string;
-  class?: string;
-  priority?: number;
-  categories?: string[];
-  resources?: string[];
-  contact?: string[];
-  comment?: string[];
-  geo?: { latitude: number; longitude: number };
-  xGoogleConference?: string;
-  xMicrosoftCdoBusystatus?: string;
-  xMicrosoftCdoIntendedstatus?: string;
-  xMicrosoftCdoImportance?: string;
-  xMicrosoftMsncalendarAlldayevent?: string;
-  xMicrosoftDisallowCounter?: string;
-  xAppleStructuredLocation?: AppleStructuredLocation;
-  xAppleTravelAdvisoryBehavior?: string;
-  xAppleTravelDuration?: string;
-  xAppleTravelStart?: string;
+  dtstart?: IcalLine<IcalTime>;
+  dtend?: IcalLine<IcalTime>;
+  duration?: IcalLine<string>;
+  recurrenceId?: IcalLine<IcalTime>;
+  rrule?: IcalLine<string>[];
+  /** One entry per EXDATE line; a line may list several times sharing one TZID. */
+  exdate?: IcalLine<IcalTime[]>[];
+  rdate?: IcalLine<IcalTime[]>[];
+  created?: IcalLine<string>;
+  lastModified?: IcalLine<string>;
+  transp?: IcalLine<string>;
+  class?: IcalLine<string>;
+  priority?: IcalLine<number>;
+  categories?: IcalLine<string[]>[];
+  resources?: IcalLine<string[]>[];
+  contact?: IcalLine<string>[];
+  comment?: IcalLine<string>[];
+  geo?: IcalLine<{ latitude: number; longitude: number }>;
+  xGoogleConference?: IcalLine<string>;
+  xMicrosoftCdoBusystatus?: IcalLine<string>;
+  xMicrosoftCdoIntendedstatus?: IcalLine<string>;
+  xMicrosoftCdoImportance?: IcalLine<string>;
+  xMicrosoftMsncalendarAlldayevent?: IcalLine<string>;
+  xMicrosoftDisallowCounter?: IcalLine<string>;
+  xAppleStructuredLocation?: IcalLine<AppleStructuredLocation>;
+  xAppleTravelAdvisoryBehavior?: IcalLine<string>;
+  xAppleTravelDuration?: IcalLine<string>;
+  xAppleTravelStart?: IcalLine<string>;
+  xProperties?: OriginalXProperty[];
+  /**
+   * X- parameters of the properties stored in their own `CalendarMeetingData` field (SUMMARY,
+   * DTSTAMP, …), keyed by iCalendar property name. Each of those occurs at most once on a VEVENT.
+   */
+  otherXParameters?: Record<string, Record<string, IcalParameterValue>>;
 }
 
 /** X-APPLE-STRUCTURED-LOCATION: a `geo:` URI with the place's address and title as parameters. */
@@ -122,28 +133,31 @@ export interface AppleStructuredLocation {
 }
 
 export interface OriginalVcalendar {
-  xWrTimezone?: string;
-  xWrCalname?: string;
-  xWrCaldesc?: string;
+  xWrTimezone?: IcalLine<string>;
+  xWrCalname?: IcalLine<string>;
+  xWrCaldesc?: IcalLine<string>;
+  xProperties?: OriginalXProperty[];
 }
 
 export interface OriginalVtimezone {
-  tzid: string;
-  tzurl?: string;
-  lastModified?: string;
-  xLicLocation?: string;
+  tzid: IcalLine<string>;
+  tzurl?: IcalLine<string>;
+  lastModified?: IcalLine<string>;
+  xLicLocation?: IcalLine<string>;
+  xProperties?: OriginalXProperty[];
   standard: OriginalVtimezoneRule[];
   daylight: OriginalVtimezoneRule[];
 }
 
 export interface OriginalVtimezoneRule {
-  dtstart: string;
-  tzoffsetfrom: string;
-  tzoffsetto: string;
-  rrule?: string;
-  rdate?: string[];
-  tzname?: string[];
-  comment?: string[];
+  dtstart: IcalLine<string>;
+  tzoffsetfrom: IcalLine<string>;
+  tzoffsetto: IcalLine<string>;
+  rrule?: IcalLine<string>[];
+  rdate?: IcalLine<string[]>[];
+  tzname?: IcalLine<string>[];
+  comment?: IcalLine<string>[];
+  xProperties?: OriginalXProperty[];
 }
 
 /**

@@ -247,7 +247,7 @@ describe("buildForwardIcs — forwards the organizer's original values", () => {
 
   it("an untracked X- property is forwarded as sent", () => {
     expect(forwarded).toContain("X-NOT-TRACKED:dropped");
-    expect(reparsed.calendarData.original.veventXProperties).toEqual(source.original.veventXProperties);
+    expect(reparsed.calendarData.original.vevent.xProperties).toEqual(source.original.vevent.xProperties);
   });
 
   it("still writes the proxy UID", () => {
@@ -255,23 +255,35 @@ describe("buildForwardIcs — forwards the organizer's original values", () => {
   });
 });
 
-describe("buildForwardIcs — X- parameters and untracked X- properties", () => {
+describe("buildForwardIcs — X- parameters, repeated lines and untracked X- properties", () => {
   const source = parseIcs(new TextEncoder().encode([
     "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//Test//EN", "METHOD:REQUEST", "X-PUBLISHED-TTL:PT1H",
+    "BEGIN:VTIMEZONE", "TZID:Europe/Zurich", "X-TZ-NOTE:alpine",
+    "BEGIN:STANDARD", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "TZNAME;X-SOURCE=olson:CET", "DTSTART:19701025T030000", "X-RULE-NOTE:winter", "END:STANDARD",
+    "END:VTIMEZONE",
     "BEGIN:VEVENT", "UID:uid-1", "DTSTAMP:20260101T000000Z", "SUMMARY;X-LANG-HINT=en:Sync", "ORGANIZER:mailto:alice@example.com",
-    "DTSTART;X-SRC=a:20260105T090000Z", "X-GOOGLE-CONFERENCE;X-SOURCE=meet:https://meet.google.com/x", "X-FOO;X-BAR=1:baz",
+    "DTSTART;TZID=Europe/Zurich;X-SRC=a:20260105T100000", "X-GOOGLE-CONFERENCE;X-SOURCE=meet:https://meet.google.com/x", "X-FOO;X-BAR=1:baz",
+    "RRULE:FREQ=WEEKLY;BYDAY=MO", "EXDATE;TZID=Europe/Zurich;X-REASON=holiday:20260112T100000,20260119T100000", "EXDATE:20260126T090000Z",
+    "CATEGORIES:WORK,PLANNING", "CATEGORIES;X-SOURCE=crm:CLIENT",
     "END:VEVENT", "END:VCALENDAR",
   ].join("\r\n")))._unsafeUnwrap().calendarData;
   const forwarded = buildForwardIcs({ calendarData: { ...source, method: "REQUEST" }, proxyUid: "proxy@platform.email.rhosys.cloud", proxyOrganizer: "mailto:p@platform.email.rhosys.cloud", organizerCn: "Alice", aliasAddress: "alias@acme.example", attendeeAddress: "user@gmail.com" });
   const reparsed = parseIcs(new TextEncoder().encode(forwarded))._unsafeUnwrap().calendarData;
 
-  it("every X- parameter survives the forward unchanged", () => {
-    expect(reparsed.original.veventXParameters).toEqual(source.original.veventXParameters);
+  it("every VEVENT line, its X- parameters and every untracked X- property survive the forward unchanged", () => {
+    expect(reparsed.original.vevent).toEqual(source.original.vevent);
   });
 
-  it("every untracked X- property, on VEVENT and VCALENDAR, survives the forward unchanged", () => {
-    expect(reparsed.original.veventXProperties).toEqual([{ name: "x-foo", value: "baz", parameters: { "x-bar": "1" } }]);
-    expect(reparsed.original.vcalendarXProperties).toEqual([{ name: "x-published-ttl", value: "PT1H" }]);
+  it("the VCALENDAR and VTIMEZONE, with their X- properties and parameters, survive the forward unchanged", () => {
+    expect(reparsed.original.vcalendar).toEqual(source.original.vcalendar);
+    expect(reparsed.original.vtimezones).toEqual(source.original.vtimezones);
+  });
+
+  it("the source really carried what the round trip compares", () => {
+    expect(source.original.vevent.exdate).toHaveLength(2);
+    expect(source.original.vevent.otherXParameters).toEqual({ summary: { "x-lang-hint": "en" } });
+    expect(source.original.vtimezones[0]!.xProperties).toEqual([{ name: "x-tz-note", value: "alpine" }]);
+    expect(source.original.vtimezones[0]!.standard[0]!.xProperties).toEqual([{ name: "x-rule-note", value: "winter" }]);
   });
 });
 
@@ -306,7 +318,7 @@ describe("buildForwardIcs — occurrence and all-day values", () => {
 describe("buildReplyIcs — occurrence exception", () => {
   const replyVevent = (recurrenceId?: IcalTime) => new ICAL.Component(ICAL.parse(buildReplyIcs({
     veventUid: "uid-original-123",
-    ...(recurrenceId ? { recurrenceId } : {}),
+    ...(recurrenceId ? { recurrenceId: { value: recurrenceId } } : {}),
     sequence: 3,
     attendeeAddress: "alias@example.com",
     decision: "ACCEPTED",

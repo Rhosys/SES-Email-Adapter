@@ -836,7 +836,7 @@ describe("parseIcsEvents — RRULE and RECURRENCE-ID", () => {
   const [master, occurrence] = parseIcsEvents(new TextEncoder().encode(ics))._unsafeUnwrap().events;
 
   it("the master carries the RRULE and has no recurrenceId", () => {
-    expect(master!.original.vevent.rrule).toBe("FREQ=WEEKLY");
+    expect(master!.original.vevent.rrule).toEqual([{ value: "FREQ=WEEKLY" }]);
     expect(master!.recurrenceId).toBeUndefined();
   });
 

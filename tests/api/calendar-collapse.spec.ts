@@ -43,7 +43,7 @@ function cal(overrides: {
 
 describe("collapseCalendarSignals", () => {
   it("a recurring meeting's master and its RECURRENCE-ID occurrence are two meetings, each its own winner", () => {
-    const master = cal({ id: "s1", sequence: 0, data: { original: originalCalendar({ rrule: "FREQ=WEEKLY" }) } });
+    const master = cal({ id: "s1", sequence: 0, data: { original: originalCalendar({ rrule: [{ value: "FREQ=WEEKLY" }] }) } });
     const occurrence = cal({ id: "s2", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: { recurrenceId: "2025-03-22T10:00:00.000Z" } });
 
     const result = collapseCalendarSignals([master, occurrence]);

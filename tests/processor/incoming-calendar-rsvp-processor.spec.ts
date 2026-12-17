@@ -374,7 +374,7 @@ describe("IncomingCalendarRsvpProcessor — happy path", () => {
 });
 
 describe("IncomingCalendarRsvpProcessor — recurring meeting", () => {
-  const master = { ...storedInvite({ original: originalCalendar({ rrule: "FREQ=WEEKLY" }) }), id: "sgn-cal-master" };
+  const master = { ...storedInvite({ original: originalCalendar({ rrule: [{ value: "FREQ=WEEKLY" }] }) }), id: "sgn-cal-master" };
   const occurrence = { ...storedInvite({ recurrenceId: "2025-03-22T10:00:00.000Z", sequence: 1 }), id: "sgn-cal-occurrence", signalLookupId: "cal-occurrence" };
 
   async function answeredSignalId(recurrenceId?: string): Promise<string> {

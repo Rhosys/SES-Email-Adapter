@@ -258,7 +258,7 @@ describe("ICS conformance — real-world calendar provider samples", () => {
     expect(result.isOk()).toBe(true);
     const { calendarData } = result._unsafeUnwrap();
 
-    expect(calendarData.original.vevent.xGoogleConference).toBe("https://meet.google.com/abc-defg-hij");
+    expect(calendarData.original.vevent.xGoogleConference?.value).toBe("https://meet.google.com/abc-defg-hij");
   });
 
   it("Outlook: X-MICROSOFT-CDO-BUSYSTATUS preserved", () => {
@@ -266,7 +266,7 @@ describe("ICS conformance — real-world calendar provider samples", () => {
     expect(result.isOk()).toBe(true);
     const { calendarData } = result._unsafeUnwrap();
 
-    expect(calendarData.original.vevent.xMicrosoftCdoBusystatus).toBe("BUSY");
+    expect(calendarData.original.vevent.xMicrosoftCdoBusystatus?.value).toBe("BUSY");
   });
 
   it("Google Calendar: attendees parsed with CN and PARTSTAT", () => {
@@ -311,9 +311,10 @@ describe("ICS conformance — RFC 5545 edge cases via ical.js", () => {
     expect(result.isOk()).toBe(true);
     const { calendarData } = result._unsafeUnwrap();
     // ical.js may reorder RRULE parts — verify all parts are present
-    expect(calendarData.original.vevent.rrule).toContain("FREQ=MONTHLY");
-    expect(calendarData.original.vevent.rrule).toContain("BYDAY=2MO");
-    expect(calendarData.original.vevent.rrule).toContain("COUNT=12");
+    const [rrule] = calendarData.original.vevent.rrule ?? [];
+    expect(rrule?.value).toContain("FREQ=MONTHLY");
+    expect(rrule?.value).toContain("BYDAY=2MO");
+    expect(rrule?.value).toContain("COUNT=12");
   });
 
   it("handles RECURRENCE-ID for exception to recurring event", () => {

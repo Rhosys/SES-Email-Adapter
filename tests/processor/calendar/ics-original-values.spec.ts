@@ -37,6 +37,9 @@ function parse(lines: { vcalendar?: string[]; vevent: string[]; extraComponents?
   return parseIcsEvents(new TextEncoder().encode(ics))._unsafeUnwrap();
 }
 
+const withVtimezone = (replace: (line: string) => string) =>
+  parse({ extraComponents: ZURICH_VTIMEZONE.map(replace), vevent: ["DTSTART;TZID=Europe/Zurich:20260105T100000"] });
+
 describe("ACCOUNTED_ICAL_PROPERTIES", () => {
   it("accounts for exactly the properties ical.js knows, so a library upgrade that adds one fails here", () => {
     const icalJsProperties = Object.keys(ICAL.design.icalendar.property).sort();
@@ -48,13 +51,13 @@ describe("ACCOUNTED_ICAL_PROPERTIES", () => {
 describe("parseIcsEvents — original iCalendar values", () => {
   it("keeps DTSTART and DTEND with their TZID", () => {
     const { events } = parse({ extraComponents: ZURICH_VTIMEZONE, vevent: ["DTSTART;TZID=Europe/Zurich:20260105T100000", "DTEND;TZID=Europe/Zurich:20260105T110000"] });
-    expect(events[0]!.original.vevent.dtstart).toEqual({ value: "2026-01-05T10:00:00", tzid: "Europe/Zurich" });
-    expect(events[0]!.original.vevent.dtend).toEqual({ value: "2026-01-05T11:00:00", tzid: "Europe/Zurich" });
+    expect(events[0]!.original.vevent.dtstart).toEqual({ value: { value: "2026-01-05T10:00:00", tzid: "Europe/Zurich" } });
+    expect(events[0]!.original.vevent.dtend).toEqual({ value: { value: "2026-01-05T11:00:00", tzid: "Europe/Zurich" } });
   });
 
   it("keeps an all-day DTSTART as a DATE", () => {
     const { events } = parse({ vevent: ["DTSTART;VALUE=DATE:20260105", "DTEND;VALUE=DATE:20260106"] });
-    expect(events[0]!.original.vevent.dtstart).toEqual({ value: "2026-01-05" });
+    expect(events[0]!.original.vevent.dtstart).toEqual({ value: { value: "2026-01-05" } });
   });
 
   it("keeps RRULE, EXDATE and RDATE", () => {
@@ -68,14 +71,14 @@ describe("parseIcsEvents — original iCalendar values", () => {
       ],
     });
     const vevent = events[0]!.original.vevent;
-    expect(vevent.rrule).toBe("FREQ=WEEKLY;BYDAY=MO");
-    expect(vevent.exdate).toEqual([{ value: "2026-01-12T10:00:00", tzid: "Europe/Zurich" }, { value: "2026-01-19T10:00:00", tzid: "Europe/Zurich" }]);
-    expect(vevent.rdate).toEqual([{ value: "2026-01-24T10:00:00", tzid: "Europe/Zurich" }]);
+    expect(vevent.rrule).toEqual([{ value: "FREQ=WEEKLY;BYDAY=MO" }]);
+    expect(vevent.exdate).toEqual([{ value: [{ value: "2026-01-12T10:00:00", tzid: "Europe/Zurich" }, { value: "2026-01-19T10:00:00", tzid: "Europe/Zurich" }] }]);
+    expect(vevent.rdate).toEqual([{ value: [{ value: "2026-01-24T10:00:00", tzid: "Europe/Zurich" }] }]);
   });
 
   it("keeps RECURRENCE-ID with its TZID", () => {
     const { events } = parse({ extraComponents: ZURICH_VTIMEZONE, vevent: ["RECURRENCE-ID;TZID=Europe/Zurich:20260112T100000", "DTSTART;TZID=Europe/Zurich:20260112T130000"] });
-    expect(events[0]!.original.vevent.recurrenceId).toEqual({ value: "2026-01-12T10:00:00", tzid: "Europe/Zurich" });
+    expect(events[0]!.original.vevent.recurrenceId).toEqual({ value: { value: "2026-01-12T10:00:00", tzid: "Europe/Zurich" } });
   });
 
   it("keeps the descriptive properties", () => {
@@ -87,9 +90,10 @@ describe("parseIcsEvents — original iCalendar values", () => {
       ],
     });
     expect(events[0]!.original.vevent).toMatchObject({
-      duration: "PT1H", created: "2025-12-01T08:00:00Z", lastModified: "2025-12-02T08:00:00Z",
-      transp: "TRANSPARENT", class: "PRIVATE", priority: 5, categories: ["WORK", "PLANNING"], resources: ["PROJECTOR"],
-      contact: ["Jim Dolittle"], comment: ["Bring the slides"], geo: { latitude: 47.37, longitude: 8.54 },
+      duration: { value: "PT1H" }, created: { value: "2025-12-01T08:00:00Z" }, lastModified: { value: "2025-12-02T08:00:00Z" },
+      transp: { value: "TRANSPARENT" }, class: { value: "PRIVATE" }, priority: { value: 5 },
+      categories: [{ value: ["WORK", "PLANNING"] }], resources: [{ value: ["PROJECTOR"] }],
+      contact: [{ value: "Jim Dolittle" }], comment: [{ value: "Bring the slides" }], geo: { value: { latitude: 47.37, longitude: 8.54 } },
     });
   });
 
@@ -103,22 +107,49 @@ describe("parseIcsEvents — original iCalendar values", () => {
       ],
     });
     expect(events[0]!.original.vevent).toMatchObject({
-      xGoogleConference: "https://meet.google.com/abc-defg-hij",
-      xMicrosoftCdoBusystatus: "BUSY",
-      xAppleStructuredLocation: { value: "geo:47.37,8.54", xAddress: "Bahnhofstrasse 1", xTitle: "Office" },
+      xGoogleConference: { value: "https://meet.google.com/abc-defg-hij" },
+      xMicrosoftCdoBusystatus: { value: "BUSY" },
+      xAppleStructuredLocation: { value: { value: "geo:47.37,8.54", xAddress: "Bahnhofstrasse 1", xTitle: "Office" } },
     });
   });
 
   it("keeps the VCALENDAR X-WR properties and the VTIMEZONE", () => {
     const { events } = parse({ vcalendar: ["X-WR-TIMEZONE:Europe/Zurich", "X-WR-CALNAME:Work"], extraComponents: ZURICH_VTIMEZONE, vevent: ["DTSTART;TZID=Europe/Zurich:20260105T100000"] });
     const original = events[0]!.original;
-    expect(original.vcalendar).toEqual({ xWrTimezone: "Europe/Zurich", xWrCalname: "Work" });
+    expect(original.vcalendar).toEqual({ xWrTimezone: { value: "Europe/Zurich" }, xWrCalname: { value: "Work" } });
     expect(original.vtimezones).toEqual([{
-      tzid: "Europe/Zurich",
-      xLicLocation: "Europe/Zurich",
-      daylight: [{ dtstart: "1970-03-29T02:00:00", tzoffsetfrom: "+01:00", tzoffsetto: "+02:00", tzname: ["CEST"], rrule: "FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU" }],
-      standard: [{ dtstart: "1970-10-25T03:00:00", tzoffsetfrom: "+02:00", tzoffsetto: "+01:00", tzname: ["CET"], rrule: "FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU" }],
+      tzid: { value: "Europe/Zurich" },
+      xLicLocation: { value: "Europe/Zurich" },
+      daylight: [{ dtstart: { value: "1970-03-29T02:00:00" }, tzoffsetfrom: { value: "+01:00" }, tzoffsetto: { value: "+02:00" }, tzname: [{ value: "CEST" }], rrule: [{ value: "FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU" }] }],
+      standard: [{ dtstart: { value: "1970-10-25T03:00:00" }, tzoffsetfrom: { value: "+02:00" }, tzoffsetto: { value: "+01:00" }, tzname: [{ value: "CET" }], rrule: [{ value: "FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU" }] }],
     }]);
+  });
+});
+
+describe("parseIcsEvents — a property that repeats is one entry per line", () => {
+  it("keeps each EXDATE line, its TZID and its X- parameters separately", () => {
+    const { events } = parse({
+      extraComponents: ZURICH_VTIMEZONE,
+      vevent: [
+        "DTSTART;TZID=Europe/Zurich:20260105T100000",
+        "EXDATE;TZID=Europe/Zurich;X-REASON=holiday:20260112T100000,20260119T100000",
+        "EXDATE:20260126T090000Z",
+      ],
+    });
+    expect(events[0]!.original.vevent.exdate).toEqual([
+      { value: [{ value: "2026-01-12T10:00:00", tzid: "Europe/Zurich" }, { value: "2026-01-19T10:00:00", tzid: "Europe/Zurich" }], xParameters: { "x-reason": "holiday" } },
+      { value: [{ value: "2026-01-26T09:00:00Z" }] },
+    ]);
+  });
+
+  it("keeps each CATEGORIES line separately rather than merging their values", () => {
+    const { events } = parse({ vevent: ["DTSTART:20260105T090000Z", "CATEGORIES:WORK,PLANNING", "CATEGORIES;X-SOURCE=crm:CLIENT"] });
+    expect(events[0]!.original.vevent.categories).toEqual([{ value: ["WORK", "PLANNING"] }, { value: ["CLIENT"], xParameters: { "x-source": "crm" } }]);
+  });
+
+  it("keeps every RRULE line", () => {
+    const { events } = parse({ vevent: ["DTSTART:20260105T090000Z", "RRULE:FREQ=WEEKLY;BYDAY=MO", "RRULE:FREQ=MONTHLY;BYMONTHDAY=1"] });
+    expect(events[0]!.original.vevent.rrule).toEqual([{ value: "FREQ=WEEKLY;BYDAY=MO" }, { value: "FREQ=MONTHLY;BYMONTHDAY=1" }]);
   });
 });
 
@@ -156,45 +187,46 @@ describe("parseIcsEvents — untracked properties", () => {
 });
 
 describe("parseIcsEvents — X- parameters and untracked X- properties", () => {
-  it("keeps an X- parameter the named fields do not hold, and does not report it as untracked", () => {
+  it("keeps an X- parameter the named fields do not hold on its line, and does not report it", () => {
     const { events, untrackedProperties } = parse({
       vevent: [
         "DTSTART:20260105T090000Z",
         "X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS=Bahnhofstrasse 1;X-TITLE=Office;X-APPLE-REFERENCEFRAME=1:geo:47.37,8.54",
       ],
     });
-    expect(events[0]!.original.vevent.xAppleStructuredLocation).toEqual({ value: "geo:47.37,8.54", xAddress: "Bahnhofstrasse 1", xTitle: "Office" });
-    expect(events[0]!.original.veventXParameters).toEqual({ "x-apple-structured-location": { "x-apple-referenceframe": "1" } });
+    expect(events[0]!.original.vevent.xAppleStructuredLocation).toEqual({
+      value: { value: "geo:47.37,8.54", xAddress: "Bahnhofstrasse 1", xTitle: "Office" },
+      xParameters: { "x-apple-referenceframe": "1" },
+    });
     expect(untrackedProperties).toEqual([]);
   });
 
-  it("keeps X- parameters on any property, including ones read into other fields", () => {
-    const { events, untrackedProperties } = parse({ vevent: ["DTSTART;X-SRC=a:20260105T090000Z", "X-GOOGLE-CONFERENCE;X-SOURCE=meet:https://meet.google.com/x"] });
-    expect(events[0]!.original.veventXParameters).toEqual({ dtstart: { "x-src": "a" }, "x-google-conference": { "x-source": "meet" } });
-    expect(untrackedProperties).toEqual([]);
+  it("keeps X- parameters on tracked lines and on properties read into other fields", () => {
+    const { events } = parse({ vevent: ["DTSTART;X-SRC=a:20260105T090000Z", "X-GOOGLE-CONFERENCE;X-SOURCE=meet:https://meet.google.com/x", "STATUS;X-WHY=late:CONFIRMED"] });
+    const vevent = events[0]!.original.vevent;
+    expect(vevent.dtstart).toEqual({ value: { value: "2026-01-05T09:00:00Z" }, xParameters: { "x-src": "a" } });
+    expect(vevent.xGoogleConference).toEqual({ value: "https://meet.google.com/x", xParameters: { "x-source": "meet" } });
+    expect(vevent.otherXParameters).toEqual({ status: { "x-why": "late" } });
   });
 
   it("keeps an untracked X- property with its parameters, and does not report it", () => {
     const { events, untrackedProperties } = parse({ vcalendar: ["X-PUBLISHED-TTL:PT1H"], vevent: ["DTSTART:20260105T090000Z", "X-FOO;X-BAR=1:baz"] });
-    expect(events[0]!.original.veventXProperties).toEqual([{ name: "x-foo", value: "baz", parameters: { "x-bar": "1" } }]);
-    expect(events[0]!.original.vcalendarXProperties).toEqual([{ name: "x-published-ttl", value: "PT1H" }]);
+    expect(events[0]!.original.vevent.xProperties).toEqual([{ name: "x-foo", value: "baz", parameters: { "x-bar": "1" } }]);
+    expect(events[0]!.original.vcalendar.xProperties).toEqual([{ name: "x-published-ttl", value: "PT1H" }]);
     expect(untrackedProperties).toEqual([]);
   });
 });
 
 describe("parseIcsEvents — X- inside VTIMEZONE", () => {
-  const withVtimezoneX = (replace: (line: string) => string) =>
-    parse({ extraComponents: ZURICH_VTIMEZONE.map(replace), vevent: ["DTSTART;TZID=Europe/Zurich:20260105T100000"] });
-
-  it("an untracked X- property inside VTIMEZONE is not reported and not kept", () => {
-    const { events, untrackedProperties } = withVtimezoneX(line => (line === "TZNAME:CET" ? "TZNAME:CET\r\nX-RULE-NOTE:winter" : line));
+  it("keeps an untracked X- property inside a VTIMEZONE rule, and does not report it", () => {
+    const { events, untrackedProperties } = withVtimezone(line => (line === "TZNAME:CET" ? "TZNAME:CET\r\nX-RULE-NOTE:winter" : line));
+    expect(events[0]!.original.vtimezones[0]!.standard[0]!.xProperties).toEqual([{ name: "x-rule-note", value: "winter" }]);
     expect(untrackedProperties).toEqual([]);
-    expect(JSON.stringify(events[0]!.original)).not.toContain("winter");
   });
 
-  it("an X- parameter inside VTIMEZONE is not reported and not kept", () => {
-    const { events, untrackedProperties } = withVtimezoneX(line => (line === "TZNAME:CET" ? "TZNAME;X-SOURCE=olson:CET" : line));
+  it("keeps an X- parameter on a VTIMEZONE rule's line, and does not report it", () => {
+    const { events, untrackedProperties } = withVtimezone(line => (line === "TZNAME:CET" ? "TZNAME;X-SOURCE=olson:CET" : line));
+    expect(events[0]!.original.vtimezones[0]!.standard[0]!.tzname).toEqual([{ value: "CET", xParameters: { "x-source": "olson" } }]);
     expect(untrackedProperties).toEqual([]);
-    expect(JSON.stringify(events[0]!.original)).not.toContain("olson");
   });
 });

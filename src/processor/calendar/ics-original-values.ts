@@ -1,21 +1,12 @@
 import ICAL from "ical.js";
 import type {
-  AppleStructuredLocation, CalendarMeetingData, IcalParameterValue, IcalTime, OriginalCalendar, OriginalVcalendar, OriginalVevent,
-  OriginalVtimezone, OriginalVtimezoneRule, OriginalXProperty,
+  AppleStructuredLocation, CalendarMeetingData, IcalLine, IcalParameterValue, IcalTime, OriginalCalendar,
+  OriginalVcalendar, OriginalVevent, OriginalVtimezone, OriginalVtimezoneRule, OriginalXProperty,
 } from "../../types/calendar.js";
 
 type IcalComponent = InstanceType<typeof ICAL.Component>;
 type IcalProperty = InstanceType<typeof ICAL.Property>;
-
-/** One property reader: the iCalendar name it reads, and how to turn every occurrence of it into our value. */
-interface PropertyReader<T> {
-  name: string;
-  read: (properties: IcalProperty[]) => T | undefined;
-  /** X- parameters this reader stores in its own fields, so they are not also kept as X- parameters. */
-  ownParameters?: string[];
-}
-
-type ReadersFor<T> = { [K in keyof T]-?: PropertyReader<Exclude<T[K], undefined>> };
+type Parameters = Record<string, IcalParameterValue>;
 
 /** A property seen in an .ics that is neither tracked, read into another field, nor ignored. */
 export interface UntrackedIcalProperty {
@@ -24,8 +15,24 @@ export interface UntrackedIcalProperty {
   value: unknown;
 }
 
+// ---------------------------------------------------------------------------
+// Codecs: how one property line's value is read, and written back unchanged.
+// ---------------------------------------------------------------------------
+
+interface ValueCodec<T> {
+  decode: (property: IcalProperty) => T;
+  /** jCal parameters, value type and values for writing `value` back. */
+  encode: (value: T) => { parameters?: Parameters; type: string; values: unknown[] };
+  /** Parameters the codec keeps inside the value itself, so they are not also kept as X- parameters. */
+  ownParameters?: string[];
+}
+
 function jCalValues(property: IcalProperty): unknown[] {
   return (property.toJSON() as unknown[]).slice(3);
+}
+
+function jCalParameters(property: IcalProperty): Parameters {
+  return (property.toJSON() as [string, Parameters])[1];
 }
 
 function parameter(property: IcalProperty, name: string): string | undefined {
@@ -34,231 +41,161 @@ function parameter(property: IcalProperty, name: string): string | undefined {
   return Array.isArray(value) ? String(value[0]) : String(value);
 }
 
+/** jCal gives an RDATE period as [start, end]; we keep it as "start/end". */
 function icalTimeValue(value: unknown): string {
   return Array.isArray(value) ? value.join("/") : String(value);
 }
 
-function toIcalTimes(property: IcalProperty): IcalTime[] {
-  const tzid = parameter(property, "tzid");
-  return jCalValues(property).map(value => ({ value: icalTimeValue(value), ...(tzid !== undefined ? { tzid } : {}) }));
+function jCalTime(value: string): { type: string; value: unknown } {
+  if (value.includes("/")) return { type: "period", value: value.split("/") };
+  return { type: value.length === 10 ? "date" : "date-time", value };
 }
 
-const firstText = (name: string): PropertyReader<string> => ({
-  name,
-  read: ([property]) => (property ? String(jCalValues(property)[0]) : undefined),
+const textCodec = (type: string): ValueCodec<string> => ({
+  decode: property => String(jCalValues(property)[0]),
+  encode: value => ({ type, values: [value] }),
 });
 
-const allText = (name: string): PropertyReader<string[]> => ({
-  name,
-  read: properties => (properties.length > 0 ? properties.flatMap(p => jCalValues(p).map(String)) : undefined),
-});
+const TEXT = textCodec("text");
+// X- values are kept untyped so ical.js neither escapes nor re-types what the organizer sent.
+const UNKNOWN = textCodec("unknown");
+const DATE_TIME = textCodec("date-time");
+const DURATION = textCodec("duration");
+const UTC_OFFSET = textCodec("utc-offset");
+const URI = textCodec("uri");
 
-const firstTime = (name: string): PropertyReader<IcalTime> => ({
-  name,
-  read: ([property]) => (property ? toIcalTimes(property)[0] : undefined),
-});
+const TEXT_LIST: ValueCodec<string[]> = {
+  decode: property => jCalValues(property).map(String),
+  encode: values => ({ type: "text", values }),
+};
 
-const allTimes = (name: string): PropertyReader<IcalTime[]> => ({
-  name,
-  read: properties => (properties.length > 0 ? properties.flatMap(toIcalTimes) : undefined),
-});
+const INTEGER: ValueCodec<number> = {
+  decode: property => Number(jCalValues(property)[0]),
+  encode: value => ({ type: "integer", values: [value] }),
+};
 
-const recurrenceRule = (name: string): PropertyReader<string> => ({
-  name,
-  read: ([property]) => (property ? String(property.getFirstValue()) : undefined),
-});
-
-const VEVENT_READERS: ReadersFor<OriginalVevent> = {
-  dtstart: firstTime("dtstart"),
-  dtend: firstTime("dtend"),
-  duration: firstText("duration"),
-  recurrenceId: firstTime("recurrence-id"),
-  rrule: recurrenceRule("rrule"),
-  exdate: allTimes("exdate"),
-  rdate: allTimes("rdate"),
-  created: firstText("created"),
-  lastModified: firstText("last-modified"),
-  transp: firstText("transp"),
-  class: firstText("class"),
-  priority: { name: "priority", read: ([property]) => (property ? Number(jCalValues(property)[0]) : undefined) },
-  categories: allText("categories"),
-  resources: allText("resources"),
-  contact: allText("contact"),
-  comment: allText("comment"),
-  geo: {
-    name: "geo",
-    read: ([property]) => {
-      if (!property) return undefined;
-      const [latitude, longitude] = jCalValues(property)[0] as [number, number];
-      return { latitude, longitude };
-    },
+const GEO: ValueCodec<{ latitude: number; longitude: number }> = {
+  decode: property => {
+    const [latitude, longitude] = jCalValues(property)[0] as [number, number];
+    return { latitude, longitude };
   },
-  xGoogleConference: firstText("x-google-conference"),
-  xMicrosoftCdoBusystatus: firstText("x-microsoft-cdo-busystatus"),
-  xMicrosoftCdoIntendedstatus: firstText("x-microsoft-cdo-intendedstatus"),
-  xMicrosoftCdoImportance: firstText("x-microsoft-cdo-importance"),
-  xMicrosoftMsncalendarAlldayevent: firstText("x-microsoft-msncalendar-alldayevent"),
-  xMicrosoftDisallowCounter: firstText("x-microsoft-disallow-counter"),
-  xAppleStructuredLocation: {
-    name: "x-apple-structured-location",
-    ownParameters: ["x-address", "x-title", "x-apple-radius", "x-apple-mapkit-handle"],
-    read: ([property]): AppleStructuredLocation | undefined => {
-      if (!property) return undefined;
-      const xAddress = parameter(property, "x-address");
-      const xTitle = parameter(property, "x-title");
-      const xAppleRadius = parameter(property, "x-apple-radius");
-      const xAppleMapkitHandle = parameter(property, "x-apple-mapkit-handle");
-      return {
-        value: String(jCalValues(property)[0]),
-        ...(xAddress !== undefined ? { xAddress } : {}),
-        ...(xTitle !== undefined ? { xTitle } : {}),
-        ...(xAppleRadius !== undefined ? { xAppleRadius } : {}),
-        ...(xAppleMapkitHandle !== undefined ? { xAppleMapkitHandle } : {}),
-      };
-    },
+  encode: ({ latitude, longitude }) => ({ type: "float", values: [[latitude, longitude]] }),
+};
+
+const RECUR: ValueCodec<string> = {
+  decode: property => String(property.getFirstValue()),
+  encode: value => ({ type: "recur", values: [ICAL.Recur.fromString(value).toJSON()] }),
+};
+
+const TIMES: ValueCodec<IcalTime[]> = {
+  decode: property => {
+    const tzid = parameter(property, "tzid");
+    return jCalValues(property).map(value => ({ value: icalTimeValue(value), ...(tzid !== undefined ? { tzid } : {}) }));
   },
-  xAppleTravelAdvisoryBehavior: firstText("x-apple-travel-advisory-behavior"),
-  xAppleTravelDuration: firstText("x-apple-travel-duration"),
-  xAppleTravelStart: firstText("x-apple-travel-start"),
+  encode: times => {
+    const tzid = times[0]?.tzid;
+    return { parameters: tzid !== undefined ? { tzid } : {}, type: jCalTime(times[0]?.value ?? "").type, values: times.map(time => jCalTime(time.value).value) };
+  },
+  ownParameters: ["tzid"],
 };
 
-const VCALENDAR_READERS: ReadersFor<OriginalVcalendar> = {
-  xWrTimezone: firstText("x-wr-timezone"),
-  xWrCalname: firstText("x-wr-calname"),
-  xWrCaldesc: firstText("x-wr-caldesc"),
+const TIME: ValueCodec<IcalTime> = {
+  decode: property => TIMES.decode(property)[0]!,
+  encode: time => TIMES.encode([time]),
+  ownParameters: ["tzid"],
 };
 
-const VTIMEZONE_READERS: ReadersFor<Omit<OriginalVtimezone, "standard" | "daylight">> = {
-  tzid: firstText("tzid"),
-  tzurl: firstText("tzurl"),
-  lastModified: firstText("last-modified"),
-  xLicLocation: firstText("x-lic-location"),
+const RULE_DATES: ValueCodec<string[]> = {
+  decode: property => jCalValues(property).map(icalTimeValue),
+  encode: values => ({ type: jCalTime(values[0] ?? "").type, values: values.map(value => jCalTime(value).value) }),
 };
 
-const VTIMEZONE_RULE_READERS: ReadersFor<OriginalVtimezoneRule> = {
-  dtstart: firstText("dtstart"),
-  tzoffsetfrom: firstText("tzoffsetfrom"),
-  tzoffsetto: firstText("tzoffsetto"),
-  rrule: recurrenceRule("rrule"),
-  rdate: { name: "rdate", read: properties => (properties.length > 0 ? properties.flatMap(p => jCalValues(p).map(icalTimeValue)) : undefined) },
-  tzname: allText("tzname"),
-  comment: allText("comment"),
-};
+const APPLE_LOCATION_PARAMETERS = { xAddress: "x-address", xTitle: "x-title", xAppleRadius: "x-apple-radius", xAppleMapkitHandle: "x-apple-mapkit-handle" } as const;
 
-// ---------------------------------------------------------------------------
-// Writers: the inverse of the readers, used to forward the organizer's values unchanged.
-// ---------------------------------------------------------------------------
-
-function icalTimeJCal(name: string, time: IcalTime): unknown[] {
-  const parameters = time.tzid !== undefined ? { tzid: time.tzid } : {};
-  if (time.value.includes("/")) return [name, parameters, "period", time.value.split("/")];
-  return [name, parameters, time.value.length === 10 ? "date" : "date-time", time.value];
-}
-
-function addJCal(component: IcalComponent, jCal: unknown[]): void {
-  component.addProperty(new ICAL.Property(jCal as never));
-}
-
-function addRecurrenceRule(component: IcalComponent, rule: string): void {
-  component.addPropertyWithValue("rrule", ICAL.Recur.fromString(rule));
-}
-
-type WritersFor<T> = { [K in keyof T]-?: (component: IcalComponent, value: Exclude<T[K], undefined>) => void };
-
-const writeTime = (name: string) => (component: IcalComponent, time: IcalTime) => addJCal(component, icalTimeJCal(name, time));
-const writeTimes = (name: string) => (component: IcalComponent, times: IcalTime[]) => times.forEach(time => addJCal(component, icalTimeJCal(name, time)));
-const writeDateTime = (name: string) => (component: IcalComponent, value: string) => addJCal(component, [name, {}, "date-time", value]);
-const writeText = (name: string) => (component: IcalComponent, value: string) => addJCal(component, [name, {}, "text", value]);
-const writeTexts = (name: string) => (component: IcalComponent, values: string[]) => values.forEach(value => addJCal(component, [name, {}, "text", value]));
-// X- values are written untyped so ical.js neither escapes nor re-types what the organizer sent.
-const writeUnknown = (name: string) => (component: IcalComponent, value: string) => addJCal(component, [name, {}, "unknown", value]);
-
-const VEVENT_WRITERS: WritersFor<OriginalVevent> = {
-  dtstart: writeTime("dtstart"),
-  dtend: writeTime("dtend"),
-  duration: (component, value) => addJCal(component, ["duration", {}, "duration", value]),
-  recurrenceId: writeTime("recurrence-id"),
-  rrule: addRecurrenceRule,
-  exdate: writeTimes("exdate"),
-  rdate: writeTimes("rdate"),
-  created: writeDateTime("created"),
-  lastModified: writeDateTime("last-modified"),
-  transp: writeText("transp"),
-  class: writeText("class"),
-  priority: (component, value) => addJCal(component, ["priority", {}, "integer", value]),
-  categories: (component, values) => addJCal(component, ["categories", {}, "text", ...values]),
-  resources: (component, values) => addJCal(component, ["resources", {}, "text", ...values]),
-  contact: writeTexts("contact"),
-  comment: writeTexts("comment"),
-  geo: (component, { latitude, longitude }) => addJCal(component, ["geo", {}, "float", [latitude, longitude]]),
-  xGoogleConference: writeUnknown("x-google-conference"),
-  xMicrosoftCdoBusystatus: writeUnknown("x-microsoft-cdo-busystatus"),
-  xMicrosoftCdoIntendedstatus: writeUnknown("x-microsoft-cdo-intendedstatus"),
-  xMicrosoftCdoImportance: writeUnknown("x-microsoft-cdo-importance"),
-  xMicrosoftMsncalendarAlldayevent: writeUnknown("x-microsoft-msncalendar-alldayevent"),
-  xMicrosoftDisallowCounter: writeUnknown("x-microsoft-disallow-counter"),
-  xAppleStructuredLocation: (component, location) => addJCal(component, ["x-apple-structured-location", {
-    ...(location.xAddress !== undefined ? { "x-address": location.xAddress } : {}),
-    ...(location.xTitle !== undefined ? { "x-title": location.xTitle } : {}),
-    ...(location.xAppleRadius !== undefined ? { "x-apple-radius": location.xAppleRadius } : {}),
-    ...(location.xAppleMapkitHandle !== undefined ? { "x-apple-mapkit-handle": location.xAppleMapkitHandle } : {}),
-  }, "uri", location.value]),
-  xAppleTravelAdvisoryBehavior: writeUnknown("x-apple-travel-advisory-behavior"),
-  xAppleTravelDuration: writeUnknown("x-apple-travel-duration"),
-  xAppleTravelStart: writeUnknown("x-apple-travel-start"),
-};
-
-const VCALENDAR_WRITERS: WritersFor<OriginalVcalendar> = {
-  xWrTimezone: writeUnknown("x-wr-timezone"),
-  xWrCalname: writeUnknown("x-wr-calname"),
-  xWrCaldesc: writeUnknown("x-wr-caldesc"),
-};
-
-const VTIMEZONE_RULE_WRITERS: WritersFor<OriginalVtimezoneRule> = {
-  dtstart: writeDateTime("dtstart"),
-  tzoffsetfrom: (component, value) => addJCal(component, ["tzoffsetfrom", {}, "utc-offset", value]),
-  tzoffsetto: (component, value) => addJCal(component, ["tzoffsetto", {}, "utc-offset", value]),
-  rrule: addRecurrenceRule,
-  rdate: (component, values) => values.forEach(value => addJCal(component, icalTimeJCal("rdate", { value }))),
-  tzname: writeTexts("tzname"),
-  comment: writeTexts("comment"),
-};
-
-function writeComponent<T extends object>(component: IcalComponent, values: T, writers: WritersFor<T>): void {
-  for (const key of Object.keys(writers) as (keyof T)[]) {
-    const value = values[key];
-    if (value !== undefined) writers[key](component, value as Exclude<T[keyof T], undefined>);
-  }
-}
-
-export function writeOriginalVevent(vevent: IcalComponent, values: OriginalVevent): void {
-  writeComponent(vevent, values, VEVENT_WRITERS);
-}
-
-export function writeOriginalVcalendar(vcalendar: IcalComponent, values: OriginalVcalendar): void {
-  writeComponent(vcalendar, values, VCALENDAR_WRITERS);
-}
-
-const VTIMEZONE_WRITERS: WritersFor<Omit<OriginalVtimezone, "standard" | "daylight">> = {
-  tzid: writeText("tzid"),
-  tzurl: (component, value) => addJCal(component, ["tzurl", {}, "uri", value]),
-  lastModified: writeDateTime("last-modified"),
-  xLicLocation: writeUnknown("x-lic-location"),
-};
-
-export function buildVtimezone(timezone: OriginalVtimezone): IcalComponent {
-  const vtimezone = new ICAL.Component("vtimezone");
-  const { standard, daylight, ...properties } = timezone;
-  writeComponent(vtimezone, properties, VTIMEZONE_WRITERS);
-  for (const [name, rules] of [["daylight", daylight], ["standard", standard]] as const) {
-    for (const rule of rules) {
-      const ruleComponent = new ICAL.Component(name);
-      writeComponent(ruleComponent, rule, VTIMEZONE_RULE_WRITERS);
-      vtimezone.addSubcomponent(ruleComponent);
+const APPLE_STRUCTURED_LOCATION: ValueCodec<AppleStructuredLocation> = {
+  decode: property => {
+    const location: AppleStructuredLocation = { value: String(jCalValues(property)[0]) };
+    for (const [field, name] of Object.entries(APPLE_LOCATION_PARAMETERS) as [keyof typeof APPLE_LOCATION_PARAMETERS, string][]) {
+      const value = parameter(property, name);
+      if (value !== undefined) location[field] = value;
     }
-  }
-  return vtimezone;
-}
+    return location;
+  },
+  encode: location => ({
+    parameters: Object.fromEntries((Object.entries(APPLE_LOCATION_PARAMETERS) as [keyof typeof APPLE_LOCATION_PARAMETERS, string][])
+      .filter(([field]) => location[field] !== undefined)
+      .map(([field, name]) => [name, location[field]!])),
+    type: "uri",
+    values: [location.value],
+  }),
+  ownParameters: Object.values(APPLE_LOCATION_PARAMETERS),
+};
+
+// ---------------------------------------------------------------------------
+// Fields: which iCalendar property each typed field holds, and whether it may repeat.
+// ---------------------------------------------------------------------------
+
+interface OneSpec<T> { name: string; multiple: false; codec: ValueCodec<T> }
+interface ManySpec<T> { name: string; multiple: true; codec: ValueCodec<T> }
+type SpecFor<F> = F extends IcalLine<infer V>[] ? ManySpec<V> : F extends IcalLine<infer V> ? OneSpec<V> : never;
+type FieldsFor<T> = { [K in keyof T]-?: SpecFor<Exclude<T[K], undefined>> };
+
+const one = <T>(name: string, codec: ValueCodec<T>): OneSpec<T> => ({ name, multiple: false, codec });
+const many = <T>(name: string, codec: ValueCodec<T>): ManySpec<T> => ({ name, multiple: true, codec });
+
+const VEVENT_FIELDS: FieldsFor<Omit<OriginalVevent, "xProperties" | "otherXParameters">> = {
+  dtstart: one("dtstart", TIME),
+  dtend: one("dtend", TIME),
+  duration: one("duration", DURATION),
+  recurrenceId: one("recurrence-id", TIME),
+  // RFC 5545: RRULE "SHOULD NOT occur more than once", so more than one is possible.
+  rrule: many("rrule", RECUR),
+  exdate: many("exdate", TIMES),
+  rdate: many("rdate", TIMES),
+  created: one("created", DATE_TIME),
+  lastModified: one("last-modified", DATE_TIME),
+  transp: one("transp", TEXT),
+  class: one("class", TEXT),
+  priority: one("priority", INTEGER),
+  categories: many("categories", TEXT_LIST),
+  resources: many("resources", TEXT_LIST),
+  contact: many("contact", TEXT),
+  comment: many("comment", TEXT),
+  geo: one("geo", GEO),
+  xGoogleConference: one("x-google-conference", UNKNOWN),
+  xMicrosoftCdoBusystatus: one("x-microsoft-cdo-busystatus", UNKNOWN),
+  xMicrosoftCdoIntendedstatus: one("x-microsoft-cdo-intendedstatus", UNKNOWN),
+  xMicrosoftCdoImportance: one("x-microsoft-cdo-importance", UNKNOWN),
+  xMicrosoftMsncalendarAlldayevent: one("x-microsoft-msncalendar-alldayevent", UNKNOWN),
+  xMicrosoftDisallowCounter: one("x-microsoft-disallow-counter", UNKNOWN),
+  xAppleStructuredLocation: one("x-apple-structured-location", APPLE_STRUCTURED_LOCATION),
+  xAppleTravelAdvisoryBehavior: one("x-apple-travel-advisory-behavior", UNKNOWN),
+  xAppleTravelDuration: one("x-apple-travel-duration", UNKNOWN),
+  xAppleTravelStart: one("x-apple-travel-start", UNKNOWN),
+};
+
+const VCALENDAR_FIELDS: FieldsFor<Omit<OriginalVcalendar, "xProperties">> = {
+  xWrTimezone: one("x-wr-timezone", UNKNOWN),
+  xWrCalname: one("x-wr-calname", UNKNOWN),
+  xWrCaldesc: one("x-wr-caldesc", UNKNOWN),
+};
+
+const VTIMEZONE_FIELDS: FieldsFor<Omit<OriginalVtimezone, "xProperties" | "standard" | "daylight">> = {
+  tzid: one("tzid", TEXT),
+  tzurl: one("tzurl", URI),
+  lastModified: one("last-modified", DATE_TIME),
+  xLicLocation: one("x-lic-location", UNKNOWN),
+};
+
+const VTIMEZONE_RULE_FIELDS: FieldsFor<Omit<OriginalVtimezoneRule, "xProperties">> = {
+  dtstart: one("dtstart", DATE_TIME),
+  tzoffsetfrom: one("tzoffsetfrom", UTC_OFFSET),
+  tzoffsetto: one("tzoffsetto", UTC_OFFSET),
+  rrule: many("rrule", RECUR),
+  rdate: many("rdate", RULE_DATES),
+  tzname: many("tzname", TEXT),
+  comment: many("comment", TEXT),
+};
 
 /** iCalendar properties stored in their own `CalendarMeetingData` field rather than in `original`. */
 export const READ_INTO_CALENDAR_MEETING_DATA = {
@@ -293,25 +230,53 @@ export const IGNORED_ICAL_PROPERTIES: Record<string, string> = {
   freebusy: "a VFREEBUSY property",
 };
 
-const nameSet = (readers: Record<string, PropertyReader<unknown>>, ...extra: string[]): ReadonlySet<string> =>
-  new Set([...Object.values(readers).map(r => r.name), ...extra, ...Object.keys(IGNORED_ICAL_PROPERTIES)]);
+// ORGANIZER and ATTENDEE keep every parameter per line on CalendarMeetingData; METHOD is ours to write.
+const VEVENT_OTHER_X_PARAMETER_PROPERTIES = Object.keys(READ_INTO_CALENDAR_MEETING_DATA).filter(name => !["method", "organizer", "attendee"].includes(name));
 
-const VCALENDAR_KNOWN = nameSet(VCALENDAR_READERS, "method");
-const VEVENT_KNOWN = nameSet(VEVENT_READERS, ...Object.keys(READ_INTO_CALENDAR_MEETING_DATA).filter(name => name !== "method"));
-const VTIMEZONE_KNOWN = nameSet(VTIMEZONE_READERS);
-const VTIMEZONE_RULE_KNOWN = nameSet(VTIMEZONE_RULE_READERS);
+const knownNames = (fields: Record<string, { name: string }>, ...extra: string[]): ReadonlySet<string> =>
+  new Set([...Object.values(fields).map(field => field.name), ...extra, ...Object.keys(IGNORED_ICAL_PROPERTIES)]);
+
+const VCALENDAR_KNOWN = knownNames(VCALENDAR_FIELDS, "method");
+const VEVENT_KNOWN = knownNames(VEVENT_FIELDS, ...Object.keys(READ_INTO_CALENDAR_MEETING_DATA).filter(name => name !== "method"));
+const VTIMEZONE_KNOWN = knownNames(VTIMEZONE_FIELDS);
+const VTIMEZONE_RULE_KNOWN = knownNames(VTIMEZONE_RULE_FIELDS);
 
 /** Every iCalendar property name this module accounts for; the test compares it with ical.js's list. */
 export const ACCOUNTED_ICAL_PROPERTIES: ReadonlySet<string> = new Set([...VCALENDAR_KNOWN, ...VEVENT_KNOWN, ...VTIMEZONE_KNOWN, ...VTIMEZONE_RULE_KNOWN]);
 
-function readComponent<T>(component: IcalComponent, readers: ReadersFor<T>): Partial<T> {
-  const result: Partial<T> = {};
-  for (const key of Object.keys(readers) as (keyof T)[]) {
-    const reader = readers[key];
-    const value = reader.read(component.getAllProperties(reader.name));
-    if (value !== undefined) result[key] = value as T[keyof T];
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+function xParametersOf(property: IcalProperty, ownParameters: string[] = []): Parameters | undefined {
+  const xParameters = Object.entries(jCalParameters(property)).filter(([name]) => name.startsWith("x-") && !ownParameters.includes(name));
+  return xParameters.length > 0 ? Object.fromEntries(xParameters) : undefined;
+}
+
+function readLine<T>(property: IcalProperty, codec: ValueCodec<T>): IcalLine<T> {
+  const xParameters = xParametersOf(property, codec.ownParameters);
+  return { value: codec.decode(property), ...(xParameters !== undefined ? { xParameters } : {}) };
+}
+
+function readFields<T>(component: IcalComponent, fields: FieldsFor<T>): Partial<T> {
+  const result: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(fields) as [string, OneSpec<unknown> | ManySpec<unknown>][]) {
+    const properties = component.getAllProperties(field.name);
+    if (properties.length === 0) continue;
+    result[key] = field.multiple ? properties.map(property => readLine(property, field.codec)) : readLine(properties[0]!, field.codec);
   }
-  return result;
+  return result as Partial<T>;
+}
+
+/** X- properties no field tracks, kept whole. */
+function xPropertiesIn(component: IcalComponent, known: ReadonlySet<string>): { xProperties?: OriginalXProperty[] } {
+  const xProperties = component.getAllProperties()
+    .filter(property => property.name.startsWith("x-") && !known.has(property.name))
+    .map(property => {
+      const parameters = jCalParameters(property);
+      return { name: property.name, value: String(jCalValues(property)[0]), ...(Object.keys(parameters).length > 0 ? { parameters } : {}) };
+    });
+  return xProperties.length > 0 ? { xProperties } : {};
 }
 
 /** X- properties are vendor extensions passed through as sent, so they are never reported. */
@@ -321,61 +286,32 @@ function untrackedIn(component: IcalComponent, known: ReadonlySet<string>): Untr
     .map(property => ({ component: component.name.toUpperCase(), property: property.name.toUpperCase(), value: property.toJSON() }));
 }
 
+const EMPTY_LINE: IcalLine<string> = { value: "" };
+
 function readVtimezoneRule(rule: IcalComponent): OriginalVtimezoneRule {
-  const read = readComponent(rule, VTIMEZONE_RULE_READERS);
-  return { ...read, dtstart: read.dtstart ?? "", tzoffsetfrom: read.tzoffsetfrom ?? "", tzoffsetto: read.tzoffsetto ?? "" };
+  const read = readFields(rule, VTIMEZONE_RULE_FIELDS);
+  return {
+    ...read,
+    dtstart: read.dtstart ?? EMPTY_LINE,
+    tzoffsetfrom: read.tzoffsetfrom ?? EMPTY_LINE,
+    tzoffsetto: read.tzoffsetto ?? EMPTY_LINE,
+    ...xPropertiesIn(rule, VTIMEZONE_RULE_KNOWN),
+  };
 }
 
 function readVtimezone(vtimezone: IcalComponent): OriginalVtimezone {
-  const read = readComponent(vtimezone, VTIMEZONE_READERS);
+  const read = readFields(vtimezone, VTIMEZONE_FIELDS);
   return {
     ...read,
-    tzid: read.tzid ?? "",
+    tzid: read.tzid ?? EMPTY_LINE,
+    ...xPropertiesIn(vtimezone, VTIMEZONE_KNOWN),
     standard: vtimezone.getAllSubcomponents("standard").map(readVtimezoneRule),
     daylight: vtimezone.getAllSubcomponents("daylight").map(readVtimezoneRule),
   };
 }
 
-function propertyParameters(property: IcalProperty): Record<string, IcalParameterValue> {
-  return (property.toJSON() as [string, Record<string, IcalParameterValue>])[1];
-}
-
-/** Untracked X- properties, kept whole so the forward carries them as sent. */
-function xPropertiesIn(component: IcalComponent, known: ReadonlySet<string>): OriginalXProperty[] | undefined {
-  const xProperties = component.getAllProperties()
-    .filter(property => property.name.startsWith("x-") && !known.has(property.name))
-    .map(property => {
-      const parameters = propertyParameters(property);
-      return { name: property.name, value: String(jCalValues(property)[0]), ...(Object.keys(parameters).length > 0 ? { parameters } : {}) };
-    });
-  return xProperties.length > 0 ? xProperties : undefined;
-}
-
-/**
- * The X- parameters on every property except ORGANIZER and ATTENDEE (those keep all their
- * parameters per line). A property repeated on several lines has its lines' X- parameters merged.
- */
-function xParametersIn(component: IcalComponent, readers: Record<string, PropertyReader<unknown>>, known: ReadonlySet<string>): Record<string, Record<string, IcalParameterValue>> | undefined {
-  const ownParameters = new Map(Object.values(readers).map(reader => [reader.name, reader.ownParameters ?? []]));
-  const result: Record<string, Record<string, IcalParameterValue>> = {};
-  for (const property of component.getAllProperties()) {
-    if (property.name === "organizer" || property.name === "attendee") continue;
-    if (property.name.startsWith("x-") && !known.has(property.name)) continue;
-    const own = ownParameters.get(property.name) ?? [];
-    const xParameters = Object.entries(propertyParameters(property)).filter(([name]) => name.startsWith("x-") && !own.includes(name));
-    if (xParameters.length > 0) result[property.name] = { ...result[property.name], ...Object.fromEntries(xParameters) };
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
-}
-
 /** The VCALENDAR-level values shared by every VEVENT of one .ics, and the untracked properties found there. */
-export function readOriginalCalendarParts(vcalendar: IcalComponent): {
-  vcalendar: OriginalVcalendar;
-  vtimezones: OriginalVtimezone[];
-  xProperties: OriginalXProperty[] | undefined;
-  xParameters: Record<string, Record<string, IcalParameterValue>> | undefined;
-  untracked: UntrackedIcalProperty[];
-} {
+export function readOriginalCalendarParts(vcalendar: IcalComponent): { vcalendar: OriginalVcalendar; vtimezones: OriginalVtimezone[]; untracked: UntrackedIcalProperty[] } {
   const vtimezones = vcalendar.getAllSubcomponents("vtimezone");
   const untracked = [
     ...untrackedIn(vcalendar, VCALENDAR_KNOWN),
@@ -385,54 +321,89 @@ export function readOriginalCalendarParts(vcalendar: IcalComponent): {
     ]),
   ];
   return {
-    vcalendar: readComponent(vcalendar, VCALENDAR_READERS),
+    vcalendar: { ...readFields(vcalendar, VCALENDAR_FIELDS), ...xPropertiesIn(vcalendar, VCALENDAR_KNOWN) },
     vtimezones: vtimezones.map(readVtimezone),
-    xProperties: xPropertiesIn(vcalendar, VCALENDAR_KNOWN),
-    xParameters: xParametersIn(vcalendar, VCALENDAR_READERS, VCALENDAR_KNOWN),
     untracked,
   };
 }
 
-export function readOriginalVevent(vevent: IcalComponent): {
-  vevent: OriginalVevent;
-  xProperties: OriginalXProperty[] | undefined;
-  xParameters: Record<string, Record<string, IcalParameterValue>> | undefined;
-  untracked: UntrackedIcalProperty[];
-} {
+export function readOriginalVevent(vevent: IcalComponent): { vevent: OriginalVevent; untracked: UntrackedIcalProperty[] } {
+  const otherXParameters: Record<string, Parameters> = {};
+  for (const name of VEVENT_OTHER_X_PARAMETER_PROPERTIES) {
+    const property = vevent.getFirstProperty(name);
+    const xParameters = property ? xParametersOf(property) : undefined;
+    if (xParameters !== undefined) otherXParameters[name] = xParameters;
+  }
   return {
-    vevent: readComponent(vevent, VEVENT_READERS),
-    xProperties: xPropertiesIn(vevent, VEVENT_KNOWN),
-    xParameters: xParametersIn(vevent, VEVENT_READERS, VEVENT_KNOWN),
+    vevent: {
+      ...readFields(vevent, VEVENT_FIELDS),
+      ...xPropertiesIn(vevent, VEVENT_KNOWN),
+      ...(Object.keys(otherXParameters).length > 0 ? { otherXParameters } : {}),
+    },
     untracked: untrackedIn(vevent, VEVENT_KNOWN),
   };
 }
 
 /** Assemble `CalendarMeetingData.original` from the VCALENDAR parts and one VEVENT's values. */
-export function originalCalendarOf(
-  calendarParts: ReturnType<typeof readOriginalCalendarParts>,
-  veventParts: ReturnType<typeof readOriginalVevent>,
-): OriginalCalendar {
-  return {
-    vevent: veventParts.vevent,
-    vcalendar: calendarParts.vcalendar,
-    vtimezones: calendarParts.vtimezones,
-    ...(veventParts.xProperties !== undefined ? { veventXProperties: veventParts.xProperties } : {}),
-    ...(calendarParts.xProperties !== undefined ? { vcalendarXProperties: calendarParts.xProperties } : {}),
-    ...(veventParts.xParameters !== undefined ? { veventXParameters: veventParts.xParameters } : {}),
-    ...(calendarParts.xParameters !== undefined ? { vcalendarXParameters: calendarParts.xParameters } : {}),
-  };
+export function originalCalendarOf(calendarParts: ReturnType<typeof readOriginalCalendarParts>, veventParts: ReturnType<typeof readOriginalVevent>): OriginalCalendar {
+  return { vevent: veventParts.vevent, vcalendar: calendarParts.vcalendar, vtimezones: calendarParts.vtimezones };
 }
 
-/** Forward untracked X- properties as sent. */
-export function writeXProperties(component: IcalComponent, xProperties: OriginalXProperty[] | undefined): void {
-  for (const xProperty of xProperties ?? []) addJCal(component, [xProperty.name, xProperty.parameters ?? {}, "unknown", xProperty.value]);
+// ---------------------------------------------------------------------------
+// Writing: the inverse of reading, used to forward the organizer's values unchanged.
+// ---------------------------------------------------------------------------
+
+function writeLine<T>(component: IcalComponent, name: string, codec: ValueCodec<T>, line: IcalLine<T>): void {
+  const { parameters, type, values } = codec.encode(line.value);
+  component.addProperty(new ICAL.Property([name, { ...parameters, ...line.xParameters }, type, ...values] as never));
 }
 
-/** Put the organizer's X- parameters back on every line of each property (ORGANIZER and ATTENDEE carry their own). */
-export function applyXParameters(component: IcalComponent, xParameters: Record<string, Record<string, IcalParameterValue>> | undefined): void {
-  if (xParameters === undefined) return;
-  for (const property of component.getAllProperties()) {
-    if (property.name === "organizer" || property.name === "attendee") continue;
-    for (const [name, value] of Object.entries(xParameters[property.name] ?? {})) property.setParameter(name, value as string);
+function writeFields<T extends object>(component: IcalComponent, values: Partial<T>, fields: FieldsFor<T>): void {
+  for (const [key, field] of Object.entries(fields) as [string, OneSpec<unknown> | ManySpec<unknown>][]) {
+    const value = (values as Record<string, unknown>)[key];
+    if (value === undefined) continue;
+    const lines = field.multiple ? (value as IcalLine<unknown>[]) : [value as IcalLine<unknown>];
+    for (const line of lines) writeLine(component, field.name, field.codec, line);
   }
+}
+
+function writeXProperties(component: IcalComponent, xProperties: OriginalXProperty[] | undefined): void {
+  for (const xProperty of xProperties ?? []) {
+    component.addProperty(new ICAL.Property([xProperty.name, xProperty.parameters ?? {}, "unknown", xProperty.value] as never));
+  }
+}
+
+/** Writes the tracked VEVENT fields and the untracked X- properties. */
+export function writeOriginalVevent(vevent: IcalComponent, values: Partial<OriginalVevent>): void {
+  writeFields(vevent, values, VEVENT_FIELDS);
+  writeXProperties(vevent, values.xProperties);
+}
+
+/** Puts the organizer's X- parameters back on the properties written from their own `CalendarMeetingData` fields. */
+export function applyOtherXParameters(vevent: IcalComponent, otherXParameters: OriginalVevent["otherXParameters"]): void {
+  for (const [name, xParameters] of Object.entries(otherXParameters ?? {})) {
+    const property = vevent.getFirstProperty(name);
+    if (!property) continue;
+    for (const [parameterName, value] of Object.entries(xParameters)) property.setParameter(parameterName, value as string);
+  }
+}
+
+export function writeOriginalVcalendar(vcalendar: IcalComponent, values: OriginalVcalendar): void {
+  writeFields(vcalendar, values, VCALENDAR_FIELDS);
+  writeXProperties(vcalendar, values.xProperties);
+}
+
+export function buildVtimezone(timezone: OriginalVtimezone): IcalComponent {
+  const vtimezone = new ICAL.Component("vtimezone");
+  writeFields(vtimezone, timezone, VTIMEZONE_FIELDS);
+  writeXProperties(vtimezone, timezone.xProperties);
+  for (const [name, rules] of [["daylight", timezone.daylight], ["standard", timezone.standard]] as const) {
+    for (const rule of rules) {
+      const ruleComponent = new ICAL.Component(name);
+      writeFields(ruleComponent, rule, VTIMEZONE_RULE_FIELDS);
+      writeXProperties(ruleComponent, rule.xProperties);
+      vtimezone.addSubcomponent(ruleComponent);
+    }
+  }
+  return vtimezone;
 }
