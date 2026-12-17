@@ -1,7 +1,7 @@
 import ICAL from "ical.js";
 import type { CalendarMeetingData, IcalTime } from "../../types/calendar.js";
 import { BUILD_VERSION, PRODUCT_NAME } from "../../constants.js";
-import { buildVtimezone, writeOriginalVcalendar, writeOriginalVevent } from "./ics-original-values.js";
+import { applyXParameters, buildVtimezone, writeOriginalVcalendar, writeOriginalVevent, writeXProperties } from "./ics-original-values.js";
 import { attendeesForUser } from "./calendar-attendees.js";
 
 /**
@@ -41,6 +41,8 @@ export function buildForwardIcs(opts: {
   cal.addPropertyWithValue("prodid", `-//${PRODUCT_NAME}//Calendar Proxy ${BUILD_VERSION.releaseDate}//EN`);
   cal.addPropertyWithValue("method", calendarData.method);
   writeOriginalVcalendar(cal, calendarData.original.vcalendar);
+  writeXProperties(cal, calendarData.original.vcalendarXProperties);
+  applyXParameters(cal, calendarData.original.vcalendarXParameters);
   for (const timezone of calendarData.original.vtimezones) cal.addSubcomponent(buildVtimezone(timezone));
 
   const vevent = new ICAL.Component("vevent");
@@ -108,6 +110,8 @@ export function buildForwardIcs(opts: {
     vevent.addProperty(new ICAL.Property(["attendee", parameters, "cal-address", `mailto:${isUser ? attendeeAddress : attendee.address}`] as never));
   }
 
+  writeXProperties(vevent, calendarData.original.veventXProperties);
+  applyXParameters(vevent, calendarData.original.veventXParameters);
   cal.addSubcomponent(vevent);
 
   return cal.toString();

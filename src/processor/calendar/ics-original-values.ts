@@ -1,7 +1,7 @@
 import ICAL from "ical.js";
 import type {
-  AppleStructuredLocation, CalendarMeetingData, IcalTime, OriginalVcalendar, OriginalVevent,
-  OriginalVtimezone, OriginalVtimezoneRule,
+  AppleStructuredLocation, CalendarMeetingData, IcalParameterValue, IcalTime, OriginalCalendar, OriginalVcalendar, OriginalVevent,
+  OriginalVtimezone, OriginalVtimezoneRule, OriginalXProperty,
 } from "../../types/calendar.js";
 
 type IcalComponent = InstanceType<typeof ICAL.Component>;
@@ -11,6 +11,8 @@ type IcalProperty = InstanceType<typeof ICAL.Property>;
 interface PropertyReader<T> {
   name: string;
   read: (properties: IcalProperty[]) => T | undefined;
+  /** X- parameters this reader stores in its own fields, so they are not also kept as X- parameters. */
+  ownParameters?: string[];
 }
 
 type ReadersFor<T> = { [K in keyof T]-?: PropertyReader<Exclude<T[K], undefined>> };
@@ -99,6 +101,7 @@ const VEVENT_READERS: ReadersFor<OriginalVevent> = {
   xMicrosoftDisallowCounter: firstText("x-microsoft-disallow-counter"),
   xAppleStructuredLocation: {
     name: "x-apple-structured-location",
+    ownParameters: ["x-address", "x-title", "x-apple-radius", "x-apple-mapkit-handle"],
     read: ([property]): AppleStructuredLocation | undefined => {
       if (!property) return undefined;
       const xAddress = parameter(property, "x-address");
@@ -332,8 +335,46 @@ function readVtimezone(vtimezone: IcalComponent): OriginalVtimezone {
   };
 }
 
+function propertyParameters(property: IcalProperty): Record<string, IcalParameterValue> {
+  return (property.toJSON() as [string, Record<string, IcalParameterValue>])[1];
+}
+
+/** Untracked X- properties, kept whole so the forward carries them as sent. */
+function xPropertiesIn(component: IcalComponent, known: ReadonlySet<string>): OriginalXProperty[] | undefined {
+  const xProperties = component.getAllProperties()
+    .filter(property => property.name.startsWith("x-") && !known.has(property.name))
+    .map(property => {
+      const parameters = propertyParameters(property);
+      return { name: property.name, value: String(jCalValues(property)[0]), ...(Object.keys(parameters).length > 0 ? { parameters } : {}) };
+    });
+  return xProperties.length > 0 ? xProperties : undefined;
+}
+
+/**
+ * The X- parameters on every property except ORGANIZER and ATTENDEE (those keep all their
+ * parameters per line). A property repeated on several lines has its lines' X- parameters merged.
+ */
+function xParametersIn(component: IcalComponent, readers: Record<string, PropertyReader<unknown>>, known: ReadonlySet<string>): Record<string, Record<string, IcalParameterValue>> | undefined {
+  const ownParameters = new Map(Object.values(readers).map(reader => [reader.name, reader.ownParameters ?? []]));
+  const result: Record<string, Record<string, IcalParameterValue>> = {};
+  for (const property of component.getAllProperties()) {
+    if (property.name === "organizer" || property.name === "attendee") continue;
+    if (property.name.startsWith("x-") && !known.has(property.name)) continue;
+    const own = ownParameters.get(property.name) ?? [];
+    const xParameters = Object.entries(propertyParameters(property)).filter(([name]) => name.startsWith("x-") && !own.includes(name));
+    if (xParameters.length > 0) result[property.name] = { ...result[property.name], ...Object.fromEntries(xParameters) };
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 /** The VCALENDAR-level values shared by every VEVENT of one .ics, and the untracked properties found there. */
-export function readOriginalCalendarParts(vcalendar: IcalComponent): { vcalendar: OriginalVcalendar; vtimezones: OriginalVtimezone[]; untracked: UntrackedIcalProperty[] } {
+export function readOriginalCalendarParts(vcalendar: IcalComponent): {
+  vcalendar: OriginalVcalendar;
+  vtimezones: OriginalVtimezone[];
+  xProperties: OriginalXProperty[] | undefined;
+  xParameters: Record<string, Record<string, IcalParameterValue>> | undefined;
+  untracked: UntrackedIcalProperty[];
+} {
   const vtimezones = vcalendar.getAllSubcomponents("vtimezone");
   const untracked = [
     ...untrackedIn(vcalendar, VCALENDAR_KNOWN),
@@ -342,9 +383,55 @@ export function readOriginalCalendarParts(vcalendar: IcalComponent): { vcalendar
       ...[...vtimezone.getAllSubcomponents("standard"), ...vtimezone.getAllSubcomponents("daylight")].flatMap(rule => untrackedIn(rule, VTIMEZONE_RULE_KNOWN)),
     ]),
   ];
-  return { vcalendar: readComponent(vcalendar, VCALENDAR_READERS), vtimezones: vtimezones.map(readVtimezone), untracked };
+  return {
+    vcalendar: readComponent(vcalendar, VCALENDAR_READERS),
+    vtimezones: vtimezones.map(readVtimezone),
+    xProperties: xPropertiesIn(vcalendar, VCALENDAR_KNOWN),
+    xParameters: xParametersIn(vcalendar, VCALENDAR_READERS, VCALENDAR_KNOWN),
+    untracked,
+  };
 }
 
-export function readOriginalVevent(vevent: IcalComponent): { vevent: OriginalVevent; untracked: UntrackedIcalProperty[] } {
-  return { vevent: readComponent(vevent, VEVENT_READERS), untracked: untrackedIn(vevent, VEVENT_KNOWN) };
+export function readOriginalVevent(vevent: IcalComponent): {
+  vevent: OriginalVevent;
+  xProperties: OriginalXProperty[] | undefined;
+  xParameters: Record<string, Record<string, IcalParameterValue>> | undefined;
+  untracked: UntrackedIcalProperty[];
+} {
+  return {
+    vevent: readComponent(vevent, VEVENT_READERS),
+    xProperties: xPropertiesIn(vevent, VEVENT_KNOWN),
+    xParameters: xParametersIn(vevent, VEVENT_READERS, VEVENT_KNOWN),
+    untracked: untrackedIn(vevent, VEVENT_KNOWN),
+  };
+}
+
+/** Assemble `CalendarMeetingData.original` from the VCALENDAR parts and one VEVENT's values. */
+export function originalCalendarOf(
+  calendarParts: ReturnType<typeof readOriginalCalendarParts>,
+  veventParts: ReturnType<typeof readOriginalVevent>,
+): OriginalCalendar {
+  return {
+    vevent: veventParts.vevent,
+    vcalendar: calendarParts.vcalendar,
+    vtimezones: calendarParts.vtimezones,
+    ...(veventParts.xProperties !== undefined ? { veventXProperties: veventParts.xProperties } : {}),
+    ...(calendarParts.xProperties !== undefined ? { vcalendarXProperties: calendarParts.xProperties } : {}),
+    ...(veventParts.xParameters !== undefined ? { veventXParameters: veventParts.xParameters } : {}),
+    ...(calendarParts.xParameters !== undefined ? { vcalendarXParameters: calendarParts.xParameters } : {}),
+  };
+}
+
+/** Forward untracked X- properties as sent. */
+export function writeXProperties(component: IcalComponent, xProperties: OriginalXProperty[] | undefined): void {
+  for (const xProperty of xProperties ?? []) addJCal(component, [xProperty.name, xProperty.parameters ?? {}, "unknown", xProperty.value]);
+}
+
+/** Put the organizer's X- parameters back on every line of each property (ORGANIZER and ATTENDEE carry their own). */
+export function applyXParameters(component: IcalComponent, xParameters: Record<string, Record<string, IcalParameterValue>> | undefined): void {
+  if (xParameters === undefined) return;
+  for (const property of component.getAllProperties()) {
+    if (property.name === "organizer" || property.name === "attendee") continue;
+    for (const [name, value] of Object.entries(xParameters[property.name] ?? {})) property.setParameter(name, value as string);
+  }
 }

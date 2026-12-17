@@ -245,13 +245,33 @@ describe("buildForwardIcs — forwards the organizer's original values", () => {
     expect(forwarded).toContain("DTSTART;TZID=Europe/Zurich:20260105T100000");
   });
 
-  it("an untracked property is not forwarded and the forward has nothing untracked", () => {
-    expect(forwarded).not.toContain("X-NOT-TRACKED");
-    expect(reparsed.untrackedProperties).toEqual([]);
+  it("an untracked X- property is forwarded as sent", () => {
+    expect(forwarded).toContain("X-NOT-TRACKED:dropped");
+    expect(reparsed.calendarData.original.veventXProperties).toEqual(source.original.veventXProperties);
   });
 
   it("still writes the proxy UID", () => {
     expect(reparsed.calendarData.veventUid).toBe("acc-abc123.arc-def456.weekly-1@google.com.hmac1234567890ab@platform.email.rhosys.cloud");
+  });
+});
+
+describe("buildForwardIcs — X- parameters and untracked X- properties", () => {
+  const source = parseIcs(new TextEncoder().encode([
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//Test//EN", "METHOD:REQUEST", "X-PUBLISHED-TTL:PT1H",
+    "BEGIN:VEVENT", "UID:uid-1", "DTSTAMP:20260101T000000Z", "SUMMARY;X-LANG-HINT=en:Sync", "ORGANIZER:mailto:alice@example.com",
+    "DTSTART;X-SRC=a:20260105T090000Z", "X-GOOGLE-CONFERENCE;X-SOURCE=meet:https://meet.google.com/x", "X-FOO;X-BAR=1:baz",
+    "END:VEVENT", "END:VCALENDAR",
+  ].join("\r\n")))._unsafeUnwrap().calendarData;
+  const forwarded = buildForwardIcs({ calendarData: { ...source, method: "REQUEST" }, proxyUid: "proxy@platform.email.rhosys.cloud", proxyOrganizer: "mailto:p@platform.email.rhosys.cloud", organizerCn: "Alice", aliasAddress: "alias@acme.example", attendeeAddress: "user@gmail.com" });
+  const reparsed = parseIcs(new TextEncoder().encode(forwarded))._unsafeUnwrap().calendarData;
+
+  it("every X- parameter survives the forward unchanged", () => {
+    expect(reparsed.original.veventXParameters).toEqual(source.original.veventXParameters);
+  });
+
+  it("every untracked X- property, on VEVENT and VCALENDAR, survives the forward unchanged", () => {
+    expect(reparsed.original.veventXProperties).toEqual([{ name: "x-foo", value: "baz", parameters: { "x-bar": "1" } }]);
+    expect(reparsed.original.vcalendarXProperties).toEqual([{ name: "x-published-ttl", value: "PT1H" }]);
   });
 });
 

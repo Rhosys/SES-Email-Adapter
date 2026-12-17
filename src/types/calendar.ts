@@ -68,6 +68,18 @@ export interface OriginalCalendar {
   vevent: OriginalVevent;
   vcalendar: OriginalVcalendar;
   vtimezones: OriginalVtimezone[];
+  /** X- properties no field tracks, forwarded as sent (each still logs the untracked WARN). */
+  veventXProperties?: OriginalXProperty[];
+  vcalendarXProperties?: OriginalXProperty[];
+  /** X- parameters on every other property, keyed by iCalendar property name, forwarded as sent. */
+  veventXParameters?: Record<string, Record<string, IcalParameterValue>>;
+  vcalendarXParameters?: Record<string, Record<string, IcalParameterValue>>;
+}
+
+export interface OriginalXProperty {
+  name: string;
+  value: string;
+  parameters?: Record<string, IcalParameterValue>;
 }
 
 export interface OriginalVevent {

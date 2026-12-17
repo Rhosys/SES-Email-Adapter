@@ -6,7 +6,7 @@ import type { Attachment } from "../../types/index.js";
 import type { CalendarMeetingData, CalendarAttendee, ParsedCalendarEvent } from "../../types/calendar.js";
 import { isCalendarMeetingMethod } from "../../types/calendar.js";
 import { calendarMeetingKey } from "./signal-lookup.js";
-import { readOriginalCalendarParts, readOriginalVevent } from "./ics-original-values.js";
+import { originalCalendarOf, readOriginalCalendarParts, readOriginalVevent } from "./ics-original-values.js";
 import type { UntrackedIcalProperty } from "./ics-original-values.js";
 import type { CalendarMeetingMethod, IcalParameterValue, OriginalCalendar } from "../../types/calendar.js";
 import { attendeesForUser } from "./calendar-attendees.js";
@@ -334,8 +334,9 @@ export function parseIcs(icsBytes: Uint8Array): Result<IcsParseResult, IcsParseE
   }
 
   const calendarParts = readOriginalCalendarParts(vcalendar);
-  const { vevent: originalVevent, untracked } = readOriginalVevent(vevent);
-  const calendarData = buildEventData(vevent, method, { vevent: originalVevent, vcalendar: calendarParts.vcalendar, vtimezones: calendarParts.vtimezones });
+  const veventParts = readOriginalVevent(vevent);
+  const { untracked } = veventParts;
+  const calendarData = buildEventData(vevent, method, originalCalendarOf(calendarParts, veventParts));
 
   // --- Output size limit ---
   const serialized = JSON.stringify(calendarData);
@@ -372,9 +373,9 @@ export function parseIcsEvents(icsBytes: Uint8Array, opts: { aliasAddress?: stri
   const calendarParts = readOriginalCalendarParts(vcalendar);
   const untrackedProperties = [...calendarParts.untracked];
   const events = vevents.map((vevent) => {
-    const { vevent: originalVevent, untracked } = readOriginalVevent(vevent);
-    untrackedProperties.push(...untracked);
-    return buildEventData(vevent, method, { vevent: originalVevent, vcalendar: calendarParts.vcalendar, vtimezones: calendarParts.vtimezones }, opts.aliasAddress);
+    const veventParts = readOriginalVevent(vevent);
+    untrackedProperties.push(...veventParts.untracked);
+    return buildEventData(vevent, method, originalCalendarOf(calendarParts, veventParts), opts.aliasAddress);
   });
 
   // --- Output size limit ---

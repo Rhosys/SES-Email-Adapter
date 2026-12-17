@@ -146,8 +146,8 @@ describe("parseIcsEvents — untracked properties", () => {
   });
 });
 
-describe("parseIcsEvents — parameters on a tracked property", () => {
-  it("X-APPLE-STRUCTURED-LOCATION keeps only X-ADDRESS, X-TITLE, X-APPLE-RADIUS and X-APPLE-MAPKIT-HANDLE; any other parameter is dropped and not reported as untracked", () => {
+describe("parseIcsEvents — X- parameters and untracked X- properties", () => {
+  it("keeps an X- parameter the named fields do not hold, and does not report it as untracked", () => {
     const { events, untrackedProperties } = parse({
       vevent: [
         "DTSTART:20260105T090000Z",
@@ -155,12 +155,20 @@ describe("parseIcsEvents — parameters on a tracked property", () => {
       ],
     });
     expect(events[0]!.original.vevent.xAppleStructuredLocation).toEqual({ value: "geo:47.37,8.54", xAddress: "Bahnhofstrasse 1", xTitle: "Office" });
+    expect(events[0]!.original.veventXParameters).toEqual({ "x-apple-structured-location": { "x-apple-referenceframe": "1" } });
     expect(untrackedProperties).toEqual([]);
   });
 
-  it("a parameter on any other tracked property is dropped and not reported as untracked", () => {
-    const { events, untrackedProperties } = parse({ vevent: ["DTSTART:20260105T090000Z", "X-GOOGLE-CONFERENCE;X-SOURCE=meet:https://meet.google.com/x"] });
-    expect(events[0]!.original.vevent.xGoogleConference).toBe("https://meet.google.com/x");
+  it("keeps X- parameters on any property, including ones read into other fields", () => {
+    const { events, untrackedProperties } = parse({ vevent: ["DTSTART;X-SRC=a:20260105T090000Z", "X-GOOGLE-CONFERENCE;X-SOURCE=meet:https://meet.google.com/x"] });
+    expect(events[0]!.original.veventXParameters).toEqual({ dtstart: { "x-src": "a" }, "x-google-conference": { "x-source": "meet" } });
     expect(untrackedProperties).toEqual([]);
+  });
+
+  it("keeps an untracked X- property with its parameters, and still reports it as untracked", () => {
+    const { events, untrackedProperties } = parse({ vcalendar: ["X-PUBLISHED-TTL:PT1H"], vevent: ["DTSTART:20260105T090000Z", "X-FOO;X-BAR=1:baz"] });
+    expect(events[0]!.original.veventXProperties).toEqual([{ name: "x-foo", value: "baz", parameters: { "x-bar": "1" } }]);
+    expect(events[0]!.original.vcalendarXProperties).toEqual([{ name: "x-published-ttl", value: "PT1H" }]);
+    expect(untrackedProperties.map(u => u.property)).toEqual(["X-PUBLISHED-TTL", "X-FOO"]);
   });
 });
