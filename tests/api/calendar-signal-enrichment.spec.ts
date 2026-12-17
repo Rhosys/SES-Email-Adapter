@@ -162,10 +162,12 @@ async function req(app: ReturnType<typeof createApp>, method: string, path: stri
 describe("GET /accounts/:accountId/threads/:threadId/signals — calendar signal enrichment", () => {
   let threadDb: ReturnType<typeof makeThreadDb>;
   let app: ReturnType<typeof createApp>;
+  let logger: ReturnType<typeof createMockLogger>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     threadDb = makeThreadDb();
+    logger = createMockLogger();
     const accountDb = makeAccountDb();
     const auditDb = makeAuditDb();
     const forwardingService: IForwardingService = { sendVerification: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) };
@@ -175,7 +177,7 @@ describe("GET /accounts/:accountId/threads/:threadId/signals — calendar signal
       auditDb: auditDb as unknown as AuditDatabase,
       auth: makeAuth(),
       access: makeAccess(),
-      logger: createMockLogger(),
+      logger,
       forwardingService,
       jobDispatcher: { dispatchReindex: vi.fn(), dispatchSegment: vi.fn() } as never,
       draftSendDispatcher: { dispatch: vi.fn().mockResolvedValue(ok(undefined)) } as never,
@@ -188,6 +190,50 @@ describe("GET /accounts/:accountId/threads/:threadId/signals — calendar signal
       calendarForwarder: { forwardInvite: vi.fn().mockResolvedValue(ok(undefined)), sendReply: vi.fn().mockResolvedValue(ok({ messageId: "stub" })) } as unknown as CalendarForwarder,
       schedulerClient: { scheduleMessage: vi.fn().mockResolvedValue(ok(undefined)), deleteSchedule: vi.fn().mockResolvedValue(ok(undefined)) } as never,
     }));
+  });
+
+  const THREAD = { id: "arc-001", accountId: TEST_ACCOUNT_ID, workflow: "job", labels: [], status: "active", summary: "Test", lastSignalAt: "2025-03-15T09:00:00Z", createdAt: "2025-03-15T09:00:00Z", updatedAt: "2025-03-15T09:00:00Z" };
+  const emailSignals = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `sgn-email-${i}`, signalLookupId: `sgn-email-${i}`, threadId: "arc-001", accountId: TEST_ACCOUNT_ID, source: "signal", type: "draft", status: "active", labels: [], createdAt: "2025-03-15T09:00:00Z", data: {} }));
+
+  it("reads the newest 100 signals whatever limit the client asks for, keeping the cursor", async () => {
+    threadDb.getThread.mockResolvedValueOnce(ok(THREAD));
+
+    await req(app, "GET", `${A}/threads/arc-001/signals?limit=50&cursor=abc`);
+
+    expect(threadDb.listSignals).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "arc-001", { cursor: "abc", limit: 100 });
+  });
+
+  it("a REQUEST stored after its CANCEL, both among the newest 100, shows one cancelled card", async () => {
+    const cancel = makeCalendarEventSignal({ id: "sgn-cal-cancel", createdAt: "2025-03-16T09:00:00Z", data: { ...makeCalendarEventSignal().data, method: "CANCEL", sequence: 1 } });
+    const lateRequest = makeCalendarEventSignal({ id: "sgn-cal-request", createdAt: "2025-03-17T09:00:00Z", data: { ...makeCalendarEventSignal().data, sequence: 0 } });
+    threadDb.getThread.mockResolvedValueOnce(ok(THREAD));
+    threadDb.listSignals.mockResolvedValueOnce(ok({ items: [lateRequest, ...emailSignals(60), cancel] }));
+
+    const res = await req(app, "GET", `${A}/threads/arc-001/signals`);
+
+    const body = await res.json() as { signals: Array<{ signalId: string; type: string; data: { rsvpable?: boolean; cancelledAt?: string } }> };
+    expect(body.signals.filter(s => s.type === "calendar_event")).toEqual([
+      expect.objectContaining({ signalId: "sgn-cal-cancel", data: expect.objectContaining({ rsvpable: false, cancelledAt: "2025-03-16T09:00:00Z" }) }),
+    ]);
+  });
+
+  it("logs TRACK when the thread has more than 80 signals", async () => {
+    threadDb.getThread.mockResolvedValueOnce(ok(THREAD));
+    threadDb.listSignals.mockResolvedValueOnce(ok({ items: emailSignals(81), nextCursor: "next" }));
+
+    await req(app, "GET", `${A}/threads/arc-001/signals`);
+
+    const track = logger.calls.find(c => c.method === "track" && c.context?.["code"] === "api.thread.many_signals");
+    expect(track?.context).toMatchObject({ accountId: TEST_ACCOUNT_ID, threadId: "arc-001", count: 81, hasMore: true });
+  });
+
+  it("logs no TRACK at 80 signals", async () => {
+    threadDb.getThread.mockResolvedValueOnce(ok(THREAD));
+    threadDb.listSignals.mockResolvedValueOnce(ok({ items: emailSignals(80) }));
+
+    await req(app, "GET", `${A}/threads/arc-001/signals`);
+
+    expect(logger.calls.filter(c => c.context?.["code"] === "api.thread.many_signals")).toEqual([]);
   });
 
   it("includes CalendarData on calendar_event signal responses", async () => {

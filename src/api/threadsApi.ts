@@ -55,6 +55,11 @@ function page<K extends string, T>(key: K, items: T[], nextCursor?: string): Rec
   return { [key]: items, pagination: { cursor: nextCursor ?? null } } as Record<K, T[]> & { pagination: Pagination };
 }
 
+/** The largest page listSignals returns. */
+const THREAD_SIGNALS_PAGE_SIZE = 100;
+/** Above this, a meeting's versions may start to fall on different pages; tracked to see how often that happens. */
+const MANY_THREAD_SIGNALS = 80;
+
 export class ThreadsApi {
   constructor(
     private readonly threadDb: ThreadDatabase,
@@ -318,14 +323,26 @@ export class ThreadsApi {
       const thread = threadResult.value;
       if (!thread) return err(c, 404, "Thread not found", "THREAD_NOT_FOUND");
       const query = c.req.query();
+      // Calendar cards are collapsed per page, so the page is as large as listSignals allows: a
+      // meeting's versions then land on the same page and its card shows its current state.
       const params: PageParams = {
         ...(query["cursor"] ? { cursor: query["cursor"] } : {}),
-        ...(query["limit"] ? { limit: parseInt(query["limit"], 10) } : {}),
+        limit: THREAD_SIGNALS_PAGE_SIZE,
       };
       const result = await threadDb.listSignals(accountId, thread.id, params);
       if (result.isErr()) {
         logger.error(`Failed to list signals: ${result.error.message}`, { code: "api.thread.list_signals_failed", error: result.error });
         return err(c, 500, "Internal Server Error");
+      }
+      if (result.value.items.length > MANY_THREAD_SIGNALS) {
+        logger.track(`Thread has more than ${MANY_THREAD_SIGNALS} signals; calendar cards are collapsed within each page of ${THREAD_SIGNALS_PAGE_SIZE}.`, {
+          code: "api.thread.many_signals",
+          levelThreshold: 20,
+          accountId,
+          threadId: thread.id,
+          count: result.value.items.length,
+          hasMore: result.value.nextCursor !== undefined,
+        });
       }
 
       const signals = result.value.items;
