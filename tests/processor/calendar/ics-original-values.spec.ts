@@ -172,3 +172,20 @@ describe("parseIcsEvents — X- parameters and untracked X- properties", () => {
     expect(untrackedProperties.map(u => u.property)).toEqual(["X-PUBLISHED-TTL", "X-FOO"]);
   });
 });
+
+describe("parseIcsEvents — X- inside VTIMEZONE", () => {
+  const withVtimezoneX = (replace: (line: string) => string) =>
+    parse({ extraComponents: ZURICH_VTIMEZONE.map(replace), vevent: ["DTSTART;TZID=Europe/Zurich:20260105T100000"] });
+
+  it("an untracked X- property inside VTIMEZONE is reported as untracked and not kept", () => {
+    const { events, untrackedProperties } = withVtimezoneX(line => (line === "TZNAME:CET" ? "TZNAME:CET\r\nX-RULE-NOTE:winter" : line));
+    expect(untrackedProperties.map(u => `${u.component}:${u.property}`)).toEqual(["STANDARD:X-RULE-NOTE"]);
+    expect(JSON.stringify(events[0]!.original)).not.toContain("winter");
+  });
+
+  it("an X- parameter inside VTIMEZONE is not reported and not kept", () => {
+    const { events, untrackedProperties } = withVtimezoneX(line => (line === "TZNAME:CET" ? "TZNAME;X-SOURCE=olson:CET" : line));
+    expect(untrackedProperties).toEqual([]);
+    expect(JSON.stringify(events[0]!.original)).not.toContain("olson");
+  });
+});
