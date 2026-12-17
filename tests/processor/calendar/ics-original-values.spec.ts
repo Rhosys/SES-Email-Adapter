@@ -145,3 +145,22 @@ describe("parseIcsEvents — untracked properties", () => {
     expect(untrackedProperties).toEqual([]);
   });
 });
+
+describe("parseIcsEvents — parameters on a tracked property", () => {
+  it("X-APPLE-STRUCTURED-LOCATION keeps only X-ADDRESS, X-TITLE, X-APPLE-RADIUS and X-APPLE-MAPKIT-HANDLE; any other parameter is dropped and not reported as untracked", () => {
+    const { events, untrackedProperties } = parse({
+      vevent: [
+        "DTSTART:20260105T090000Z",
+        "X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS=Bahnhofstrasse 1;X-TITLE=Office;X-APPLE-REFERENCEFRAME=1:geo:47.37,8.54",
+      ],
+    });
+    expect(events[0]!.original.vevent.xAppleStructuredLocation).toEqual({ value: "geo:47.37,8.54", xAddress: "Bahnhofstrasse 1", xTitle: "Office" });
+    expect(untrackedProperties).toEqual([]);
+  });
+
+  it("a parameter on any other tracked property is dropped and not reported as untracked", () => {
+    const { events, untrackedProperties } = parse({ vevent: ["DTSTART:20260105T090000Z", "X-GOOGLE-CONFERENCE;X-SOURCE=meet:https://meet.google.com/x"] });
+    expect(events[0]!.original.vevent.xGoogleConference).toBe("https://meet.google.com/x");
+    expect(untrackedProperties).toEqual([]);
+  });
+});
