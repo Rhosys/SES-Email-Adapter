@@ -100,10 +100,16 @@ describe("buildForwardIcs — METHOD:CANCEL handling", () => {
     expect(forward(makeCalendarData({ method: "CANCEL" }))).toContain("METHOD:CANCEL");
   });
 
-  it("an invite (non-cancel) still solicits an RSVP: attendee has NEEDS-ACTION and RSVP=TRUE", () => {
-    const attendee = parseVevent(forward(makeCalendarData({ method: "REQUEST" }))).getFirstProperty("attendee")!;
+  it("an invite keeps the user's line as the organizer sent it, RSVP=TRUE included", () => {
+    const calendarData = makeCalendarData({ method: "REQUEST", attendees: [{ address: "alias@acme.example", partstat: "NEEDS-ACTION", otherParameters: { rsvp: "TRUE" } }] });
+    const attendee = parseVevent(forward(calendarData)).getFirstProperty("attendee")!;
     expect(attendee.getParameter("partstat")).toBe("NEEDS-ACTION");
     expect(attendee.getParameter("rsvp")).toBe("TRUE");
+  });
+
+  it("a user line the organizer did not send carries no PARTSTAT or RSVP", () => {
+    const attendee = parseVevent(forward(makeCalendarData({ method: "REQUEST" }))).getFirstProperty("attendee")!;
+    expect(attendee.toJSON()).toEqual(["attendee", {}, "cal-address", "mailto:user@gmail.com"]);
   });
 });
 

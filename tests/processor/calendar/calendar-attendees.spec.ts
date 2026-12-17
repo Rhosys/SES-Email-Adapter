@@ -42,9 +42,14 @@ describe("parse — the attendee list the user sees", () => {
     expect(event.attendees).toEqual([{ address: ALIAS, cn: "Alias", partstat: "ACCEPTED" }]);
   });
 
-  it("adds the user, asking for an RSVP, when the organizer did not list them", () => {
+  it("adds the user with no PARTSTAT or RSVP when the organizer did not list them", () => {
     const event = parse("REQUEST", ["ORGANIZER:mailto:org@example.com", "ATTENDEE:mailto:bob@example.com"]);
-    expect(event.attendees).toEqual([{ address: "bob@example.com" }, { address: ALIAS, partstat: "NEEDS-ACTION", otherParameters: { rsvp: "TRUE" } }]);
+    expect(event.attendees).toEqual([{ address: "bob@example.com" }, { address: ALIAS }]);
+  });
+
+  it("finds the user's line among thousands of attendees, wherever it is", () => {
+    const event = parse("REQUEST", ["ORGANIZER:mailto:org@example.com", ...attendeeLines(2500), `ATTENDEE;CN=Alias;PARTSTAT=TENTATIVE:mailto:${ALIAS}`, ...attendeeLines(2500)]);
+    expect(event.attendees).toEqual([{ address: ALIAS, cn: "Alias", partstat: "TENTATIVE" }]);
   });
 
   it("adds the user without an RSVP request on a CANCEL", () => {
