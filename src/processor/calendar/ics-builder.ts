@@ -2,6 +2,7 @@ import ICAL from "ical.js";
 import type { CalendarMeetingData, IcalTime } from "../../types/calendar.js";
 import { BUILD_VERSION, PRODUCT_NAME } from "../../constants.js";
 import { buildVtimezone, writeOriginalVcalendar, writeOriginalVevent } from "./ics-original-values.js";
+import { attendeesForUser } from "./calendar-attendees.js";
 
 /**
  * Parse an ISO 8601 date-time string into an ICAL.Time in UTC.
@@ -13,16 +14,12 @@ function isoToIcalTime(iso: string): InstanceType<typeof ICAL.Time> {
 }
 
 /**
- * Construct a forwarding `.ics` with proxy UID, proxy ORGANIZER, and the user's
- * calendarForwardingAddress as the sole ATTENDEE.
+ * Rewrite the organizer's invite for the user's calendar. It is a redirect, not a mask: everything
+ * is forwarded as the organizer sent it except the UID and the ORGANIZER address (so every reply
+ * comes back to us) and the user's ATTENDEE address (`aliasAddress` → `attendeeAddress`).
  *
- * Construction rules:
- * - UID: proxyUid
- * - ORGANIZER: proxyOrganizer with CN from organizerCn
- * - ATTENDEE: mailto:{attendeeAddress}; for an invite/update PARTSTAT=NEEDS-ACTION;RSVP=TRUE,
- *   for a METHOD:CANCEL listed without RSVP solicitation
  * - STATUS: forced to CANCELLED for a METHOD:CANCEL; otherwise passed through from source
- * - Preserves: SEQUENCE, DTSTART, DTEND, SUMMARY, LOCATION, DESCRIPTION, METHOD
+ * - Attendees: `attendeesForUser`, the same list the card shows
  * - Strips: all VALARM components (none are added)
  */
 export function buildForwardIcs(opts: {
@@ -30,15 +27,13 @@ export function buildForwardIcs(opts: {
   proxyUid: string;
   proxyOrganizer: string;
   organizerCn: string;
+  aliasAddress: string;
   attendeeAddress: string;
 }): string {
-  const { calendarData, proxyUid, proxyOrganizer, organizerCn, attendeeAddress } = opts;
+  const { calendarData, proxyUid, proxyOrganizer, organizerCn, aliasAddress, attendeeAddress } = opts;
 
   // A METHOD:CANCEL forward must unambiguously remove the event from the target calendar.
-  // Luma (and others) send CANCEL without a STATUS property and with the attendee still
-  // PARTSTAT=ACCEPTED — so we cannot rely on the source. Force STATUS:CANCELLED and drop
-  // the RSVP-solicitation framing, otherwise the forward reads as "please respond" for an
-  // event that no longer exists.
+  // Luma (and others) send CANCEL without a STATUS property, so we cannot rely on the source.
   const isCancel = calendarData.method === "CANCEL";
 
   const cal = new ICAL.Component("vcalendar");
@@ -98,21 +93,20 @@ export function buildForwardIcs(opts: {
   dtstamp.setValue(ICAL.Time.fromJSDate(new Date(), true));
   vevent.addProperty(dtstamp);
 
-  // ORGANIZER with CN
-  const organizer = new ICAL.Property("organizer");
-  organizer.setValue(proxyOrganizer);
-  organizer.setParameter("cn", organizerCn);
-  vevent.addProperty(organizer);
+  // ORGANIZER as sent with only the address replaced: the user's calendar replies to the proxy, never the organizer.
+  vevent.addProperty(new ICAL.Property(["organizer", { ...calendarData.organizerParameters, cn: organizerCn }, "cal-address", proxyOrganizer] as never));
 
-  // ATTENDEE — a cancel lists the attendee but must not solicit an RSVP (no NEEDS-ACTION,
-  // no RSVP=TRUE); an invite/update asks the forwarding target to respond.
-  const attendee = new ICAL.Property("attendee");
-  attendee.setValue(`mailto:${attendeeAddress}`);
-  if (!isCancel) {
-    attendee.setParameter("partstat", "NEEDS-ACTION");
-    attendee.setParameter("rsvp", "TRUE");
+  // ATTENDEE lines as sent; the user's line carries the forwarding address so their calendar shows the accept/decline controls.
+  for (const attendee of attendeesForUser(calendarData.attendees, aliasAddress, calendarData.method)) {
+    const isUser = attendee.address.toLowerCase() === aliasAddress.toLowerCase();
+    const parameters = {
+      ...attendee.otherParameters,
+      ...(attendee.cn !== undefined ? { cn: attendee.cn } : {}),
+      ...(attendee.partstat !== undefined ? { partstat: attendee.partstat } : {}),
+      ...(attendee.role !== undefined ? { role: attendee.role } : {}),
+    };
+    vevent.addProperty(new ICAL.Property(["attendee", parameters, "cal-address", `mailto:${isUser ? attendeeAddress : attendee.address}`] as never));
   }
-  vevent.addProperty(attendee);
 
   cal.addSubcomponent(vevent);
 

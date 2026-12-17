@@ -39,6 +39,7 @@ describe("buildForwardIcs — field preservation", () => {
     proxyUid: "acc-abc123.arc-def456.uid-original-123.hmac1234567890ab@platform.email.rhosys.cloud",
     proxyOrganizer: "mailto:arc-def456@acc-abc123.platform.email.rhosys.cloud",
     organizerCn: "Alice Smith",
+    aliasAddress: "alias@acme.example",
     attendeeAddress: "user@gmail.com",
   });
 
@@ -72,6 +73,7 @@ describe("buildForwardIcs — METHOD:CANCEL handling", () => {
     proxyUid: "acc.arc.uid-original-123.hmac@platform.email.rhosys.cloud",
     proxyOrganizer: "mailto:arc@acc.platform.email.rhosys.cloud",
     organizerCn: "Alice Smith",
+    aliasAddress: "alias@acme.example",
     attendeeAddress: "user@gmail.com",
   });
 
@@ -180,7 +182,8 @@ describe("buildForwardIcs — proxy ORGANIZER format and CN", () => {
       proxyUid: "acc-abc123.arc-def456.uid-original-123.hmac1234567890ab@platform.email.rhosys.cloud",
       proxyOrganizer: "mailto:arc-def456@acc-abc123.platform.email.rhosys.cloud",
       organizerCn: "Alice Smith",
-      attendeeAddress: "user@gmail.com",
+      aliasAddress: "alias@acme.example",
+    attendeeAddress: "user@gmail.com",
     });
 
     // Parse and verify ORGANIZER value and CN parameter
@@ -218,6 +221,7 @@ describe("buildForwardIcs — forwards the organizer's original values", () => {
     proxyUid: "acc-abc123.arc-def456.weekly-1@google.com.hmac1234567890ab@platform.email.rhosys.cloud",
     proxyOrganizer: "mailto:arc-def456@acc-abc123.platform.email.rhosys.cloud",
     organizerCn: "Alice",
+    aliasAddress: "alias@acme.example",
     attendeeAddress: "user@gmail.com",
   });
   const reparsed = parseIcs(new TextEncoder().encode(forwarded))._unsafeUnwrap();
@@ -252,7 +256,7 @@ describe("buildForwardIcs — occurrence and all-day values", () => {
       "BEGIN:VEVENT", "UID:uid-1", "DTSTAMP:20260101T000000Z", "SUMMARY:Event", "ORGANIZER:mailto:alice@example.com",
       ...veventLines, "END:VEVENT", "END:VCALENDAR",
     ].join("\r\n")))._unsafeUnwrap().calendarData;
-    const ics = buildForwardIcs({ calendarData: { ...source, method: "REQUEST" }, proxyUid: "proxy@platform.email.rhosys.cloud", proxyOrganizer: "mailto:p@platform.email.rhosys.cloud", organizerCn: "Alice", attendeeAddress: "user@gmail.com" });
+    const ics = buildForwardIcs({ calendarData: { ...source, method: "REQUEST" }, proxyUid: "proxy@platform.email.rhosys.cloud", proxyOrganizer: "mailto:p@platform.email.rhosys.cloud", organizerCn: "Alice", aliasAddress: "alias@acme.example", attendeeAddress: "user@gmail.com" });
     return new ICAL.Component(ICAL.parse(ics)).getFirstSubcomponent("vevent")!;
   };
 
@@ -306,7 +310,8 @@ describe("PRODID — product name and bundled release date", () => {
       proxyUid: "acc-abc123.arc-def456.uid-original-123.hmac1234567890ab@platform.email.rhosys.cloud",
       proxyOrganizer: "mailto:arc-def456@acc-abc123.platform.email.rhosys.cloud",
       organizerCn: "Alice Smith",
-      attendeeAddress: "user@gmail.com",
+      aliasAddress: "alias@acme.example",
+    attendeeAddress: "user@gmail.com",
     });
     expect(new ICAL.Component(ICAL.parse(ics)).getFirstPropertyValue("prodid")).toBe(expectedProdId);
   });

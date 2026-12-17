@@ -208,6 +208,7 @@ export class CalendarForwarder {
       proxyUid,
       proxyOrganizer,
       organizerCn: organizerName,
+      aliasAddress,
       attendeeAddress: calendarForwardingAddress,
     });
 

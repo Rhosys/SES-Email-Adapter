@@ -19,7 +19,7 @@ describe("CalendarExtractor — untracked iCalendar properties", () => {
     const logger = createMockLogger();
     const extractor = new CalendarExtractor({ getContent: () => Promise.resolve(icsWith(["X-FOO:bar", "X-BAR:baz"])) }, logger);
 
-    await extractor.extract([ATTACHMENT]);
+    await extractor.extract([ATTACHMENT], "alias@acme.example");
 
     const warnings = logger.calls.filter(c => c.method === "warn" && c.context?.["code"] === "ics_parser.untracked_property");
     expect(warnings.map(w => (w.context!["untracked"] as { property: string }).property)).toEqual(["X-FOO", "X-BAR"]);
@@ -31,7 +31,7 @@ describe("CalendarExtractor — untracked iCalendar properties", () => {
     const logger = createMockLogger();
     const extractor = new CalendarExtractor({ getContent: () => Promise.resolve(icsWith(["X-GOOGLE-CONFERENCE:https://meet.google.com/x"])) }, logger);
 
-    await extractor.extract([ATTACHMENT]);
+    await extractor.extract([ATTACHMENT], "alias@acme.example");
 
     expect(logger.calls.filter(c => c.method === "warn")).toEqual([]);
   });

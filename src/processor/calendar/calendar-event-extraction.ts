@@ -55,7 +55,8 @@ export class CalendarExtractor {
    * Returns null when the signal has no calendar attachments at all — callers
    * use that to skip calendar processing entirely.
    */
-  async extract(attachments: Attachment[]): Promise<Result<CalendarAttachmentExtractionResult | null, CalendarAttachmentReadError>> {
+  /** `aliasAddress` is the alias the email arrived at: the user, whose attendee line is always kept. */
+  async extract(attachments: Attachment[], aliasAddress: string): Promise<Result<CalendarAttachmentExtractionResult | null, CalendarAttachmentReadError>> {
     const calendarAttachments = this.icsParser.findCalendarAttachments(attachments);
     if (calendarAttachments.length === 0) return ok(null);
 
@@ -72,7 +73,7 @@ export class CalendarExtractor {
         const cause = e instanceof Error ? e : new Error(String(e));
         return err({ kind: "calendar_attachment_read_failed", attachment, message: cause.message, cause });
       }
-      const parseResult = parseIcsEvents(new Uint8Array(icsBytes));
+      const parseResult = parseIcsEvents(new Uint8Array(icsBytes), { aliasAddress });
 
       if (parseResult.isErr()) {
         invalidAttachments.push({ attachment, error: parseResult.error });

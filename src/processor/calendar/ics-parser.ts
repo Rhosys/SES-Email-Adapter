@@ -8,7 +8,8 @@ import { isCalendarMeetingMethod } from "../../types/calendar.js";
 import { calendarMeetingKey } from "./signal-lookup.js";
 import { readOriginalCalendarParts, readOriginalVevent } from "./ics-original-values.js";
 import type { UntrackedIcalProperty } from "./ics-original-values.js";
-import type { OriginalCalendar } from "../../types/calendar.js";
+import type { CalendarMeetingMethod, IcalParameterValue, OriginalCalendar } from "../../types/calendar.js";
+import { attendeesForUser } from "./calendar-attendees.js";
 import type { Logger } from "../../logger.js";
 
 // ---------------------------------------------------------------------------
@@ -214,7 +215,13 @@ function parseVCalendar(icsBytes: Uint8Array): Result<ParsedVCalendar, IcsParseE
  * Extracts structured CalendarEventData from a single VEVENT component.
  * Pure function — no I/O.
  */
-function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: string | null, original: OriginalCalendar): ParsedCalendarEvent {
+function parametersExcept(property: InstanceType<typeof ICAL.Property>, excluded: string[]): Record<string, IcalParameterValue> | undefined {
+  const parameters = (property.toJSON() as [string, Record<string, IcalParameterValue>])[1];
+  const kept = Object.fromEntries(Object.entries(parameters).filter(([name]) => !excluded.includes(name)));
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: string | null, original: OriginalCalendar, aliasAddress?: string): ParsedCalendarEvent {
   const title = (vevent.getFirstPropertyValue("summary") as string | null) ?? "";
   const description = vevent.getFirstPropertyValue("description") as string | null;
   const location = vevent.getFirstPropertyValue("location") as string | null;
@@ -245,24 +252,33 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
       organizerCn = Array.isArray(cn) ? cn[0] : cn;
     }
   }
+  const organizerParameters = organizerProp ? parametersExcept(organizerProp, ["cn"]) : undefined;
 
-  // --- ATTENDEES (max 100, silently truncated) ---
+  // --- ATTENDEES ---
+  // With the alias known, attendeesForUser decides the list; without it (an inbound REPLY) the
+  // list is capped at MAX_ATTENDEES as a size limit on untrusted input.
   const attendeeProps = vevent.getAllProperties("attendee");
-  const attendees: CalendarAttendee[] = [];
-  for (const prop of attendeeProps.slice(0, MAX_ATTENDEES)) {
+  const readAttendees: CalendarAttendee[] = [];
+  for (const prop of aliasAddress !== undefined ? attendeeProps : attendeeProps.slice(0, MAX_ATTENDEES)) {
     const value = prop.getFirstValue() as string | null;
     if (!value) continue;
     const address = value.replace(/^mailto:/i, "");
     const cn = prop.getParameter("cn");
     const partstat = prop.getParameter("partstat");
     const role = prop.getParameter("role");
-    attendees.push({
+    const otherParameters = parametersExcept(prop, ["cn", "partstat", "role"]);
+    readAttendees.push({
       address,
       ...(cn ? { cn: Array.isArray(cn) ? cn[0] : cn } : {}),
       ...(partstat ? { partstat: Array.isArray(partstat) ? partstat[0] : partstat } : {}),
       ...(role ? { role: Array.isArray(role) ? role[0] : role } : {}),
+      ...(otherParameters !== undefined ? { otherParameters } : {}),
     });
   }
+  const eventMethod = method ?? "PUBLISH";
+  const attendees = aliasAddress !== undefined && isCalendarMeetingMethod(eventMethod.toUpperCase())
+    ? attendeesForUser(readAttendees, aliasAddress, eventMethod.toUpperCase() as CalendarMeetingMethod)
+    : readAttendees;
 
   // --- URL sanitization ---
   const sanitizedUrl = urlRaw ? sanitizeUrl(urlRaw) : undefined;
@@ -286,6 +302,7 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
     ...(sanitizedUrl !== undefined ? { url: sanitizedUrl } : {}),
     organizer,
     ...(organizerCn !== undefined ? { organizerCn } : {}),
+    ...(organizerParameters !== undefined ? { organizerParameters } : {}),
     attendees,
     veventUid: uid,
     // Absent METHOD → informational PUBLISH. Only an explicit METHOD:REQUEST solicits a reply.
@@ -342,7 +359,7 @@ export function parseIcs(icsBytes: Uint8Array): Result<IcsParseResult, IcsParseE
  * Enforces size/complexity limits, strips VALARM, sanitizes URLs.
  * Pure function — no I/O.
  */
-export function parseIcsEvents(icsBytes: Uint8Array): Result<IcsEventsParseResult, IcsParseError> {
+export function parseIcsEvents(icsBytes: Uint8Array, opts: { aliasAddress?: string } = {}): Result<IcsEventsParseResult, IcsParseError> {
   const parsed = parseVCalendar(icsBytes);
   if (parsed.isErr()) return err(parsed.error);
   const { vcalendar, method, rawIcsContent, startTime } = parsed.value;
@@ -357,7 +374,7 @@ export function parseIcsEvents(icsBytes: Uint8Array): Result<IcsEventsParseResul
   const events = vevents.map((vevent) => {
     const { vevent: originalVevent, untracked } = readOriginalVevent(vevent);
     untrackedProperties.push(...untracked);
-    return buildEventData(vevent, method, { vevent: originalVevent, vcalendar: calendarParts.vcalendar, vtimezones: calendarParts.vtimezones });
+    return buildEventData(vevent, method, { vevent: originalVevent, vcalendar: calendarParts.vcalendar, vtimezones: calendarParts.vtimezones }, opts.aliasAddress);
   });
 
   // --- Output size limit ---

@@ -254,10 +254,9 @@ describe("Scenario: calendar invite from approved sender is forwarded to user's 
     const comp = new ICAL.Component(parsed);
     expect(comp.getFirstPropertyValue("method")).toBe("REQUEST");
 
-    // The ATTENDEE is the user's real calendar address
+    // The organizer's attendees are kept, and the user is listed at their real calendar address
     const vevent = comp.getFirstSubcomponent("vevent")!;
-    const attendee = vevent.getFirstProperty("attendee")!;
-    expect(attendee.getFirstValue()).toBe(`mailto:${FORWARDING_ADDRESS}`);
+    expect(vevent.getAllProperties("attendee").map(p => p.getFirstValue())).toEqual(["mailto:bob@company.com", `mailto:${FORWARDING_ADDRESS}`]);
   });
 });
 

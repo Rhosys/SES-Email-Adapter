@@ -4,11 +4,16 @@ import type { AnySignal, Signal } from "./index.js";
 // Calendar signal data interfaces
 // ---------------------------------------------------------------------------
 
+/** An iCalendar parameter value as sent; MEMBER, DELEGATED-TO and DELEGATED-FROM may carry several. */
+export type IcalParameterValue = string | string[];
+
 export interface CalendarAttendee {
   address: string;
   cn?: string;
   partstat?: string;
   role?: string;
+  /** Every other ATTENDEE parameter as the organizer sent it, so the forward reproduces the line. */
+  otherParameters?: Record<string, IcalParameterValue>;
 }
 
 /** The iCalendar METHODs stored as calendar event signals; every other METHOD is dropped. */
@@ -28,6 +33,8 @@ export interface CalendarMeetingData {
   url?: string;
   organizer: string;
   organizerCn?: string;
+  /** Every ORGANIZER parameter other than CN as sent; the forward replaces only the address. */
+  organizerParameters?: Record<string, IcalParameterValue>;
   attendees: CalendarAttendee[];
   veventUid: string;
   method: CalendarMeetingMethod;

@@ -1093,7 +1093,7 @@ export class IncomingEmailProcessor {
           await this.attemptS3Retention(existing, billingPlan, thread);
 
           if (isEmailSignal(existing) && isInboundEmailSignalData(existing.data)) {
-            const retryCalendarExtraction = await new CalendarExtractor(this.contentStore, this.logger).extract(existing.data.attachments ?? []);
+            const retryCalendarExtraction = await new CalendarExtractor(this.contentStore, this.logger).extract(existing.data.attachments ?? [], existing.data.recipientAddress);
             if (retryCalendarExtraction.isErr()) {
               this.logCalendarAttachmentReadFailure(retryCalendarExtraction.error, { signal: existing, thread, msg, receiveCount, opts });
               return err(dbError(retryCalendarExtraction.error.cause));
@@ -1742,7 +1742,7 @@ export class IncomingEmailProcessor {
     // write as every other label/field change, instead of a second updateThread call to
     // the same item right after. Deferred until past the block/quarantine short-circuits
     // above so a message that never reaches the thread never pays for the S3 fetch + parse.
-    const calendarExtractionResult = await new CalendarExtractor(this.contentStore, this.logger).extract(signalShell.data.attachments ?? []);
+    const calendarExtractionResult = await new CalendarExtractor(this.contentStore, this.logger).extract(signalShell.data.attachments ?? [], signalShell.data.recipientAddress);
     if (calendarExtractionResult.isErr()) {
       this.logCalendarAttachmentReadFailure(calendarExtractionResult.error, { signal: signalShell, thread, msg, receiveCount, opts });
       return err(dbError(calendarExtractionResult.error.cause));
