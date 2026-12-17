@@ -236,6 +236,12 @@ export function toApiSignal(signal: AnySignal, cdnBase: string): Result<Api.Sign
 }
 
 /**
+ * Types whose code was removed while their stored items remain in DynamoDB. They are still omitted
+ * from responses, but are expected there, so they are not reported. `calendar_response`: removed in
+ * 896973b (the RSVP moved onto the calendar event signal).
+ */
+const RETIRED_SIGNAL_TYPES: ReadonlySet<string> = new Set(["calendar_response"]);
+
 /**
  * Shapes internal signals into their API DTOs for the read endpoints (thread list, single signal,
  * quarantine list, activation). Owns the logger so the one place that can fail — an unrecognised
@@ -252,7 +258,7 @@ export class SignalTransformer {
 
   toApiSignal(signal: AnySignal, cdnBase: string): Result<Api.Signal, UnknownSignalTypeError> {
     const result = toApiSignal(signal, cdnBase);
-    if (result.isErr()) {
+    if (result.isErr() && !RETIRED_SIGNAL_TYPES.has(result.error.signalType)) {
       this.logger.track(`Signal of type "${result.error.signalType}" has no API transform and was omitted from the response; a signal type reached the DB without a matching toApiSignal case.`, {
         code: "api.unknown_signal_type",
         levelThreshold: 20,
