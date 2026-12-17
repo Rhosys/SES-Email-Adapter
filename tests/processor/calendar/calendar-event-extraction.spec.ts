@@ -15,21 +15,21 @@ function icsWith(veventLines: string[]): Uint8Array {
 }
 
 describe("CalendarExtractor — untracked iCalendar properties", () => {
-  it("logs WARN with levelThreshold 20 for each untracked property, X- included", async () => {
+  it("logs WARN with levelThreshold 20 for each untracked standard property", async () => {
     const logger = createMockLogger();
-    const extractor = new CalendarExtractor({ getContent: () => Promise.resolve(icsWith(["X-FOO:bar", "X-BAR:baz"])) }, logger);
+    const extractor = new CalendarExtractor({ getContent: () => Promise.resolve(icsWith(["COLOR:red", "IMAGE;VALUE=URI:https://example.com/a.png"])) }, logger);
 
     await extractor.extract([ATTACHMENT], "alias@acme.example");
 
     const warnings = logger.calls.filter(c => c.method === "warn" && c.context?.["code"] === "ics_parser.untracked_property");
-    expect(warnings.map(w => (w.context!["untracked"] as { property: string }).property)).toEqual(["X-FOO", "X-BAR"]);
+    expect(warnings.map(w => (w.context!["untracked"] as { property: string }).property)).toEqual(["COLOR", "IMAGE"]);
     expect(warnings.every(w => w.context!["levelThreshold"] === 20)).toBe(true);
     expect(warnings[0]!.context!["attachment"]).toEqual(ATTACHMENT);
   });
 
-  it("logs no WARN when every property is tracked", async () => {
+  it("logs no WARN for tracked properties or any X- property or parameter", async () => {
     const logger = createMockLogger();
-    const extractor = new CalendarExtractor({ getContent: () => Promise.resolve(icsWith(["X-GOOGLE-CONFERENCE:https://meet.google.com/x"])) }, logger);
+    const extractor = new CalendarExtractor({ getContent: () => Promise.resolve(icsWith(["X-GOOGLE-CONFERENCE:https://meet.google.com/x", "X-FOO;X-BAR=1:baz"])) }, logger);
 
     await extractor.extract([ATTACHMENT], "alias@acme.example");
 

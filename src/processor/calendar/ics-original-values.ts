@@ -314,9 +314,10 @@ function readComponent<T>(component: IcalComponent, readers: ReadersFor<T>): Par
   return result;
 }
 
+/** X- properties are vendor extensions passed through as sent, so they are never reported. */
 function untrackedIn(component: IcalComponent, known: ReadonlySet<string>): UntrackedIcalProperty[] {
   return component.getAllProperties()
-    .filter(property => !known.has(property.name))
+    .filter(property => !known.has(property.name) && !property.name.startsWith("x-"))
     .map(property => ({ component: component.name.toUpperCase(), property: property.name.toUpperCase(), value: property.toJSON() }));
 }
 

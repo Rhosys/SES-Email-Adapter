@@ -123,18 +123,27 @@ describe("parseIcsEvents — original iCalendar values", () => {
 });
 
 describe("parseIcsEvents — untracked properties", () => {
-  it("reports an untracked X- property on the VEVENT", () => {
-    const { untrackedProperties } = parse({ vevent: ["DTSTART:20260105T090000Z", "X-FOO:bar"] });
-    expect(untrackedProperties).toEqual([{ component: "VEVENT", property: "X-FOO", value: ["x-foo", {}, "unknown", "bar"] }]);
+  it("reports an untracked standard property on the VEVENT", () => {
+    const { untrackedProperties } = parse({ vevent: ["DTSTART:20260105T090000Z", "COLOR:red"] });
+    expect(untrackedProperties).toEqual([{ component: "VEVENT", property: "COLOR", value: ["color", {}, "unknown", "red"] }]);
   });
 
-  it("reports an untracked property on the VCALENDAR and inside a VTIMEZONE rule", () => {
+  it("reports an untracked standard property on the VCALENDAR and inside a VTIMEZONE rule", () => {
+    const { untrackedProperties } = parse({
+      vcalendar: ["REFRESH-INTERVAL;VALUE=DURATION:PT1H"],
+      extraComponents: ZURICH_VTIMEZONE.map(line => (line === "TZNAME:CET" ? "TZNAME:CET\r\nCOLOR:blue" : line)),
+      vevent: ["DTSTART:20260105T090000Z"],
+    });
+    expect(untrackedProperties.map(u => `${u.component}:${u.property}`)).toEqual(["VCALENDAR:REFRESH-INTERVAL", "STANDARD:COLOR"]);
+  });
+
+  it("never reports an X- property, on VCALENDAR, VEVENT or inside VTIMEZONE", () => {
     const { untrackedProperties } = parse({
       vcalendar: ["X-PUBLISHED-TTL:PT1H"],
       extraComponents: ZURICH_VTIMEZONE.map(line => (line === "TZNAME:CET" ? "TZNAME:CET\r\nX-RULE-NOTE:winter" : line)),
-      vevent: ["DTSTART:20260105T090000Z"],
+      vevent: ["DTSTART:20260105T090000Z", "X-FOO:bar"],
     });
-    expect(untrackedProperties.map(u => `${u.component}:${u.property}`)).toEqual(["VCALENDAR:X-PUBLISHED-TTL", "STANDARD:X-RULE-NOTE"]);
+    expect(untrackedProperties).toEqual([]);
   });
 
   it("does not report tracked, read-elsewhere or ignored properties", () => {
@@ -165,11 +174,11 @@ describe("parseIcsEvents — X- parameters and untracked X- properties", () => {
     expect(untrackedProperties).toEqual([]);
   });
 
-  it("keeps an untracked X- property with its parameters, and still reports it as untracked", () => {
+  it("keeps an untracked X- property with its parameters, and does not report it", () => {
     const { events, untrackedProperties } = parse({ vcalendar: ["X-PUBLISHED-TTL:PT1H"], vevent: ["DTSTART:20260105T090000Z", "X-FOO;X-BAR=1:baz"] });
     expect(events[0]!.original.veventXProperties).toEqual([{ name: "x-foo", value: "baz", parameters: { "x-bar": "1" } }]);
     expect(events[0]!.original.vcalendarXProperties).toEqual([{ name: "x-published-ttl", value: "PT1H" }]);
-    expect(untrackedProperties.map(u => u.property)).toEqual(["X-PUBLISHED-TTL", "X-FOO"]);
+    expect(untrackedProperties).toEqual([]);
   });
 });
 
@@ -177,9 +186,9 @@ describe("parseIcsEvents — X- inside VTIMEZONE", () => {
   const withVtimezoneX = (replace: (line: string) => string) =>
     parse({ extraComponents: ZURICH_VTIMEZONE.map(replace), vevent: ["DTSTART;TZID=Europe/Zurich:20260105T100000"] });
 
-  it("an untracked X- property inside VTIMEZONE is reported as untracked and not kept", () => {
+  it("an untracked X- property inside VTIMEZONE is not reported and not kept", () => {
     const { events, untrackedProperties } = withVtimezoneX(line => (line === "TZNAME:CET" ? "TZNAME:CET\r\nX-RULE-NOTE:winter" : line));
-    expect(untrackedProperties.map(u => `${u.component}:${u.property}`)).toEqual(["STANDARD:X-RULE-NOTE"]);
+    expect(untrackedProperties).toEqual([]);
     expect(JSON.stringify(events[0]!.original)).not.toContain("winter");
   });
 
