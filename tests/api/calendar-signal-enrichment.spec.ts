@@ -195,10 +195,10 @@ describe("GET /accounts/:accountId/threads/:threadId/signals — calendar signal
   const THREAD = { id: "arc-001", accountId: TEST_ACCOUNT_ID, workflow: "job", labels: [], status: "active", summary: "Test", lastSignalAt: "2025-03-15T09:00:00Z", createdAt: "2025-03-15T09:00:00Z", updatedAt: "2025-03-15T09:00:00Z" };
   const emailSignals = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `sgn-email-${i}`, signalLookupId: `sgn-email-${i}`, threadId: "arc-001", accountId: TEST_ACCOUNT_ID, source: "signal", type: "draft", status: "active", labels: [], createdAt: "2025-03-15T09:00:00Z", data: {} }));
 
-  it("reads the newest 100 signals whatever limit the client asks for, keeping the cursor", async () => {
+  it("reads the newest 100 signals per page, keeping the cursor", async () => {
     threadDb.getThread.mockResolvedValueOnce(ok(THREAD));
 
-    await req(app, "GET", `${A}/threads/arc-001/signals?limit=50&cursor=abc`);
+    await req(app, "GET", `${A}/threads/arc-001/signals?cursor=abc`);
 
     expect(threadDb.listSignals).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "arc-001", { cursor: "abc", limit: 100 });
   });

@@ -308,7 +308,7 @@ export class ThreadsApi {
       tags: ["Threads"],
       request: {
         params: z.object({ accountId: z.string(), threadId: z.string() }),
-        query: z.object({ cursor: z.string().optional(), limit: z.string().optional() }),
+        query: z.object({ cursor: z.string().optional() }),
       },
       middleware: [authz("signals:read", c => `accounts/${c.req.param("accountId")!}/threads/${c.req.param("threadId")!}/signals`)] as const,
       responses: { 200: { content: { "application/json": { schema: ListSignalsResponse } }, description: "List signals for thread" } },
