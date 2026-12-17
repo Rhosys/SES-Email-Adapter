@@ -9,6 +9,8 @@ export interface ParsedMime {
   subject: string;
   textBody?: string;
   htmlBody?: string | null;
+  /** Estimated rendered height (px) of htmlBody, computed by the content sanitizer. */
+  htmlBodyHeight?: number;
   attachments: Attachment[];
   headers: Record<string, string>;
   sentAt?: string;

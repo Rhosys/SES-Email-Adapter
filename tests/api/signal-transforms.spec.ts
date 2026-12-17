@@ -250,6 +250,18 @@ describe("toApiSignal — full attachment pipeline", () => {
     expect(data.body).toBe(`<p>See: <img src="${CDN_BASE}/content/accounts/acct-test-001/extracted/msg-001/inline-0"></p>`);
   });
 
+  it("exposes the stored body height estimate as bodyHeight", () => {
+    const signal = makeInboundSignal({ status: "quarantine_visible", data: { htmlBody: "<p>Hi</p>", htmlBodyHeight: 1234 } });
+    const data = toApiSignal(signal, CDN_BASE).data as ApiInboundEmailSignalData;
+    expect(data.bodyHeight).toBe(1234);
+  });
+
+  it("omits bodyHeight for signals stored before the estimate existed", () => {
+    const signal = makeInboundSignal({ status: "quarantine_visible", data: { htmlBody: "<p>Hi</p>" } });
+    const data = toApiSignal(signal, CDN_BASE).data as ApiInboundEmailSignalData;
+    expect(data).not.toHaveProperty("bodyHeight");
+  });
+
   it("s3Key is stripped from the API response — only url is exposed", () => {
     const signal = makeInboundSignal({
       status: "quarantine_visible",

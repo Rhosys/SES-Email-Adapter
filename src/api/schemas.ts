@@ -333,6 +333,7 @@ export const InboundEmailSignalData = z.object({
   replyTo: EmailAddress.optional(),
   subject: z.string(),
   body: z.string().optional(),
+  bodyHeight: z.number().int().positive().optional().describe("Estimated rendered height of `body` in CSS pixels. A heuristic hint for sizing the display frame; clients should treat it as a suggestion and apply their own minimum."),
   attachments: z.array(Attachment),
   headers: z.record(z.string(), z.string()),
   recipientAddress: z.string(),
