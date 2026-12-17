@@ -1,7 +1,7 @@
 import { simpleParser } from "mailparser";
 import { createHash } from "node:crypto";
 import { Window } from "happy-dom";
-import { sanitizeHtml } from "./html-sanitizer.js";
+import { sanitizeHtml, estimateHtmlHeight } from "./html-sanitizer.js";
 import { extractAssets, type ExtractedAsset, type QrScanIssue } from "./asset-extractor.js";
 import { buildDisplayRawEmail } from "./raw-email-display.js";
 import type { Logger } from "../logger.js";
@@ -165,6 +165,8 @@ interface ContentSanitizeResponse {
     subject: string;
     textBody?: string;
     htmlBody?: string;
+    /** Estimated rendered height (px) of htmlBody — a layout-free heuristic, see estimateBodyHeight. */
+    htmlBodyHeight?: number;
     attachments: AttachmentRef[];
     headers: Record<string, string>;
     sentAt?: string;
@@ -607,6 +609,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
 
   // 6. Sanitize HTML and inline CID images
   let htmlBody: string | undefined;
+  let htmlBodyHeight: number | undefined;
   const extractedLinks: Array<{ url: string; text: string | null }> = [];
 
   if (parsed.html) {
@@ -618,6 +621,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
       if (inlineImageContentIds.has(id)) return match; // resolved to a CDN url at API read time
       return "";
     });
+    htmlBodyHeight = sanitized.estimatedHeightPx;
     logger?.trackPoint("html_sanitized", { htmlLength: htmlInput.length });
 
     // Extract links from raw HTML using a DOM parser (before sanitization strips tracking pixels etc.)
@@ -661,6 +665,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
     // message would be stored with no visible body at all. Render the plain text as
     // escaped, pre-formatted HTML so it flows through the existing display pipeline.
     htmlBody = textToHtml(parsed.text);
+    htmlBodyHeight = estimateHtmlHeight(htmlBody, window);
     logger?.trackPoint("links_extracted_from_text_fallback", { linkCount: extractedLinks.length });
   }
 
@@ -763,6 +768,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
   }
   if (htmlBody) {
     result.parsed.htmlBody = htmlBody;
+    if (htmlBodyHeight !== undefined) result.parsed.htmlBodyHeight = htmlBodyHeight;
   }
   if (parsed.date) {
     result.parsed.sentAt = parsed.date.toISOString();

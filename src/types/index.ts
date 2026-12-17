@@ -533,6 +533,8 @@ export interface InboundEmailSignalData extends EmailSignalDataBase {
   htmlBody?: string;
   /** Set to true when htmlBody was truncated before storage. Full content recoverable from S3 via s3Key. */
   htmlBodyTruncated?: boolean;
+  /** Estimated rendered height (px) of htmlBody from the content sanitizer. A layout-free heuristic; absent when truncated. */
+  htmlBodyHeight?: number;
   /** Inline CID images stored via S3 (not embedded as data URIs) — see InlineImageRef. */
   inlineImages?: InlineImageRef[];
 }
