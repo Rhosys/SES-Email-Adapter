@@ -154,16 +154,7 @@ TDD suite written as correct behaviour before any change: multiple emails for on
    1. `system:sender:untrusted` is computed from **this message's** sender trust and put on `signal.labels`; it is still merged into `thread.labels` for display.
    2. Add `labels` to `RuleSignalContext` / `toRuleSignalContext` (the allowlist has no labels today).
    3. SR-01 checks `signal.labels` instead of `thread.labels` (its `conversation` + `isMatchedThread` conditions unchanged).
-   4. **Sender record populated early.** Immediately after `getSender` (`:1263`), before the explicit-block fast path: move `effectiveFilterMode = resolveUnknownSenderPolicy(...)` up from `:1525`; if there is no sender record and the policy is `allow_all`, `saveSender(…, "allow")` and use that record locally. The old save at `:1710` is deleted. Failure stays fatal (before the commit point; a redelivery re-runs and `getSender` then finds the record). Below that point: **trusted ⇔ `senderConfig?.policy === "allow"`** — nothing downstream inspects `allow_all` again (a record exists for `allow_all`; for other policies an unseen sender still has none).
-
-      ```ts
-      let senderConfig = (await getSender(accountId, recipientAddress, senderETLD1)).value;
-      const effectiveFilterMode = resolveUnknownSenderPolicy(aliasConfig, filtering ?? null);
-      if (!senderConfig && effectiveFilterMode === "allow_all") { await saveSender(…, "allow"); senderConfig = { …, policy: "allow" }; }
-      ```
-
-      - An `allow_all` sender now gets the record even when a rule blocks/quarantines the message (saving under `allow_all` is a policy outcome, independent of rules).
-      - Drop the `effectiveAliasSenderConfig = aliasConfig ? sender : null` guard: `ensureAlias` (`:1176`) has already created the alias, so the guard only ignored the record on a new alias's first message.
+   4. **Struck (not requested).** Writing the `allow_all` sender record before rules run was never asked for. Kept as is: under `allow_all` an `allow` sender record is written only when the email reaches the inbox. A sender whose email a rule quarantined or blocked is not approved, because under `allow_all` the record changes nothing for this email; it would only list the sender as approved and keep them approved after a later switch off `allow_all`, and their email was not delivered. Approving such a quarantined email writes no sender record either. Pinned by tests in `process-inbound.characterization.spec.ts` and `quarantine-cascade.spec.ts`.
    5. The unknown-sender fallback reads no label. Principle: **if the sender is approved, the alias and account policy do not matter.**
 
       ```ts
@@ -175,7 +166,7 @@ TDD suite written as correct behaviour before any change: multiple emails for on
    6. **Rule outcomes are never persisted to the stored sender config.** `approve_sender` becomes per-message (exempts this message from the unknown-sender policy, stores nothing).
    - Unchanged: rule-set statuses still apply to approved senders; `approve_sender` still overrides rule-set quarantine (existing `outcome.quarantine && !outcome.approveSender` check); explicitly blocked senders never reach this code. Existing `allow` records written by past rule matches stay.
    - User rules checking `thread.labels` for this label keep working but see accumulated thread history.
-   - Done (1, 2, 3, 5): `d60534b`. Open: 4, 6.
+   - Done (1, 2, 3, 5): `d60534b`. 4 struck. Open: 6 (origin unverified, needs the user's confirmation).
 3. **Decided** — A `set_urgency` rule never updates a matched thread's urgency. Deliberate since `b881f91` ("existing arcs are never mutated for urgency; arc.urgency is user-settable via the API after creation"), but the active side-effect notify (`:724`) uses `thread.urgency`, so a rule's urgency has no effect on the push for a message on a matched thread, while the quarantine notify (`:1680`) uses the rule's urgency. Changes:
    1. **Escalate upward only.** When a rule set an urgency (`outcome.urgency`) that ranks higher than the matched thread's (`thread.urgency ?? "normal"`), raise the thread to it. Never lower it; an urgency inherited from the thread (no rule) never changes it. Rank: `critical > high > normal > low > silent`. The existing matched-thread field delta (`fields.urgency` when it differs) carries the write.
    2. **Active notify uses the signal's urgency.** `processSideEffect` notifies with `signal.data.urgency ?? "normal"` (already `rule ?? thread ?? "normal"`), matching the quarantine path.

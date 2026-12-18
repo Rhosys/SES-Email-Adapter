@@ -1725,17 +1725,26 @@ describe("processInbound — unknown-sender fallback", () => {
     expect(h.accountDb.saveSender).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "allow");
   });
 
-  it("allow_all: a new sender whose first email a rule quarantines gets no allow sender record, while a new sender whose first email reaches the inbox does (current behaviour)", async () => {
-    const quarantinedByRule = makeHarness();
-    useRules(quarantinedByRule, [{ rule: makeRule("SR-03", [{ type: "quarantine_hidden" }]), matched: true }]);
-    await run(quarantinedByRule);
-    expect(onlySavedEmailSignal(quarantinedByRule).status).toBe("quarantine_hidden");
-    expect(quarantinedByRule.accountDb.saveSender).not.toHaveBeenCalled();
-
-    const delivered = makeHarness();
-    await run(delivered);
-    expect(onlySavedEmailSignal(delivered).status).toBe("active");
-    expect(delivered.accountDb.saveSender).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "allow");
+  // Under allow_all the alias already lets every sender in, so an allow sender record changes
+  // nothing about how this email is handled. Its only effects are listing the sender as approved
+  // and keeping them approved if the alias is later switched off allow_all. A sender whose email a
+  // rule quarantined or blocked has given the user no reason to approve them, so none is written.
+  it.each([
+    { rule: "SR-03", action: "quarantine_hidden" as const },
+    { rule: "r-quarantine", action: "quarantine_visible" as const },
+    { rule: "r-block", action: "block_hidden" as const },
+  ])("allow_all: a new sender whose email the rule $rule sends to $action is not approved, because their email was not delivered", async ({ rule, action }) => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule(rule, [{ type: action }]), matched: true }]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe(action);
+    expect(h.accountDb.saveSender).not.toHaveBeenCalled();
+  });
+  it("allow_all: a new sender whose email reaches the inbox is approved with an allow sender record", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+    expect(h.accountDb.saveSender).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "allow");
   });
   it("after the alias is switched from allow_all to quarantine, a sender with no sender record is quarantined and a sender with an allow record reaches the inbox", async () => {
     const noRecord = makeHarness();

@@ -290,6 +290,24 @@ describe("Quarantine response — handler + real processor", () => {
     expect(accountDb.saveAlias).not.toHaveBeenCalled();
   });
 
+  // Under allow_all the alias already lets every sender in, so the email was held by a rule (e.g.
+  // SR-03 onboarding), not by who sent it. Approving it releases this email; it is not a reason to
+  // approve the sender, so no sender record is written.
+  it("approve → under an allow_all alias the email lands on a thread but no sender record is written, because the sender was never the reason it was held", async () => {
+    vi.mocked(accountDb.getAlias).mockResolvedValue(ok({ ...ALIAS_CONFIG, unknownSenderPolicy: "allow_all" }));
+    const quarantined = makeQuarantinedSignal();
+    vi.mocked(threadDb.getSignalById).mockResolvedValue(ok(quarantined));
+    vi.mocked(threadDb.getSignalByMessageId)
+      .mockResolvedValueOnce(ok(quarantined))
+      .mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "arc-001" } as Signal));
+    vi.mocked(threadDb.getThread).mockResolvedValue(ok(makeThread({ id: "arc-001" })));
+
+    const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "active" });
+
+    expect(res.status).toBe(200);
+    expect(accountDb.saveSender).not.toHaveBeenCalled();
+  });
+
   it("approve → returns 404 for an unknown signal", async () => {
     const res = await req(app, "POST", `${A}/signals/nope/quarantineResponse`, { status: "active" });
     expect(res.status).toBe(404);
