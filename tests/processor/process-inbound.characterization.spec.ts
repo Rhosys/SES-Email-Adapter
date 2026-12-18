@@ -1725,6 +1725,30 @@ describe("processInbound — unknown-sender fallback", () => {
     expect(h.accountDb.saveSender).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "allow");
   });
 
+  it("allow_all: a new sender whose first email a rule quarantines gets no allow sender record, while a new sender whose first email reaches the inbox does (current behaviour)", async () => {
+    const quarantinedByRule = makeHarness();
+    useRules(quarantinedByRule, [{ rule: makeRule("SR-03", [{ type: "quarantine_hidden" }]), matched: true }]);
+    await run(quarantinedByRule);
+    expect(onlySavedEmailSignal(quarantinedByRule).status).toBe("quarantine_hidden");
+    expect(quarantinedByRule.accountDb.saveSender).not.toHaveBeenCalled();
+
+    const delivered = makeHarness();
+    await run(delivered);
+    expect(onlySavedEmailSignal(delivered).status).toBe("active");
+    expect(delivered.accountDb.saveSender).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "allow");
+  });
+  it("after the alias is switched from allow_all to quarantine, a sender with no sender record is quarantined and a sender with an allow record reaches the inbox", async () => {
+    const noRecord = makeHarness();
+    noRecord.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    await run(noRecord);
+    expect(onlySavedEmailSignal(noRecord).status).toBe("quarantine_visible");
+
+    const allowRecord = makeHarness();
+    allowRecord.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    allowRecord.accountDb.getSender.mockResolvedValue(ok(makeSender("allow")));
+    await run(allowRecord);
+    expect(onlySavedEmailSignal(allowRecord).status).toBe("active");
+  });
   it("allow_all does not overwrite an existing sender record", async () => {
     const h = makeHarness();
     h.accountDb.getSender.mockResolvedValue(ok(makeSender("allow")));
