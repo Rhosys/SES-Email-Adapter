@@ -84,6 +84,7 @@ describe("EventBridgeSchedulerClient", () => {
         sqsMessageAttributeMessageType: "signal_followup",
         accountId: "acc-123",
         threadId: "arc-789",
+        followupAt: "2025-08-01T10:00:00Z",
       });
     });
 

@@ -68,6 +68,7 @@ export class EventBridgeSchedulerClient implements SchedulerClient {
       sqsMessageAttributeMessageType: "signal_followup",
       accountId: params.accountId,
       threadId: params.threadId,
+      followupAt: params.fireAt,
     };
     return this.createSchedule(buildScheduleName(params.accountId, params.scheduleKeyId, params.suffix), params.accountId, params.fireAt, payload);
   }

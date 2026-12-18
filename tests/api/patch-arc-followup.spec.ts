@@ -265,6 +265,19 @@ describe("PATCH /accounts/:accountId/threads/:id — followupAt handling", () =>
     );
   });
 
+  it("a near-future followup carries the time it was scheduled for, so a re-snooze can supersede it", async () => {
+    threadDb.getThread.mockResolvedValue(ok(makeThread({ status: "active" })));
+
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    await req(app, "PATCH", `${A}/threads/${ARC_ID}`, { body: { followupAt: soon } });
+
+    expect(signalQueue.send).toHaveBeenCalledWith(
+      "signal_followup",
+      { sqsMessageAttributeMessageType: "signal_followup", accountId: TEST_ACCOUNT_ID, threadId: ARC_ID, followupAt: soon },
+      expect.objectContaining({ delaySeconds: expect.any(Number) }),
+    );
+  });
+
   // -------------------------------------------------------------------------
   // followupAt + status: "archived" → arc archived + schedule created
   // -------------------------------------------------------------------------

@@ -33,7 +33,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
   };
 }
 
-const MESSAGE: FollowupMessage = { sqsMessageAttributeMessageType: "signal_followup", accountId: ACCOUNT_ID, threadId: ARC_ID };
+const MESSAGE: FollowupMessage = { sqsMessageAttributeMessageType: "signal_followup", accountId: ACCOUNT_ID, threadId: ARC_ID, followupAt: "2024-06-02T09:00:00Z" };
 
 // ---------------------------------------------------------------------------
 // Setup
@@ -299,14 +299,15 @@ describe("FollowupHandler — fire-time check after the snooze is cleared", () =
     expect(logger.calls.map(c => c.context?.["code"])).toContain("followup.already_reactivated");
   });
 
-  it("a thread re-snoozed to a later time still acts on the earlier fire, because only presence is checked", async () => {
-    const { handler, threadDb, notifier } = setup();
-    threadDb.getThread.mockResolvedValue(ok(makeThread({ status: "archived", followupAt: "2099-01-01T00:00:00Z" })));
-    threadDb.updateThread.mockResolvedValue(ok(makeThread({ status: "active" })));
-    notifier.notifyThread.mockResolvedValue(ok(undefined));
+  it.each(["active", "archived"] as const)("a %s thread re-snoozed to another time ignores the earlier fire", async (status) => {
+    const { handler, threadDb, notifier, logger } = setup();
+    threadDb.getThread.mockResolvedValue(ok(makeThread({ status, followupAt: "2099-01-01T00:00:00Z" })));
 
-    await handler.process(MESSAGE);
+    const result = await handler.process(MESSAGE);
 
-    expect(threadDb.updateThread).toHaveBeenCalledWith(ACCOUNT_ID, ARC_ID, "active", expect.any(String), {});
+    expect(result.isOk()).toBe(true);
+    expect(threadDb.updateThread).not.toHaveBeenCalled();
+    expect(notifier.notifyThread).not.toHaveBeenCalled();
+    expect(logger.calls.map(c => c.context?.["code"])).toContain("followup.superseded");
   });
 });

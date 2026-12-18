@@ -13,6 +13,12 @@ export interface FollowupMessage {
   sqsMessageAttributeMessageType: "signal_followup";
   accountId: string;
   threadId: string;
+  /**
+   * The thread's followupAt this message was scheduled for. A near-future followup is an SQS
+   * delayed message that cannot be cancelled, so a re-snooze leaves it in flight; it acts only
+   * while the thread still carries this followupAt.
+   */
+  followupAt: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -63,6 +69,12 @@ export class FollowupHandler {
     // 2b. followupAt cleared (new signal already reactivated) → discard
     if (!thread.followupAt) {
       this.logger.info("Followup: followupAt cleared, new signal already reactivated — discarding.", { code: "followup.already_reactivated", accountId, threadId });
+      return ok(undefined);
+    }
+
+    // 2c. Re-snoozed to another time → this fire is for a followup that no longer exists
+    if (thread.followupAt !== message.followupAt) {
+      this.logger.info("Followup: the thread was re-snoozed to another time — discarding this earlier fire.", { code: "followup.superseded", message, thread });
       return ok(undefined);
     }
 
