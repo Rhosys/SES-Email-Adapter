@@ -40,6 +40,23 @@ async function evaluate(attachments: Attachment[]) {
   return evaluator.evaluate(calendarForwardRule, { signal: signalWithAttachments(attachments), thread, isMatchedThread: false });
 }
 
+describe("SR-01 auto-approve sender on matched conversation", () => {
+  const sr01 = SYSTEM_RULES.find(r => r.id === "SR-01")!;
+  const evaluateSr01 = (signalLabels: string[], threadLabels: string[]) => {
+    const evaluator = new JsonLogicRuleEvaluator(createMockLogger(), { invoke: vi.fn(), validateAst: vi.fn(), validateAstBatch: vi.fn() }, { annotateRuleError: vi.fn().mockResolvedValue(ok(undefined)) });
+    const signal = { ...signalWithAttachments([]), labels: signalLabels } as Signal;
+    return evaluator.evaluate(sr01, { signal, thread: { ...thread, labels: threadLabels } as Thread, isMatchedThread: true });
+  };
+
+  it("matches when this message's sender is untrusted", async () => {
+    expect((await evaluateSr01(["system:sender:untrusted"], [])).matched).toBe(true);
+  });
+
+  it("does not match a trusted sender on a thread that carries a stale untrusted label", async () => {
+    expect((await evaluateSr01([], ["system:sender:untrusted"])).matched).toBe(false);
+  });
+});
+
 describe("SR-16 forward calendar invite", () => {
   it("matches a text/calendar attachment and requests forwardCalendarInvite", async () => {
     const result = await evaluate([{ filename: "invite.ics", mimeType: "text/calendar; method=REQUEST", sizeBytes: 10, s3Key: "c/1" }]);

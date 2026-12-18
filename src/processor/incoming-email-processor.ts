@@ -1543,6 +1543,9 @@ export class IncomingEmailProcessor {
     for (const label of [...systemLabels, ...classificationOutput.labels]) {
       if (!thread.labels.includes(label)) thread.labels = [...thread.labels, label];
     }
+    // Sender trust belongs to this message: the thread keeps every past message's labels and never
+    // drops one, so a sender approved after their first email would still read as untrusted there.
+    const senderTrustLabels = systemLabels.filter(label => label === "system:sender:untrusted");
 
     // Forwarded email detection — attach original:* label when forwarding headers are present
     const forwardedAddress = extractForwardedAddress(parsed.headers);
@@ -1568,6 +1571,7 @@ export class IncomingEmailProcessor {
       retentionDuration: effectiveRetentionForTtl,
       ...(gsi3pk !== undefined ? { gsi3pk } : {}),
       forceSignalId: inboundSignalId,
+      labels: senderTrustLabels,
     }, this.logger);
 
     // 10. Evaluate all rules (system rules seeded at low position numbers, user rules at higher positions)
@@ -1596,9 +1600,12 @@ export class IncomingEmailProcessor {
       signalShell.data.workflowData = { workflow: finalWorkflowAction.value } as WorkflowData;
     }
 
-    // Fallback: if no rule set a status, apply filter mode for untrusted senders
+    // Fallback: if no rule set a status and this sender is not approved, apply the unknown-sender
+    // policy. An approved sender (stored allow record, or an approve_sender rule) is never subject
+    // to the alias or account policy.
     const hasStatusOutcome = outcome.blockDisposition !== null || outcome.quarantine || outcome.archive;
-    if (!hasStatusOutcome && !opts?.skipAllMatchedRuleStatusActions && thread.labels.includes("system:sender:untrusted")) {
+    const senderApproved = effectiveAliasSenderConfig?.policy === "allow" || outcome.approveSender;
+    if (!hasStatusOutcome && !opts?.skipAllMatchedRuleStatusActions && !senderApproved) {
       switch (effectiveFilterMode) {
         case "block_hidden":       outcome.blockDisposition = "block_hidden"; break;
         case "block_reject":       outcome.blockDisposition = "block_reject"; break;
@@ -1622,7 +1629,7 @@ export class IncomingEmailProcessor {
       }
     }
 
-    const buildArgs = { accountId, compositeMailMessageId: msg.compositeMailMessageId, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: effectiveRetentionForTtl, ...(gsi3pk !== undefined ? { gsi3pk } : {}), ...(opts?.forceSignalId !== undefined ? { forceSignalId: opts.forceSignalId } : {}) };
+    const buildArgs = { accountId, compositeMailMessageId: msg.compositeMailMessageId, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: effectiveRetentionForTtl, labels: senderTrustLabels, ...(gsi3pk !== undefined ? { gsi3pk } : {}), ...(opts?.forceSignalId !== undefined ? { forceSignalId: opts.forceSignalId } : {}) };
 
     // Blocked/quarantined mail is never subject to the account's (possibly infinite) retention —
     // the user did not choose to keep it, so it is held only long enough for review/appeal. Spread
@@ -2356,8 +2363,9 @@ function buildSignal(opts: {
   retentionDuration?: RetentionDuration;
   gsi3pk?: string;
   forceSignalId?: string;
+  labels?: string[];
 }, logger?: Logger): Signal<InboundEmailSignalData> {
-  const { threadId, status, accountId, compositeMailMessageId, recipientAddress, parsed, classification, s3Key, receivedAt, now, retentionDuration, gsi3pk, forceSignalId } = opts;
+  const { threadId, status, accountId, compositeMailMessageId, recipientAddress, parsed, classification, s3Key, receivedAt, now, retentionDuration, gsi3pk, forceSignalId, labels } = opts;
   const signalId = forceSignalId ?? generateId("sgn-");
 
   // Extract unsubscribe info from List-Unsubscribe / List-Unsubscribe-Post headers,
@@ -2442,7 +2450,7 @@ function buildSignal(opts: {
     source: "email",
     type: "email",
     status,
-    labels: [],
+    labels: labels ?? [],
     createdAt: now,
     data: {
       receivedAt,

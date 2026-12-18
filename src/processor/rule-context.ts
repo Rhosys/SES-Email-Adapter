@@ -22,6 +22,9 @@ export interface RuleSignalContext {
   // forwarding rule can fire only on messages that actually bear an invite — not on
   // every message that lands on a thread already labelled system:calendar.
   hasCalendarInvite: boolean;
+  // This message's own labels (e.g. system:sender:untrusted for THIS sender), as opposed to the
+  // thread's labels, which accumulate every message's labels and are never removed.
+  labels: string[];
 }
 export type RuleThreadContext = Pick<Thread, "id" | "labels" | "urgency" | "summary" | "workflow" | "status">;
 
@@ -36,6 +39,7 @@ export function toRuleSignalContext(signal: Signal): RuleSignalContext {
     ...(body !== undefined ? { body } : {}),
     recipientAddress: data.recipientAddress,
     hasCalendarInvite: hasCalendarAttachment(data.attachments ?? []),
+    labels: signal.labels,
     ...(isInboundEmailSignalData(data) ? { workflow: data.workflow, workflowData: data.workflowData } : {}),
   };
 }
