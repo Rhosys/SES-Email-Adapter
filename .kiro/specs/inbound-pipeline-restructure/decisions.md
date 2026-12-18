@@ -183,9 +183,9 @@ TDD suite written as correct behaviour before any change: multiple emails for on
    3. `outcome.archive` is applied only on the active path (thread `status: "archived"`), as today; the block/quarantine branches ignore it.
    4. Quarantine approval (`skipAllMatchedRuleStatusActions`) still clears `archive` — approval surfaces the message (unchanged).
 6. **Decided (user)** — One rule action list. Every action is valid for system rules, user rules, the API and the site, and every place reuses `RULE_ACTION_TYPES` (backend `src/types/index.ts`, site copy in `src/types/server.ts`). Changes are additions of missing entries or migrations of wrong ones; nothing is removed.
-   1. **Exception: `pong`.** `pong` is valid, but only for SR rules. It is in `RULE_ACTION_TYPES`; the API (`schemas.ts`, `requests.ts`) rejects it and the site editor does not offer it.
+   1. **`pong` is not a rule action.** No rule has used it since `01c9a19` removed SR-15 and the action type; `shouldPong` in `processSideEffect` decides a pong. The site's `pong` entries (`RuleActionType`, `ACTION_META`, `ACTION_LABELS`, `ACTION_COLORS`, the `rule_user_4` mock) are stale and are migrated away. Pinned by `tests/api/rule-action-pong.spec.ts`.
    2. **`approve_signal` (new).** Exempts only this email from the unknown-sender policy and stores nothing. SR-01 uses `approve_signal`. `approve_sender` keeps writing the `allow` sender record. Replaces 4.2 part 6.
-   - Done: backend API schemas reuse `RULE_ACTION_TYPES` (`a10cacf`); site tables keyed on `RULE_ACTION_TYPES` (`c61c171`, which wrongly removed `pong` from the site; to be restored per 1).
+   - Done: backend API schemas reuse `RULE_ACTION_TYPES` (`a10cacf`). Open: site tables keyed on `RULE_ACTION_TYPES`.
 
 ## 5. Refactor plan
 
