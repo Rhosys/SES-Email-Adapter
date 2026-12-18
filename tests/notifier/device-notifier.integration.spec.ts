@@ -247,14 +247,15 @@ describe("DeviceNotifier wiring: processor invokes notifier with urgency", () =>
   });
 
   it.each([
-    { label: "critical urgency on thread", urgency: "critical" as ThreadUrgency },
-    { label: "high urgency on thread", urgency: "high" as ThreadUrgency },
-    { label: "normal urgency on thread", urgency: "normal" as ThreadUrgency },
-    { label: "low urgency on thread", urgency: "low" as ThreadUrgency },
-    { label: "silent urgency on thread", urgency: "silent" as ThreadUrgency },
+    { label: "critical urgency on the email", urgency: "critical" as ThreadUrgency },
+    { label: "high urgency on the email", urgency: "high" as ThreadUrgency },
+    { label: "normal urgency on the email", urgency: "normal" as ThreadUrgency },
+    { label: "low urgency on the email", urgency: "low" as ThreadUrgency },
+    { label: "silent urgency on the email", urgency: "silent" as ThreadUrgency },
   ])("$label → notifier.notify receives $urgency as 4th argument", async ({ urgency }) => {
-    const signal = makeSignal();
-    const thread = makeThread({ urgency });
+    const base = makeSignal();
+    const signal = { ...base, data: { ...base.data, urgency } } as Signal;
+    const thread = makeThread();
     const payload: SideEffectPayload = { signal, thread };
 
     await processor.processSideEffect(payload);
@@ -268,10 +269,9 @@ describe("DeviceNotifier wiring: processor invokes notifier with urgency", () =>
     );
   });
 
-  it("defaults to 'normal' when thread.urgency is undefined", async () => {
+  it("defaults to 'normal' when the email has no urgency", async () => {
     const signal = makeSignal();
-    const thread = makeThread();
-    delete thread.urgency;
+    const thread = makeThread({ urgency: "critical" });
     const payload: SideEffectPayload = { signal, thread };
 
     await processor.processSideEffect(payload);

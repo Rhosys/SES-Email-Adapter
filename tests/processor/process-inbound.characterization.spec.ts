@@ -1619,12 +1619,39 @@ describe("processInbound — rules and outcome", () => {
     expect(h.threadDb.createThread.mock.calls[0]![0].urgency).toBe("high");
   });
 
-  it("a set_urgency rule does not change a matched thread's urgency (only the signal's)", async () => {
+  // A rule's urgency says how much this email matters. It may raise a matched thread's urgency so
+  // the thread reflects its most urgent email, but never lower it: the thread's urgency may have
+  // been set by the user, and one less urgent email does not make the conversation less urgent.
+  it("a set_urgency rule raises a matched thread's urgency when the rule's urgency is higher", async () => {
     const h = makeHarness();
     useRules(h, [{ rule: makeRule("r-high", [{ type: "set_urgency", value: "high" }]), matched: true }]);
     h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-u", urgency: "low" })));
     await run(h);
     expect(onlySavedEmailSignal(h).data.urgency).toBe("high");
+    expect(h.threadDb.updateThread.mock.calls[0]![4].urgency).toBe("high");
+  });
+
+  it("a set_urgency rule never lowers a matched thread's urgency, but the email itself keeps the rule's urgency", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-low", [{ type: "set_urgency", value: "low" }]), matched: true }]);
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-u", urgency: "high" })));
+    await run(h);
+    expect(onlySavedEmailSignal(h).data.urgency).toBe("low");
+    expect(h.threadDb.updateThread.mock.calls[0]![4].urgency).toBeUndefined();
+  });
+
+  it("a set_urgency rule below normal does not change a matched thread with no urgency, because a thread with no urgency is normal", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-low", [{ type: "set_urgency", value: "low" }]), matched: true }]);
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-u" })));
+    await run(h);
+    expect(h.threadDb.updateThread.mock.calls[0]![4].urgency).toBeUndefined();
+  });
+
+  it("an email on a matched thread with no set_urgency rule never changes the thread's urgency", async () => {
+    const h = makeHarness();
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-u", urgency: "low" })));
+    await run(h);
     expect(h.threadDb.updateThread.mock.calls[0]![4].urgency).toBeUndefined();
   });
 
@@ -2403,6 +2430,18 @@ describe("processInbound — calendar attachments", () => {
 // ===========================================================================
 // processSideEffect — calendar forward
 // ===========================================================================
+
+describe("processSideEffect — notify", () => {
+  it("notifies with the email's urgency, not the thread's, so a set_urgency rule decides how loudly this email is announced", async () => {
+    const h = makeHarness();
+    const signal = makeSavedSignal({ data: { ...makeSavedSignal().data, urgency: "critical" } });
+    const thread = makeThread({ id: "thr-saved", urgency: "low" });
+
+    await h.processor.processSideEffect({ signal, thread });
+
+    expect(h.notifier.notifySignal).toHaveBeenCalledWith(ACCOUNT_ID, thread, signal, "critical");
+  });
+});
 
 describe("processSideEffect — calendar forward", () => {
   const emailWithForward = makeSavedSignal({ data: { ...makeSavedSignal().data, matchedRules: [{ ruleId: "SR-16", actions: [{ type: "forwardCalendarInvite" }], labelsAdded: [] }] } });

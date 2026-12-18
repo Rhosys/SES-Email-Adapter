@@ -12,7 +12,7 @@ import type { EmailServiceError } from "../email/email-service.js";
 import type { ProviderSendError } from "../external-exchanges/provider-adapter.js";
 import type { Signal, Thread, Rule, Workflow, WorkflowData, Alias, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
 import { deriveGroupingKey } from "../grouping-key.js";
-import { DEFAULT_UNKNOWN_SENDER_POLICY, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData } from "../types/index.js";
+import { DEFAULT_UNKNOWN_SENDER_POLICY, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData, THREAD_URGENCIES } from "../types/index.js";
 import type { SuppressionReason } from "../types/index.js";
 import type { ParsedMime } from "./mime.js";
 import type { ContentSanitizerClient, BounceInfo } from "./content-sanitizer-client.js";
@@ -732,7 +732,7 @@ export class IncomingEmailProcessor {
     if (!outcome.suppressNotification && !payload.skipNotify) {
       try {
         this.logger.trackPoint("side_effect_notify_start");
-        const notifyResult = await this.notifier.notifySignal(accountId, thread, signal, thread.urgency ?? "normal");
+        const notifyResult = await this.notifier.notifySignal(accountId, thread, signal, signal.data.urgency ?? "normal");
         if (notifyResult.isErr()) {
           this.logger.track(`Side-effect notification failed: ${notifyResult.error.message}`, { code: "processor.side_effect.notify_failed", signal, thread, payload, error: notifyResult.error, receiveCount });
         }
@@ -1731,6 +1731,8 @@ export class IncomingEmailProcessor {
 
     const signalUrgency = outcome.urgency ?? thread.urgency ?? "normal";
     if (!matchedThread) thread.urgency = signalUrgency;
+    // THREAD_URGENCIES is ordered most urgent first.
+    if (matchedThread && outcome.urgency && THREAD_URGENCIES.indexOf(outcome.urgency) < THREAD_URGENCIES.indexOf(thread.urgency ?? "normal")) thread.urgency = outcome.urgency;
 
     const signal: Signal<InboundEmailSignalData> = { ...signalShell, threadId: thread.id, data: { ...signalShell.data, matchedRules, urgency: signalUrgency } };
     this.logger.trackPoint("thread_updated", { threadId: thread.id });
