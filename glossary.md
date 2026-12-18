@@ -70,14 +70,15 @@ Entries marked **(decided, not implemented)** describe agreed designs in `.kiro/
 
 - **Calendar invite** — An `.ics` attachment (`text/calendar`, or an `.ics` filename) on an inbound email (`hasCalendarAttachment`).
 - **Calendar event signal** — A signal with `type: "calendar_event"` carrying `CalendarEventData` (`src/types/calendar.ts`), linked to its email signal by `data.linkedSignalId`.
-- **Method** — The iCalendar `METHOD` of an invite (`data.method`): `REQUEST`, `CANCEL`, `REPLY`, `COUNTER`, `PUBLISH`.
+- **Method** — The iCalendar `METHOD` of an invite (`data.method`). Stored: `REQUEST`, `CANCEL`, `PUBLISH` (`CALENDAR_MEETING_METHODS`); our own RSVP item is `RSVP`. Any other METHOD is not stored.
 - **Sequence** — The iCalendar `SEQUENCE` of an invite (`data.sequence`).
-- **Calendar event** — One meeting as the user sees it. Today: all calendar event signals on a thread with the same `veventUid` (`collapseCalendarSignals`, `src/api/calendar-collapse.ts`).
-- **Winner** — The calendar event signal that represents the calendar event: highest sequence, then latest `createdAt` (`collapseCalendarSignals` → `winners`).
+- **Calendar event** — One meeting as the user sees it: the calendar event signals on a thread with the same `calendarMeetingKey(veventUid, recurrenceId)` (`src/processor/calendar/signal-lookup.ts`), collapsed by `collapseCalendarSignals`.
+- **Winner** — The calendar event signal that represents the calendar event: highest sequence, then latest DTSTAMP, then CANCEL, then latest `createdAt` (`orderInGroup`, `src/api/calendar-collapse.ts`).
 - **Superseded** — Any calendar event signal of a calendar event that is not the winner (`collapseCalendarSignals` → `superseded`).
-- **RSVP** — The user's answer to a calendar invite: `accepted`, `declined`, `tentative` (`CalendarRsvpResponse`), stored on the winner as `data.rsvpResponse`.
+- **RSVP** — The user's answer to a calendar invite: `accepted`, `declined`, `tentative` (`CalendarRsvpResponse`), stored as its own calendar event signal next to the REQUEST it answers (`CalendarRsvpData`, sort key `rsvpSortKey`).
 - **Calendar forward** — Sending the invite to the user's own calendar address (`calendarForwarder.forwardInvite`), triggered by the `forwardCalendarInvite` rule action.
-- **Event lookup id (decided, not implemented)** — `"sgn-" + base58(sha256(sender \0 organizer \0 veventUid \0 recurrenceId ?? "")) + check characters`. Identifies one calendar event across threads and messages; the signal lookup id of its calendar event signals.
+- **Original values** — The organizer's iCalendar values kept as sent so the forward reproduces the meeting: `CalendarMeetingData.original` (`vevent`, `vcalendar`, `vtimezones`), each property an `IcalLine { value, xParameters? }`, one entry per line for a property that may repeat.
+- **Untracked property** — A standard (non-X-) iCalendar property neither stored nor ignored; logs WARN `ics_parser.untracked_property` and is not forwarded.
 
 ## Schedules
 
