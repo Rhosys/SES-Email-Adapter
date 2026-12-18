@@ -257,6 +257,15 @@ describe("External Exchanges IMAP API", () => {
 
       expect(res.status).toBe(404);
     });
+
+    it.each([
+      { field: "host", imapConfig: { host: null } },
+      { field: "tlsConfig", imapConfig: { tlsConfig: "STARTTLS" } },
+    ])("an invalid imapConfig.$field: reports the status the IMAP branch's ZodError produces", async ({ imapConfig }) => {
+      const res = await req(app, "PATCH", `${A}/external-exchanges/emx_abc123xyz`, { body: { imapConfig } });
+
+      expect(res.status).toBe(500);
+    });
   });
 
   // -------------------------------------------------------------------------

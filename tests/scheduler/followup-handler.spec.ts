@@ -284,3 +284,29 @@ describe("FollowupHandler", () => {
     });
   });
 });
+
+describe("FollowupHandler — fire-time check after the snooze is cleared", () => {
+  it.each(["active", "archived"] as const)("a %s thread with no followupAt is neither reactivated nor notified", async (status) => {
+    const { handler, threadDb, notifier, logger } = setup();
+    const { followupAt: _cleared, ...unsnoozed } = makeThread({ status });
+    threadDb.getThread.mockResolvedValue(ok(unsnoozed));
+
+    const result = await handler.process(MESSAGE);
+
+    expect(result.isOk()).toBe(true);
+    expect(threadDb.updateThread).not.toHaveBeenCalled();
+    expect(notifier.notifyThread).not.toHaveBeenCalled();
+    expect(logger.calls.map(c => c.context?.["code"])).toContain("followup.already_reactivated");
+  });
+
+  it("a thread re-snoozed to a later time still acts on the earlier fire, because only presence is checked", async () => {
+    const { handler, threadDb, notifier } = setup();
+    threadDb.getThread.mockResolvedValue(ok(makeThread({ status: "archived", followupAt: "2099-01-01T00:00:00Z" })));
+    threadDb.updateThread.mockResolvedValue(ok(makeThread({ status: "active" })));
+    notifier.notifyThread.mockResolvedValue(ok(undefined));
+
+    await handler.process(MESSAGE);
+
+    expect(threadDb.updateThread).toHaveBeenCalledWith(ACCOUNT_ID, ARC_ID, "active", expect.any(String), {});
+  });
+});
