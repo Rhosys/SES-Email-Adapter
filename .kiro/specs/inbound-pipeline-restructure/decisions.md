@@ -185,7 +185,8 @@ TDD suite written as correct behaviour before any change: multiple emails for on
 6. **Decided (user)** — One rule action list. Every action is valid for system rules, user rules, the API and the site, and every place reuses `RULE_ACTION_TYPES` (backend `src/types/index.ts`, site copy in `src/types/server.ts`). Changes are additions of missing entries or migrations of wrong ones; nothing is removed.
    1. **`pong` is not a rule action.** No rule has used it since `01c9a19` removed SR-15 and the action type; `shouldPong` in `processSideEffect` decides a pong. The site's `pong` entries (`RuleActionType`, `ACTION_META`, `ACTION_LABELS`, `ACTION_COLORS`, the `rule_user_4` mock) are stale and are migrated away. Pinned by `tests/api/rule-action-pong.spec.ts`.
    2. **`approve_signal` (new).** Exempts only this email from the unknown-sender policy and stores nothing. SR-01 uses `approve_signal`. `approve_sender` keeps writing the `allow` sender record. Replaces 4.2 part 6.
-   - Done: backend API schemas reuse `RULE_ACTION_TYPES` (`a10cacf`); site tables keyed on `RULE_ACTION_TYPES` (site `98c2dca`); `approve_signal` (`2f5cca2`, site `49e9307`).
+   3. **Quarantine allow is explicit (user).** `QuarantineResponse.status` accepts `allow_sender` (write the `allow` sender record for the alias, release matching quarantined siblings) and `allow_signal` (release only this signal, no sender record, no siblings). `active` stays accepted and means `allow_sender`, so a deployed site keeps working. No extra request property. The site sends `allow_sender` from **Allow Sender** and `allow_signal` from **Allow This Email**.
+   - Done: backend API schemas reuse `RULE_ACTION_TYPES` (`a10cacf`); site tables keyed on `RULE_ACTION_TYPES` (site `98c2dca`); `approve_signal` (`2f5cca2`, site `49e9307`); quarantine allow (`bbfae06`, site `5937a89`).
 
 ## 5. Refactor plan
 
