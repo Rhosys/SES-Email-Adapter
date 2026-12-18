@@ -217,7 +217,7 @@ export class SignalsApi {
         return c.json(blockResult.value, 200);
       }
 
-      // status === "active": the user is explicitly approving THIS signal, so it must end up active on a
+      // allow_sender / allow_signal: the user is explicitly approving THIS signal, so it must end up active on a
       // thread no matter what. Two independent things can hold a signal in quarantine: (a) the sender being
       // untrusted, and (b) a content rule (e.g. SR-02 onboarding) that quarantines regardless of sender
       // trust. Approving fixes (a) but never (b), so the two are handled separately below. Replay through
@@ -237,7 +237,7 @@ export class SignalsApi {
       if (filteringResult.isErr()) { logger.error("Failed to load account filtering config for sender-policy resolution.", { code: "api.quarantine_response.get_filtering_failed", accountId, signalId, error: filteringResult.error }); return err(c, 500, "Internal Server Error"); }
 
       const { policy: effectiveSenderPolicy, hasExplicitSenderRecord } = resolveEffectiveSenderPolicy(aliasResult.value, explicitSenderResult.value, filteringResult.value);
-      const senderApproved = !hasExplicitSenderRecord && effectiveSenderPolicy !== "allow" && effectiveSenderPolicy !== "allow_all";
+      const senderApproved = body.status !== "allow_signal" && !hasExplicitSenderRecord && effectiveSenderPolicy !== "allow" && effectiveSenderPolicy !== "allow_all";
       if (senderApproved) {
         const saveSenderResult = await accountDb.saveSender(accountId, recipientAddress, senderETLD1, "allow");
         if (saveSenderResult.isErr()) { logger.error("Failed to save sender approval.", { code: "api.quarantine_response.save_sender_failed", error: saveSenderResult.error }); return err(c, 500, "Internal Server Error"); }

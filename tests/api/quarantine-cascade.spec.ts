@@ -437,6 +437,40 @@ describe("Quarantine response — handler + real processor", () => {
       const dismissed = threadDb.saveSignal.mock.calls.map(c => c[0] as Signal).filter(s => s.status === "block_hidden");
       expect(dismissed.length).toBe(2);
     });
+
+    // The quarantine screen offers two ways to let an email in: allow the sender permanently for
+    // this alias, or allow just this email. "active" predates the choice and keeps meaning
+    // allow_sender, so a site that still sends it keeps working.
+    it.each(["allow_sender", "active"])("%s → approves the sender with an allow record and releases every matching quarantined email from them", async (status) => {
+      const primary = makeQuarantinedSignal({ id: "SES#msg-primary" });
+      const sibA = makeQuarantinedSignal({ id: "SES#msg-sib-a" });
+      wireReprocessReads([primary, sibA]);
+      vi.mocked(threadDb.listPreThreadSignals).mockResolvedValue(ok({ items: [primary, sibA] }));
+
+      const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status });
+
+      expect(res.status).toBe(200);
+      expect(accountDb.saveSender).toHaveBeenCalledWith(TEST_ACCOUNT_ID, ALIAS, SENDER_ETLD1, "allow");
+      const dispatchedIds = sqsDispatcher.sendMessage.mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
+      expect(dispatchedIds).toEqual(["SES#msg-primary", "SES#msg-sib-a"]);
+    });
+
+    it("allow_signal → releases only this email and writes no sender record, so the sender's other quarantined emails stay held for review", async () => {
+      const primary = makeQuarantinedSignal({ id: "SES#msg-primary" });
+      const sibA = makeQuarantinedSignal({ id: "SES#msg-sib-a" });
+      wireReprocessReads([primary, sibA]);
+      vi.mocked(threadDb.listPreThreadSignals).mockResolvedValue(ok({ items: [primary, sibA] }));
+
+      const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "allow_signal" });
+
+      expect(res.status).toBe(200);
+      const body = await res.json() as { thread: { threadId: string }; signal: { status: string } };
+      expect(body.signal.status).toBe("active");
+      expect(body.thread.threadId).toBe("arc-001");
+      expect(accountDb.saveSender).not.toHaveBeenCalled();
+      const dispatchedIds = sqsDispatcher.sendMessage.mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
+      expect(dispatchedIds).toEqual(["SES#msg-primary"]);
+    });
   });
 
   // ── EDGE CASES — stateful store so assertions see what the REAL processor wrote ──

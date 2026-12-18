@@ -66,7 +66,8 @@ export type UpdateResourceRequest = z.infer<typeof UpdateResourceRequest>;
 // ---- Signal ----
 
 export const QuarantineResponse = z.object({
-  status: z.enum(["active", "block_hidden", "block_reject", "report_violation", "dismiss"]),
+  // "active" predates the allow_sender/allow_signal choice and means allow_sender.
+  status: z.enum(["allow_sender", "allow_signal", "active", "block_hidden", "block_reject", "report_violation", "dismiss"]),
 });
 export type QuarantineResponse = z.infer<typeof QuarantineResponse>;
 
