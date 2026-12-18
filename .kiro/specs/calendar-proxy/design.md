@@ -1,5 +1,7 @@
 # Design Document: Calendar Proxy
 
+> **Out of date.** The system as built is described in [`CURRENT.md`](CURRENT.md), which overrides this file wherever they disagree.
+
 ## Overview
 
 The calendar proxy layer intercepts `.ics` attachments on any inbound email signal, parses them into structured `CalendarData`, creates a derived calendar signal keyed by organizer + VEVENT_UID, and forwards a reconstructed `.ics` to the user's real calendar. When the user RSVPs (via UI or native calendar app), the system sends a masked REPLY back to the original sender using the alias address — the organizer never learns the user's real calendar email.

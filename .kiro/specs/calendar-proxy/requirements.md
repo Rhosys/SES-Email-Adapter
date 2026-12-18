@@ -1,5 +1,7 @@
 # Requirements Document
 
+> **Out of date.** The system as built is described in [`CURRENT.md`](CURRENT.md), which overrides this file wherever they disagree.
+
 ## Introduction
 
 Calendar invites arrive as `.ics` attachments on inbound emails. Currently, these emails are classified under the `scheduling` workflow, which conflates the email's *purpose* (job interview, doctor appointment, team meeting) with the *presence of a calendar attachment*. This feature removes the `scheduling` workflow entirely and introduces a cross-workflow calendar proxy layer: any signal with an `.ics` attachment gets its calendar data parsed and exposed regardless of workflow classification. The system forwards invites to the user's real calendar, captures user RSVP decisions, and sends masked replies back to the organizer — preserving the user's identity privacy.

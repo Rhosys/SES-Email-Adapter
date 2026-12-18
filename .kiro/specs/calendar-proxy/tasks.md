@@ -1,5 +1,7 @@
 # Implementation Plan: Calendar Proxy
 
+> **Out of date.** The system as built is described in [`CURRENT.md`](CURRENT.md), which overrides this file wherever they disagree.
+
 ## Overview
 
 Remove the `scheduling` workflow and introduce a cross-workflow calendar proxy layer. The implementation proceeds bottom-up: type system changes first, then pure functions (parser, UID builder, ICS builder), then orchestration (forwarder, RSVP composer, response handler), then API/rule integration, and finally conformance and scenario tests.
