@@ -1798,19 +1798,18 @@ export class IncomingEmailProcessor {
     // Resource upsert — best-effort, derived read-model only. A failure here must not
     // fail the signal ingest or trigger an SQS retry (unlike the thread/signal saves above).
     const resourceInfoResult = deriveResourceInfo(signal.data.workflow, signal.data.workflowData);
-    if (resourceInfoResult.isErr() && sanitizerAssets.length > 0) {
-      const reason = resourceInfoResult.error;
-      const reasonText = reason.kind === "workflow_never_produces_resource" ? `workflow "${reason.workflow}" never produces a resource`
-        : reason.kind === "missing_fields" ? `workflow "${reason.workflow}" is missing ${reason.fields.join(", ")}`
-        : `workflow "${reason.workflow}" requires no action`;
+    if ((resourceInfoResult.isErr() || resourceInfoResult.value === null) && sanitizerAssets.length > 0) {
+      const reasonText = resourceInfoResult.isErr()
+        ? `workflow "${signal.data.workflow}" is missing ${resourceInfoResult.error.fields.join(", ")}`
+        : `workflow "${signal.data.workflow}" produces no resource for this email`;
       // A 2FA QR code's rawValue is the TOTP secret, so only its scheme, length and hash are logged.
       const assets = sanitizerAssets.map(a => ({
         type: a.type, label: a.label, ...(a.s3Key ? { s3Key: a.s3Key } : {}),
         rawValue: { scheme: URL.canParse(a.rawValue) ? new URL(a.rawValue).protocol : null, length: a.rawValue.length, sha256: createHash("sha256").update(a.rawValue).digest("hex") },
       }));
-      this.logger.track(`Assets extracted but no resource derived: ${reasonText}.`, { code: "processor.assets_without_resource", signal, thread, msg, receiveCount, opts, workflow: signal.data.workflow, workflowData: signal.data.workflowData, reason, assets });
+      this.logger.track(`Assets extracted but no resource derived: ${reasonText}.`, { code: "processor.assets_without_resource", signal, thread, msg, receiveCount, opts, workflow: signal.data.workflow, workflowData: signal.data.workflowData, ...(resourceInfoResult.isErr() ? { error: resourceInfoResult.error } : {}), assets });
     }
-    if (resourceInfoResult.isOk()) {
+    if (resourceInfoResult.isOk() && resourceInfoResult.value) {
       const resourceInfo = resourceInfoResult.value;
       const extractedAssets: import("../types/index.js").ResourceAsset[] = sanitizerAssets.map(a => ({
         type: a.type, label: a.label, rawValue: a.rawValue, sourceSignalId: signal.id,

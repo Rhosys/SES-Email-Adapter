@@ -14,20 +14,17 @@ export interface ResourceInfo {
   description?: string;
 }
 
-/** Why no resource was derived. A field named "a or b" is satisfied by either one. */
-export type NoResourceReason =
-  | { kind: "workflow_never_produces_resource"; workflow: Workflow }
-  | { kind: "missing_fields"; workflow: Workflow; fields: string[] }
-  | { kind: "no_action_required"; workflow: "notice" };
+/** A resource workflow whose data lacks the fields it needs. A field named "a or b" is satisfied by either one. */
+export interface MissingResourceFieldsError { kind: "missing_resource_fields"; workflow: Workflow; fields: string[] }
 
-function missingFields(workflow: Workflow, fields: Record<string, string | undefined>): Result<never, NoResourceReason> {
-  return err({ kind: "missing_fields", workflow, fields: Object.entries(fields).filter(([, value]) => !value).map(([name]) => name) });
+function missingFields(workflow: Workflow, fields: Record<string, string | undefined>): Result<never, MissingResourceFieldsError> {
+  return err({ kind: "missing_resource_fields", workflow, fields: Object.entries(fields).filter(([, value]) => !value).map(([name]) => name) });
 }
 
 /**
  * Selects a resolution instant + natural resource key from workflowData, for the
- * workflows whose data carries a forward-looking date. Returns the reason no resource
- * is derived for every other workflow, or when this specific workflowData instance is
+ * workflows whose data carries a forward-looking date. Returns ok(null) for every other
+ * workflow, and an error naming the fields when this specific workflowData instance is
  * missing its date field, its natural key, or its precomputed instant (e.g. the classifier
  * emitted an unparseable date, so no "<field>Instant" sibling was produced) — a
  * resource is simply not created/updated from that signal rather than being
@@ -46,7 +43,7 @@ function missingFields(workflow: Workflow, fields: Record<string, string | undef
 export function deriveResourceInfo(
   workflow: Workflow,
   workflowData: WorkflowData,
-): Result<ResourceInfo, NoResourceReason> {
+): Result<ResourceInfo | null, MissingResourceFieldsError> {
   switch (workflow) {
     case "package": {
       const d = workflowData as PackageData;
@@ -121,7 +118,7 @@ export function deriveResourceInfo(
       // deadline itself is the key — each new demand is its own resource, while a
       // redelivery of the same one updates in place.
       const d = workflowData as NoticeData;
-      if (d.requiresAction !== true) return err({ kind: "no_action_required", workflow: "notice" });
+      if (d.requiresAction !== true) return ok(null);
       if (!d.actionDeadline || !d.actionDeadlineInstant) {
         return missingFields(workflow, { actionDeadline: d.actionDeadline, actionDeadlineInstant: d.actionDeadlineInstant });
       }
@@ -129,6 +126,6 @@ export function deriveResourceInfo(
     }
 
     default:
-      return err({ kind: "workflow_never_produces_resource", workflow });
+      return ok(null);
   }
 }

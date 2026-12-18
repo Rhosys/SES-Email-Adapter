@@ -2087,16 +2087,15 @@ describe("processInbound — active post-save steps", () => {
   describe("assets extracted but no resource derived", () => {
     const totpQr = { type: "qr_code" as const, label: "2FA", rawValue: "otpauth://totp/acme?secret=JBSWY3DPEHPK3PXP", s3Key: "content/qr.png" };
 
-    it("tracks that the workflow never produces a resource and redacts the asset's rawValue", async () => {
+    it("tracks that the workflow produced no resource for this email and redacts the asset's rawValue", async () => {
       const h = makeHarness();
       h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ assets: [totpQr] }) }));
       await run(h);
       const tracked = h.logger.calls.find(c => c.context?.["code"] === "processor.assets_without_resource");
       expect(tracked?.method).toBe("track");
-      expect(tracked?.message).toBe('Assets extracted but no resource derived: workflow "conversation" never produces a resource.');
+      expect(tracked?.message).toBe('Assets extracted but no resource derived: workflow "conversation" produces no resource for this email.');
       expect(tracked?.context).toMatchObject({
         workflow: "conversation",
-        reason: { kind: "workflow_never_produces_resource", workflow: "conversation" },
         assets: [{ type: "qr_code", label: "2FA", s3Key: "content/qr.png", rawValue: { scheme: "otpauth:", length: totpQr.rawValue.length, sha256: "e1825015e37bae02ad2fe829c521ef0cbeaa3434991db26d0c66da73a4d68ba1" } }],
       });
       expect(JSON.stringify(tracked?.context)).not.toContain("JBSWY3DPEHPK3PXP");
@@ -2110,7 +2109,7 @@ describe("processInbound — active post-save steps", () => {
       await run(h);
       const tracked = h.logger.calls.find(c => c.context?.["code"] === "processor.assets_without_resource");
       expect(tracked?.message).toBe('Assets extracted but no resource derived: workflow "package" is missing orderNumber.');
-      expect(tracked?.context).toMatchObject({ reason: { kind: "missing_fields", workflow: "package", fields: ["orderNumber"] } });
+      expect(tracked?.context).toMatchObject({ error: { kind: "missing_resource_fields", workflow: "package", fields: ["orderNumber"] } });
       expect(h.resourceDb.saveResource).not.toHaveBeenCalled();
     });
 
