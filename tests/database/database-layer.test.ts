@@ -533,7 +533,7 @@ describe("ThreadDatabase", () => {
       const result = await db.getSignalByMessageId("acct-1", "msg-123");
 
       expect(result.isOk()).toBe(true);
-      expect(result._unsafeUnwrap()).toEqual({ id: "SES#msg-123", labels: [] });
+      expect(result._unsafeUnwrap()).toEqual({ id: "SES#msg-123", labels: [], threadId: null });
     });
 
     it("returns ok(null) when the signal does not exist", async () => {
@@ -601,7 +601,7 @@ describe("ThreadDatabase", () => {
       const result = await db.getSignalById("acct-1", "sgn-abc123", "thr-001");
 
       expect(result.isOk()).toBe(true);
-      expect(result._unsafeUnwrap()).toEqual({ ...signal, labels: [] });
+      expect(result._unsafeUnwrap()).toEqual({ ...signal, labels: [], threadId: null });
     });
 
     it("returns ok(null) when the signal does not exist", async () => {

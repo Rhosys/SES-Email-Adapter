@@ -34,3 +34,15 @@ describe("thread signal list order", () => {
     });
   });
 });
+
+describe("thread signal hydration", () => {
+  beforeEach(() => ddbMock.reset());
+
+  it("a stored signal with no threadId attribute reads as threadId: null", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [{ id: "sgn-old", signalLookupId: "sgn-old", accountId: "acct-1", type: "deliverability", labels: [] }] });
+
+    const result = await new ThreadDatabase(createMockLogger()).listSignals("acct-1", "thr-1", { limit: 100 });
+
+    expect(result._unsafeUnwrap().items[0]!.threadId).toBeNull();
+  });
+});

@@ -14,6 +14,7 @@ function makeInboundSignal(overrides: { data?: Partial<Signal<InboundEmailSignal
   return {
     id: "sgn-test-001",
     signalLookupId: "SES#msg-001",
+    threadId: null,
     accountId: "acct-test-001",
     source: "email" as const,
     type: "email" as const,

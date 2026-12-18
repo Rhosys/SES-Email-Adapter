@@ -184,6 +184,7 @@ TDD suite written as correct behaviour before any change: multiple emails for on
    3. Hydration on read normalizes a stored row with no `threadId` attribute to `threadId: null`.
    4. API responses (`signal-transforms.ts:189`) and webhook payloads (`webhook.ts:26`) already emit `null` — unchanged.
    5. API PATCH endpoints: `null` means "clear this field".
+   Done (1–3): `threadId: string | null` is required; the spoof block, the pre-classify block, `buildSignal` and `deliverability` signals write it; `hydrateSignal` reads a missing attribute as `null`. 5 is not yet applied.
 5. **Decided (found while reviewing 2)** — An `archive` rule lets an unapproved sender through: `archive` counts as a status outcome (`hasStatusOutcome`), so the unknown-sender fallback is skipped and the signal is saved active on an archived thread (embedded, side effects run). Only user rules archive; no system rule does. Principle: **only mail that would become active may be archived; blocked or quarantined mail is never archived — the user deals with it first.** Changes:
    1. `deriveOutcome`: `archive` no longer takes the first-status-wins slot. It sets `outcome.archive` independently, so a later block/quarantine rule still applies.
    2. The fallback gate counts only block/quarantine: `hasStatusOutcome = outcome.blockDisposition !== null || outcome.quarantine`. An unapproved sender gets the policy even when an archive rule matched.

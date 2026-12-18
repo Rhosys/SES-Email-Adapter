@@ -117,9 +117,9 @@ function hasRecentSignal(thread: Thread): boolean {
 // hydrateSignal — defaults fields that may be absent on legacy DDB items
 // ---------------------------------------------------------------------------
 
-function hydrateSignal<T extends { labels?: unknown }>(item: T): T {
-  if (!item.labels) { return { ...item, labels: [] }; }
-  return item;
+/** Rows written before `threadId` was always set omit the attribute; they read as `threadId: null`. */
+function hydrateSignal<T extends { labels?: unknown; threadId?: string | null }>(item: T): T {
+  return { ...item, labels: item.labels ?? [], threadId: item.threadId ?? null };
 }
 
 // ---------------------------------------------------------------------------

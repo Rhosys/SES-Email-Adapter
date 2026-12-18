@@ -165,7 +165,7 @@ describe("Invariant 6: Universal read hydration resolves threadId", () => {
   describe("getSignalById — hydrates threadId on signals", () => {
     it.each([
       { desc: "threadId present", record: { id: "sgn-1", signalLookupId: "ses-1", threadId: "thr-1", accountId: "acct-1" }, expected: "thr-1" },
-      { desc: "neither (blocked signal)", record: { id: "sgn-4", signalLookupId: "ses-4", accountId: "acct-1" }, expected: undefined },
+      { desc: "neither (blocked signal)", record: { id: "sgn-4", signalLookupId: "ses-4", accountId: "acct-1" }, expected: null },
     ])("$desc → threadId=$expected", async ({ record, expected }) => {
       const { QueryCommand } = await import("@aws-sdk/lib-dynamodb");
       // getSignalById queries gsi1 using the threadId partition

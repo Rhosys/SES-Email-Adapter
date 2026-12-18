@@ -120,7 +120,7 @@ export class BounceHandler {
     const deliverabilitySignal: Signal<DeliverabilitySignalData> = {
       id,
       signalLookupId: id,
-      ...(linkedSend.threadId ? { threadId: linkedSend.threadId } : {}),
+      threadId: linkedSend.threadId ?? null,
       accountId,
       source: "ses_feedback",
       type: "deliverability",

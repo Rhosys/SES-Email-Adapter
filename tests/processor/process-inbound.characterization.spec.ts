@@ -563,15 +563,12 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledWith({ signal: saved, thread, skipNotify: true });
   });
 
-  it.each((["block_hidden", "block_reject", "report_violation", "quarantine_visible", "quarantine_hidden"] as const).flatMap(status => [
-    { status, threadIdShape: "null (rule/fallback paths)", threadless: true },
-    { status, threadIdShape: "absent (spoof and pre-classify paths)", threadless: false },
-  ]))(
-    "on redelivery of a saved $status signal with threadId $threadIdShape, fails with 'signal missing threadId on retry' (current bug)",
-    async ({ status, threadless: nullThreadId }) => {
+  // Every path now writes threadId: null (spoof and pre-classify used to omit it), so null is the only threadless shape.
+  it.each((["block_hidden", "block_reject", "report_violation", "quarantine_visible", "quarantine_hidden"] as const).map(status => ({ status })))(
+    "on redelivery of a saved $status signal with threadId null, fails with 'signal missing threadId on retry' (current bug)",
+    async ({ status }) => {
       const h = makeHarness();
-      const { threadId: _omitted, ...withoutThreadId } = makeSavedSignal({ status });
-      const threadless: Signal<InboundEmailSignalData> = nullThreadId ? { ...withoutThreadId, threadId: null } : withoutThreadId;
+      const threadless: Signal<InboundEmailSignalData> = { ...makeSavedSignal({ status }), threadId: null };
       h.threadDb.getSignalByMessageId.mockResolvedValue(ok(threadless));
       const result = await run(h, makeMessage(), 2);
       expect(result.isErr() && result.error.kind).toBe("db_error");
@@ -682,7 +679,7 @@ describe("processInbound — DKIM/DMARC spoof block", () => {
       retentionDuration: "P3M",
       data: { s3Key: S3_KEY, recipientAddress: RECIPIENT, receivedAt: TIMESTAMP, from: { address: "" }, subject: "", headers: {} },
     });
-    expect(signal.threadId).toBeUndefined();
+    expect(signal.threadId).toBeNull();
     expect(logCodes(h, "track")).toContain("processor.dkim_dmarc_block");
     expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, IDEMPOTENCY_KEY);
     expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
@@ -983,7 +980,7 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
       gsi3pk: `ACCT#${ACCOUNT_ID}#MSGID#origin-001@sender.org`,
       data: { from: { address: SENDER, name: "Sender" }, subject: "Characterization subject", s3Key: S3_KEY, recipientAddress: RECIPIENT },
     });
-    expect(signal.threadId).toBeUndefined();
+    expect(signal.threadId).toBeNull();
     expect(logCodes(h, "track")).toContain("processor.sender_block_early");
     expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, policy);
     expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, IDEMPOTENCY_KEY);
@@ -1278,7 +1275,7 @@ describe("processInbound — thread matching", () => {
   it("treats a referenced signal with no thread as an In-Reply-To miss", async () => {
     const h = makeHarness();
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-2@remote.org>" } }) }));
-    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-q", signalLookupId: "ses-q", accountId: ACCOUNT_ID, status: "quarantine_visible", source: "email", type: "email" }));
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-q", signalLookupId: "ses-q", threadId: null, accountId: ACCOUNT_ID, status: "quarantine_visible", source: "email", type: "email" }));
     await run(h);
     expect(h.threadDb.getThread).not.toHaveBeenCalled();
     expect(h.threadDb.createThread).toHaveBeenCalledTimes(1);

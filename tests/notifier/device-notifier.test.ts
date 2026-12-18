@@ -68,6 +68,7 @@ const arc: Thread = {
 const signal: Signal = {
   id: "sgn-msg001",
   signalLookupId: "ses-msg-001",
+  threadId: null,
   accountId: "acct-1",
   source: "email",
   type: "email",

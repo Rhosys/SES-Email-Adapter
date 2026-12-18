@@ -1135,6 +1135,7 @@ export class IncomingEmailProcessor {
       const signal: Signal<InboundEmailSignalData> = {
         id: signalId,
         signalLookupId: msg.compositeMailMessageId,
+        threadId: null,
         accountId,
         status: "block_reject",
         source: "email",
@@ -1286,6 +1287,7 @@ export class IncomingEmailProcessor {
       const signal: Signal<InboundEmailSignalData> = {
         id: signalId,
         signalLookupId: msg.compositeMailMessageId,
+        threadId: null,
         accountId,
         status: blockStatus,
         source: "email",
@@ -2468,6 +2470,7 @@ function buildSignal(opts: {
   const signal: Signal<InboundEmailSignalData> = {
     id: signalId,
     signalLookupId: compositeMailMessageId,
+    threadId: threadId ?? null,
     accountId,
     source: "email",
     type: "email",
@@ -2499,10 +2502,6 @@ function buildSignal(opts: {
     },
   };
 
-  // A signal with no thread (quarantined/blocked, pending user action) stores threadId: null
-  // explicitly rather than omitting the attribute, so every downstream check is a single nullish
-  // test instead of interrogating the QUARANTINED/BLOCKED partition sentinel.
-  signal.threadId = threadId ?? null;
   if (retentionDuration !== undefined) signal.retentionDuration = retentionDuration;
   if (gsi3pk !== undefined) signal.gsi3pk = gsi3pk;
 

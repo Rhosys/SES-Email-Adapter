@@ -595,7 +595,8 @@ export interface SignalBase {
   // Inbound (SES) signals: "ses-{sesMessageId}" — enables O(1) dedup lookup.
   // User/system signals: same as `id` (the sgn- prefixed ID).
   signalLookupId: string;
-  threadId?: string | null; // Null while the signal is quarantined/blocked and pending user action — it belongs to no thread
+  /** `null` while the signal belongs to no thread (quarantined, blocked, a delivery failure): always written explicitly, never omitted. */
+  threadId: string | null;
   gsi3pk?: string;       // GSI3 key for In-Reply-To lookup (ACCT#{accountId}#MSGID#{msgId})
   accountId: string;
   source: SignalSource;

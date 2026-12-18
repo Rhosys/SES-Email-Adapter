@@ -24,6 +24,7 @@ function makeSignal(overrides: { status?: Signal["status"]; sendInitiatedAt?: st
   return {
     id: "sgn-test",
     signalLookupId: "sgn-test",
+    threadId: null,
     accountId: "acct-1",
     source: "user",
     type: "email",

@@ -12,6 +12,7 @@ import { HandlerRegistry } from "../../src/workflow/registry.js";
 const stubSignal: Signal = {
   id: "sgn-test-001",
   signalLookupId: "sgn-test-001",
+  threadId: null,
   accountId: "acc-1",
   source: "email",
   type: "email",
