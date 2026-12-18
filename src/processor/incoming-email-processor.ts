@@ -1447,11 +1447,14 @@ export class IncomingEmailProcessor {
     })();
 
     // Tier 1.5: In-Reply-To GSI3 lookup
+    let inReplyToMessageId: string | null = null;
+    let inReplyToSignalId: string | null = null;
     const tier15Promise = (async (): Promise<Thread | null> => {
       const inReplyToHeader = parsed.headers["in-reply-to"];
       if (!inReplyToHeader) return null;
       const firstMsgId = extractFirstInReplyTo(inReplyToHeader);
       if (!firstMsgId) return null;
+      inReplyToMessageId = firstMsgId;
       const lookupKey = buildSignalGsi3pk(accountId, firstMsgId);
       const signalResult = await this.threadDb.findSignalByEmailMessageId(lookupKey);
       if (signalResult.isErr()) {
@@ -1460,6 +1463,7 @@ export class IncomingEmailProcessor {
       }
       const foundSignal = signalResult.value;
       if (!foundSignal || !foundSignal.threadId) return null;
+      inReplyToSignalId = foundSignal.id;
       const threadResult = await this.threadDb.getThread(accountId, foundSignal.threadId);
       if (threadResult.isErr()) {
         this.logger.warn("In-Reply-To thread fetch failed — treating as miss.", { code: "processor.in_reply_to.thread_fetch_error", accountId, compositeMailMessageId: msg.compositeMailMessageId, error: threadResult.error, msg, receiveCount, opts });
@@ -1481,6 +1485,12 @@ export class IncomingEmailProcessor {
 
     const [tier1Thread, tier15Thread, tier2Thread] = await Promise.all([tier1Promise, tier15Promise, tier2Promise]);
 
+    // The inbound signal's id is resolved before the thread shell so a brand-new thread can derive
+    // its id from it (see deriveThreadIdFromSignalId) — making thread creation idempotent across
+    // reprocess retries. On reprocess forceSignalId carries the original id; otherwise mint one now
+    // and reuse it for buildSignal below so the thread id and signal id stay in lockstep.
+    const inboundSignalId = opts?.forceSignalId ?? generateId("sgn-");
+
     // Discrepancy detection — log when multiple tiers produce different results
     const matchedThreads = [
       ...(tier1Thread ? [{ tier: "groupingKey" as const, threadId: tier1Thread.id }] : []),
@@ -1489,14 +1499,23 @@ export class IncomingEmailProcessor {
     ];
     const uniqueThreadIds = new Set(matchedThreads.map(m => m.threadId));
     if (uniqueThreadIds.size > 1) {
-      this.logger.track("Thread match discrepancy — multiple tiers returned different threads.", {
+      const selectedTier = tier1Thread ? "groupingKey" : tier15Thread ? "inReplyTo" : "similarity";
+      const describeTier = (label: string, thread: Thread | null, why: string): string =>
+        thread ? `${label} -> thread ${thread.id} "${thread.subject}" (${why})` : `${label} -> no match`;
+      const tierDescriptions = [
+        describeTier("groupingKey", tier1Thread, `grouping key "${groupingKey}" matched the thread's grouping key`),
+        describeTier("inReplyTo", tier15Thread, `In-Reply-To "${inReplyToMessageId}" is the message id of signal ${inReplyToSignalId} on this thread`),
+        describeTier("similarity", tier2Thread, "nearest embedding for this recipient above the similarity threshold with a compatible sender organization"),
+      ].join("; ");
+      this.logger.track(`Thread match discrepancy — multiple tiers returned different threads for signal ${inboundSignalId} (${classificationOutput.workflow} email "${parsed.subject}" from ${parsed.from.address}). ${tierDescriptions}. Selected tier by priority: ${selectedTier}.`, {
         code: "processor.thread_match_discrepancy",
         accountId,
         compositeMailMessageId: msg.compositeMailMessageId,
         tier1ThreadId: tier1Thread?.id ?? null,
         tier15ThreadId: tier15Thread?.id ?? null,
         tier2ThreadId: tier2Thread?.id ?? null,
-        selectedTier: tier1Thread ? "groupingKey" : tier15Thread ? "inReplyTo" : "similarity",
+        selectedTier,
+        signalId: inboundSignalId,
         msg,
         receiveCount,
         opts,
@@ -1509,12 +1528,6 @@ export class IncomingEmailProcessor {
       tier1Thread ? "groupingKey" : tier15Thread ? "inReplyTo" : tier2Thread ? "similarity" : "none";
 
     const isMatchedThread = matchedThread !== null;
-
-    // The inbound signal's id is resolved before the thread shell so a brand-new thread can derive
-    // its id from it (see deriveThreadIdFromSignalId) — making thread creation idempotent across
-    // reprocess retries. On reprocess forceSignalId carries the original id; otherwise mint one now
-    // and reuse it for buildSignal below so the thread id and signal id stay in lockstep.
-    const inboundSignalId = opts?.forceSignalId ?? generateId("sgn-");
 
     // 7. Build thread shell (lastSignalAt applied after rules — archive outcome suppresses it on existing threads)
     let thread: Thread;
