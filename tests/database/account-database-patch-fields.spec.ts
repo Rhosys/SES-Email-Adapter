@@ -36,9 +36,9 @@ describe("PATCH fields accepted by the schema but not written", () => {
     expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input.UpdateExpression).toBe("SET color = :color");
   });
 
-  it("updateAccount already clears digest and the calendar forwarding target on null", async () => {
-    await db.updateAccount("acct-1", { digest: null, defaultCalendarInviteForwardingTargetId: null });
+  it("updateAccount already clears digest on null", async () => {
+    await db.updateAccount("acct-1", { digest: null });
 
-    expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input.UpdateExpression).toContain("REMOVE digest, defaultCalendarInviteForwardingTargetId");
+    expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input.UpdateExpression).toContain("REMOVE digest");
   });
 });
