@@ -260,6 +260,7 @@ interface ProcessingOutcome {
   quarantine: boolean;
   quarantineHidden: boolean;  // true → quarantine_hidden status; false → quarantine_visible
   approveSender: boolean;
+  approveSignal: boolean;
   archive: boolean;
   urgency?: ThreadUrgency;
   suppressNotification: boolean;
@@ -294,6 +295,7 @@ function emptyOutcome(): ProcessingOutcome {
     quarantine: false,
     quarantineHidden: false,
     approveSender: false,
+    approveSignal: false,
     archive: false,
     suppressNotification: false,
     forwardAddresses: [],
@@ -391,6 +393,7 @@ function deriveOutcome(matchedRules: MatchedRuleResult[]): ProcessingOutcome {
           if (!statusSet) { outcome.archive = true; statusSet = true; }
           break;
         case "approve_sender":        outcome.approveSender = true; break;
+        case "approve_signal":        outcome.approveSignal = true; break;
         case "suppress_notification": outcome.suppressNotification = true; break;
         case "set_urgency":           if (!urgencySet && action.value) { outcome.urgency = action.value as ThreadUrgency; urgencySet = true; } break;
         case "assign_label":          if (action.value) outcome.additionalLabels.push(action.value); break;
@@ -1601,10 +1604,10 @@ export class IncomingEmailProcessor {
     }
 
     // Fallback: if no rule set a status and this sender is not approved, apply the unknown-sender
-    // policy. An approved sender (stored allow record, or an approve_sender rule) is never subject
-    // to the alias or account policy.
+    // policy. An approved sender (stored allow record, or an approve_sender rule) or an approved
+    // email (an approve_signal rule) is never subject to the alias or account policy.
     const hasStatusOutcome = outcome.blockDisposition !== null || outcome.quarantine || outcome.archive;
-    const senderApproved = effectiveAliasSenderConfig?.policy === "allow" || outcome.approveSender;
+    const senderApproved = effectiveAliasSenderConfig?.policy === "allow" || outcome.approveSender || outcome.approveSignal;
     if (!hasStatusOutcome && !opts?.skipAllMatchedRuleStatusActions && !senderApproved) {
       switch (effectiveFilterMode) {
         case "block_hidden":       outcome.blockDisposition = "block_hidden"; break;
@@ -1654,8 +1657,8 @@ export class IncomingEmailProcessor {
       return ok(undefined);
     }
 
-    // approveSender overrides quarantine — SR-01 (auto-approve on matched conversation) fires before SR-03/SR-04
-    if (outcome.quarantine && !outcome.approveSender) {
+    // approveSender/approveSignal override quarantine — SR-01 (auto-approve on matched conversation) fires before SR-03/SR-04
+    if (outcome.quarantine && !outcome.approveSender && !outcome.approveSignal) {
       const quarantineStatus = outcome.quarantineHidden ? "quarantine_hidden" : "quarantine_visible";
       const quarantineBase = buildSignal({ status: quarantineStatus, ...buildArgs, ...spamRetentionArgs }, this.logger);
       const quarantinedSignal: Signal = { ...quarantineBase, data: { ...quarantineBase.data, matchedRules } };

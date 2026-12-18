@@ -53,12 +53,16 @@ async function evaluateSr01(opts: { workflow?: Workflow; emailLabels: string[]; 
  * SR-01 lets a person the account has never approved join a conversation the user is already
  * having. Example: the user emails someone new (or someone new is CC'd), and that person replies.
  * The reply's sender has no sender record, so the alias's unknown sender policy would quarantine
- * it; but the reply is part of an existing thread, so SR-01 approves the sender instead and the
- * reply reaches the inbox like the rest of the conversation.
+ * it; but the reply is part of an existing thread, so SR-01 approves the reply instead and it
+ * reaches the inbox like the rest of the conversation.
  */
 describe("SR-01 auto-approve sender on matched conversation", () => {
   it("approves an unapproved sender who replies in a conversation the user already has", async () => {
     expect((await evaluateSr01({ emailLabels: ["system:sender:untrusted"] })).matched).toBe(true);
+  });
+
+  it("approves only the reply with approve_signal, not the sender with approve_sender, because joining one conversation is no reason to let that person's future emails on new threads skip review", () => {
+    expect(sr01.actions).toEqual([{ type: "approve_signal" }]);
   });
 
   it("does nothing for an already-approved sender, even if an earlier email left the thread marked untrusted, because there is nothing left to approve", async () => {

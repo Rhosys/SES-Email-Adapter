@@ -1820,6 +1820,43 @@ describe("processInbound — sender trust is decided by this message's sender, n
   });
 });
 
+// approve_sender approves the sender: it writes an allow sender record, so every later email from
+// them skips the unknown sender policy too. approve_signal approves only this email: SR-01 lets a
+// new person's reply into a conversation the user already has, which says nothing about the next
+// email that person sends on a new thread.
+describe("processInbound — approve_signal approves only this email", () => {
+  it.each([
+    { policy: "quarantine_visible" as const },
+    { policy: "block_hidden" as const },
+  ])("an email a rule approves with approve_signal reaches the inbox even though the alias policy is $policy, because an approved email is not subject to the unknown sender policy", async ({ policy }) => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: policy })));
+    useRules(h, [{ rule: makeRule("r-approve-signal", [{ type: "approve_signal" }]), matched: true }]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+  });
+
+  it("approve_signal writes no sender record, so the sender's next email on a new thread is still held by the unknown sender policy", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    useRules(h, [{ rule: makeRule("r-approve-signal", [{ type: "approve_signal" }]), matched: true }]);
+    await run(h);
+    expect(h.accountDb.saveSender).not.toHaveBeenCalled();
+  });
+
+  it("approve_signal overrides a rule quarantine the same way approve_sender does, because SR-01 runs before the quarantine system rules", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    useRules(h, [
+      { rule: makeRule("r-approve-signal", [{ type: "approve_signal" }]), matched: true },
+      { rule: makeRule("r-q", [{ type: "quarantine_visible" }]), matched: true },
+    ]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+    expect(h.accountDb.saveSender).not.toHaveBeenCalled();
+  });
+});
+
 // ===========================================================================
 // 11. Active persistence — thread write then signal write
 // ===========================================================================
