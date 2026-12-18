@@ -2081,6 +2081,46 @@ describe("processInbound — active post-save steps", () => {
     expect(params.assets).toEqual([expect.objectContaining({ type: "qr_code", label: "Pickup", rawValue: "QR-123", s3Key: "content/qr.png", sourceSignalId: signal.id })]);
   });
 
+  // Sanitizer assets are kept only on a resource. When no resource is derived they are dropped, so
+  // the drop is tracked with the exact reason. A 2FA QR code's rawValue is the TOTP secret, so the
+  // log carries only its scheme, length and sha256, never the value itself.
+  describe("assets extracted but no resource derived", () => {
+    const totpQr = { type: "qr_code" as const, label: "2FA", rawValue: "otpauth://totp/acme?secret=JBSWY3DPEHPK3PXP", s3Key: "content/qr.png" };
+
+    it("tracks that the workflow never produces a resource and redacts the asset's rawValue", async () => {
+      const h = makeHarness();
+      h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ assets: [totpQr] }) }));
+      await run(h);
+      const tracked = h.logger.calls.find(c => c.context?.["code"] === "processor.assets_without_resource");
+      expect(tracked?.method).toBe("track");
+      expect(tracked?.message).toBe('Assets extracted but no resource derived: workflow "conversation" never produces a resource.');
+      expect(tracked?.context).toMatchObject({
+        workflow: "conversation",
+        reason: { kind: "workflow_never_produces_resource", workflow: "conversation" },
+        assets: [{ type: "qr_code", label: "2FA", s3Key: "content/qr.png", rawValue: { scheme: "otpauth:", length: totpQr.rawValue.length, sha256: "e1825015e37bae02ad2fe829c521ef0cbeaa3434991db26d0c66da73a4d68ba1" } }],
+      });
+      expect(JSON.stringify(tracked?.context)).not.toContain("JBSWY3DPEHPK3PXP");
+    });
+
+    it("tracks the missing fields when the workflow produces resources but this email lacks them", async () => {
+      const h = makeHarness();
+      const classification = packageClassification();
+      h.classifier.classify.mockResolvedValue(ok({ ...classification, workflowData: { workflow: "package", packageType: "shipping", retailer: "Shop", estimatedDelivery: "2024-02-01", estimatedDeliveryInstant: "2024-02-01T12:00:00Z" } }));
+      h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ assets: [{ type: "qr_code", label: "Pickup", rawValue: "QR-123" }] }) }));
+      await run(h);
+      const tracked = h.logger.calls.find(c => c.context?.["code"] === "processor.assets_without_resource");
+      expect(tracked?.message).toBe('Assets extracted but no resource derived: workflow "package" is missing orderNumber.');
+      expect(tracked?.context).toMatchObject({ reason: { kind: "missing_fields", workflow: "package", fields: ["orderNumber"] } });
+      expect(h.resourceDb.saveResource).not.toHaveBeenCalled();
+    });
+
+    it("tracks nothing when no assets were extracted, because nothing was dropped", async () => {
+      const h = makeHarness();
+      await run(h);
+      expect(logCodes(h, "track")).not.toContain("processor.assets_without_resource");
+    });
+  });
+
   it("logs an ERROR and continues when the resource upsert fails", async () => {
     const h = makeHarness();
     h.classifier.classify.mockResolvedValue(ok(packageClassification()));

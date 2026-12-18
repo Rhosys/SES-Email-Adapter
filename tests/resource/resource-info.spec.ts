@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { ok, err } from "neverthrow";
 import { deriveResourceInfo } from "../../src/resource/resource-info.js";
 import type { WorkflowData } from "../../src/types/index.js";
 
@@ -10,6 +11,10 @@ import type { WorkflowData } from "../../src/types/index.js";
  * These tests therefore supply both the display string and its Instant sibling, exactly
  * as the coercer would have stored them. The display -> instant conversion itself is
  * frozen separately in display-to-instant.spec.ts.
+ *
+ * When no resource is derived, the error names the exact reason, so an email whose sanitizer
+ * extracted assets (a QR code, a ticket) that were then dropped can be traced to the field the
+ * classifier did not produce.
  */
 
 describe("deriveResourceInfo", () => {
@@ -19,7 +24,7 @@ describe("deriveResourceInfo", () => {
         workflow: "package", packageType: "shipping", retailer: "Amazon",
         orderNumber: "123-456", estimatedDelivery: "2024-01-20T00:00:00Z", estimatedDeliveryInstant: "2024-01-20T00:00:00.000Z",
       });
-      expect(info).toEqual({ expectedResolutionDate: "2024-01-20T00:00:00.000Z", displayDate: "2024-01-20T00:00:00Z", resourceKey: "123-456", assets: [] });
+      expect(info).toEqual(ok({ expectedResolutionDate: "2024-01-20T00:00:00.000Z", displayDate: "2024-01-20T00:00:00Z", resourceKey: "123-456", assets: [] }));
     });
 
     it("returns the same shape regardless of packageType — completion is never inferred here", () => {
@@ -28,26 +33,26 @@ describe("deriveResourceInfo", () => {
           workflow: "package", packageType, retailer: "Amazon",
           orderNumber: "123-456", estimatedDelivery: "2024-01-20T00:00:00Z", estimatedDeliveryInstant: "2024-01-20T00:00:00.000Z",
         });
-        expect(info).toEqual({ expectedResolutionDate: "2024-01-20T00:00:00.000Z", displayDate: "2024-01-20T00:00:00Z", resourceKey: "123-456", assets: [] });
+        expect(info).toEqual(ok({ expectedResolutionDate: "2024-01-20T00:00:00.000Z", displayDate: "2024-01-20T00:00:00Z", resourceKey: "123-456", assets: [] }));
       }
     });
 
-    it("returns null when estimatedDelivery is missing", () => {
+    it("names estimatedDelivery and its instant as missing when estimatedDelivery is missing", () => {
       expect(deriveResourceInfo("package", {
         workflow: "package", packageType: "shipping", retailer: "Amazon", orderNumber: "123-456",
-      })).toBeNull();
+      })).toEqual(err({ kind: "missing_fields", workflow: "package", fields: ["estimatedDelivery", "estimatedDeliveryInstant"] }));
     });
 
-    it("returns null when orderNumber is missing", () => {
+    it("names orderNumber as missing when orderNumber is missing", () => {
       expect(deriveResourceInfo("package", {
         workflow: "package", packageType: "shipping", retailer: "Amazon", estimatedDelivery: "2024-01-20T00:00:00Z", estimatedDeliveryInstant: "2024-01-20T00:00:00.000Z",
-      })).toBeNull();
+      })).toEqual(err({ kind: "missing_fields", workflow: "package", fields: ["orderNumber"] }));
     });
 
-    it("returns null when the instant sibling is absent (unparseable date upstream)", () => {
+    it("names the instant sibling as missing when it is absent (unparseable date upstream)", () => {
       expect(deriveResourceInfo("package", {
         workflow: "package", packageType: "shipping", retailer: "Amazon", orderNumber: "123-456", estimatedDelivery: "not-a-date",
-      })).toBeNull();
+      })).toEqual(err({ kind: "missing_fields", workflow: "package", fields: ["estimatedDeliveryInstant"] }));
     });
   });
 
@@ -58,7 +63,7 @@ describe("deriveResourceInfo", () => {
         departureDate: "2024-02-01T00:00:00Z", departureDateInstant: "2024-02-01T00:00:00.000Z",
         returnDate: "2024-02-10T00:00:00Z", returnDateInstant: "2024-02-10T00:00:00.000Z", flightNumber: "UA123",
       });
-      expect(info).toEqual({ expectedResolutionDate: "2024-02-10T00:00:00.000Z", displayDate: "2024-02-10T00:00:00Z", resourceKey: "UA123", assets: [] });
+      expect(info).toEqual(ok({ expectedResolutionDate: "2024-02-10T00:00:00.000Z", displayDate: "2024-02-10T00:00:00Z", resourceKey: "UA123", assets: [] }));
     });
 
     it("falls back to departureDate and confirmationNumber when returnDate/flightNumber absent", () => {
@@ -66,17 +71,18 @@ describe("deriveResourceInfo", () => {
         workflow: "travel", travelType: "hotel", provider: "Marriott",
         departureDate: "2024-02-01T00:00:00Z", departureDateInstant: "2024-02-01T00:00:00.000Z", confirmationNumber: "CONF-1",
       });
-      expect(info).toEqual({ expectedResolutionDate: "2024-02-01T00:00:00.000Z", displayDate: "2024-02-01T00:00:00Z", resourceKey: "CONF-1", assets: [] });
+      expect(info).toEqual(ok({ expectedResolutionDate: "2024-02-01T00:00:00.000Z", displayDate: "2024-02-01T00:00:00Z", resourceKey: "CONF-1", assets: [] }));
     });
 
-    it("returns null when neither date nor key is present", () => {
-      expect(deriveResourceInfo("travel", { workflow: "travel", travelType: "flight", provider: "United" })).toBeNull();
+    it("names the date, its instant and the key as missing when neither date nor key is present", () => {
+      expect(deriveResourceInfo("travel", { workflow: "travel", travelType: "flight", provider: "United" }))
+        .toEqual(err({ kind: "missing_fields", workflow: "travel", fields: ["returnDate or departureDate", "departureDateInstant", "flightNumber or confirmationNumber"] }));
     });
 
-    it("returns null when the resolved date has no instant sibling", () => {
+    it("names the resolved date's instant as missing when it has no instant sibling", () => {
       expect(deriveResourceInfo("travel", {
         workflow: "travel", travelType: "flight", provider: "United", returnDate: "not-a-date", flightNumber: "UA123",
-      })).toBeNull();
+      })).toEqual(err({ kind: "missing_fields", workflow: "travel", fields: ["returnDateInstant"] }));
     });
   });
 
@@ -86,19 +92,21 @@ describe("deriveResourceInfo", () => {
         const info = deriveResourceInfo("payments", {
           workflow: "payments", paymentType, vendor: "AWS", date: "2024-01-15", dueDate: "2024-03-01T00:00:00Z", dueDateInstant: "2024-03-01T00:00:00.000Z", invoiceNumber: "INV-1",
         });
-        expect(info).toEqual({ expectedResolutionDate: "2024-03-01T00:00:00.000Z", displayDate: "2024-03-01T00:00:00Z", resourceKey: "INV-1", assets: [] });
+        expect(info).toEqual(ok({ expectedResolutionDate: "2024-03-01T00:00:00.000Z", displayDate: "2024-03-01T00:00:00Z", resourceKey: "INV-1", assets: [] }));
       }
     });
 
-    it("returns null when dueDate or invoiceNumber is missing", () => {
-      expect(deriveResourceInfo("payments", { workflow: "payments", paymentType: "invoice", vendor: "AWS", date: "2024-01-15", invoiceNumber: "INV-1" })).toBeNull();
-      expect(deriveResourceInfo("payments", { workflow: "payments", paymentType: "invoice", vendor: "AWS", date: "2024-01-15", dueDate: "2024-03-01T00:00:00Z", dueDateInstant: "2024-03-01T00:00:00.000Z" })).toBeNull();
+    it("names dueDate or invoiceNumber as missing when either is missing", () => {
+      expect(deriveResourceInfo("payments", { workflow: "payments", paymentType: "invoice", vendor: "AWS", date: "2024-01-15", invoiceNumber: "INV-1" }))
+        .toEqual(err({ kind: "missing_fields", workflow: "payments", fields: ["dueDate", "dueDateInstant"] }));
+      expect(deriveResourceInfo("payments", { workflow: "payments", paymentType: "invoice", vendor: "AWS", date: "2024-01-15", dueDate: "2024-03-01T00:00:00Z", dueDateInstant: "2024-03-01T00:00:00.000Z" }))
+        .toEqual(err({ kind: "missing_fields", workflow: "payments", fields: ["invoiceNumber"] }));
     });
 
-    it("returns null when dueDate has no instant sibling", () => {
+    it("names dueDateInstant as missing when dueDate has no instant sibling", () => {
       expect(deriveResourceInfo("payments", {
         workflow: "payments", paymentType: "invoice", vendor: "AWS", date: "2024-01-15", dueDate: "not-a-date", invoiceNumber: "INV-1",
-      })).toBeNull();
+      })).toEqual(err({ kind: "missing_fields", workflow: "payments", fields: ["dueDateInstant"] }));
     });
   });
 
@@ -108,18 +116,20 @@ describe("deriveResourceInfo", () => {
         workflow: "healthcare", eventType: "appointment_reminder", provider: "Dr. Smith",
         appointmentDate: "2024-04-01T00:00:00Z", appointmentDateInstant: "2024-04-01T00:00:00.000Z", requiresAction: false,
       });
-      expect(info).toEqual({ expectedResolutionDate: "2024-04-01T00:00:00.000Z", displayDate: "2024-04-01T00:00:00Z", resourceKey: "Dr. Smith", assets: [] });
+      expect(info).toEqual(ok({ expectedResolutionDate: "2024-04-01T00:00:00.000Z", displayDate: "2024-04-01T00:00:00Z", resourceKey: "Dr. Smith", assets: [] }));
     });
 
-    it("returns null when appointmentDate or provider is missing", () => {
-      expect(deriveResourceInfo("healthcare", { workflow: "healthcare", eventType: "appointment_reminder", requiresAction: false, appointmentDate: "2024-04-01T00:00:00Z", appointmentDateInstant: "2024-04-01T00:00:00.000Z" })).toBeNull();
-      expect(deriveResourceInfo("healthcare", { workflow: "healthcare", eventType: "appointment_reminder", requiresAction: false, provider: "Dr. Smith" })).toBeNull();
+    it("names appointmentDate or provider as missing when either is missing", () => {
+      expect(deriveResourceInfo("healthcare", { workflow: "healthcare", eventType: "appointment_reminder", requiresAction: false, appointmentDate: "2024-04-01T00:00:00Z", appointmentDateInstant: "2024-04-01T00:00:00.000Z" }))
+        .toEqual(err({ kind: "missing_fields", workflow: "healthcare", fields: ["provider"] }));
+      expect(deriveResourceInfo("healthcare", { workflow: "healthcare", eventType: "appointment_reminder", requiresAction: false, provider: "Dr. Smith" }))
+        .toEqual(err({ kind: "missing_fields", workflow: "healthcare", fields: ["appointmentDate", "appointmentDateInstant"] }));
     });
 
-    it("returns null when appointmentDate has no instant sibling", () => {
+    it("names appointmentDateInstant as missing when appointmentDate has no instant sibling", () => {
       expect(deriveResourceInfo("healthcare", {
         workflow: "healthcare", eventType: "appointment_reminder", provider: "Dr. Smith", appointmentDate: "not-a-date", requiresAction: false,
-      })).toBeNull();
+      })).toEqual(err({ kind: "missing_fields", workflow: "healthcare", fields: ["appointmentDateInstant"] }));
     });
   });
 
@@ -129,19 +139,19 @@ describe("deriveResourceInfo", () => {
         workflow: "job", jobType: "interview_request", company: "Acme", role: "Engineer",
         interviewDate: "2024-05-01T00:00:00Z", interviewDateInstant: "2024-05-01T00:00:00.000Z", applicationStatus: "interview",
       });
-      expect(info).toEqual({ expectedResolutionDate: "2024-05-01T00:00:00.000Z", displayDate: "2024-05-01T00:00:00Z", resourceKey: "Acme:Engineer", assets: [] });
+      expect(info).toEqual(ok({ expectedResolutionDate: "2024-05-01T00:00:00.000Z", displayDate: "2024-05-01T00:00:00Z", resourceKey: "Acme:Engineer", assets: [] }));
     });
 
-    it("returns null when company or role is missing", () => {
+    it("names company as missing when company is missing", () => {
       expect(deriveResourceInfo("job", {
         workflow: "job", jobType: "interview_request", role: "Engineer", interviewDate: "2024-05-01T00:00:00Z", interviewDateInstant: "2024-05-01T00:00:00.000Z",
-      })).toBeNull();
+      })).toEqual(err({ kind: "missing_fields", workflow: "job", fields: ["company"] }));
     });
 
-    it("returns null when interviewDate has no instant sibling", () => {
+    it("names interviewDateInstant as missing when interviewDate has no instant sibling", () => {
       expect(deriveResourceInfo("job", {
         workflow: "job", jobType: "interview_request", company: "Acme", role: "Engineer", interviewDate: "not-a-date",
-      })).toBeNull();
+      })).toEqual(err({ kind: "missing_fields", workflow: "job", fields: ["interviewDateInstant"] }));
     });
   });
 
@@ -151,7 +161,7 @@ describe("deriveResourceInfo", () => {
         workflow: "events", eventType: "reminder", eventName: "Concert",
         eventStartDatetime: "2024-06-01T20:00:00Z", eventStartDatetimeInstant: "2024-06-01T20:00:00.000Z", ticketReference: "TIX-1",
       });
-      expect(info).toEqual({ expectedResolutionDate: "2024-06-01T20:00:00.000Z", displayDate: "2024-06-01T20:00:00Z", resourceKey: "TIX-1", assets: [], title: "Concert" });
+      expect(info).toEqual(ok({ expectedResolutionDate: "2024-06-01T20:00:00.000Z", displayDate: "2024-06-01T20:00:00Z", resourceKey: "TIX-1", assets: [], title: "Concert" }));
     });
 
     it("falls back to eventName when ticketReference is absent", () => {
@@ -159,7 +169,7 @@ describe("deriveResourceInfo", () => {
         workflow: "events", eventType: "reminder", eventName: "Concert",
         eventStartDatetime: "2024-06-01T20:00:00Z", eventStartDatetimeInstant: "2024-06-01T20:00:00.000Z",
       });
-      expect(info).toEqual({ expectedResolutionDate: "2024-06-01T20:00:00.000Z", displayDate: "2024-06-01T20:00:00Z", resourceKey: "Concert", assets: [], title: "Concert" });
+      expect(info).toEqual(ok({ expectedResolutionDate: "2024-06-01T20:00:00.000Z", displayDate: "2024-06-01T20:00:00Z", resourceKey: "Concert", assets: [], title: "Concert" }));
     });
 
     it("passes description through when present", () => {
@@ -167,17 +177,18 @@ describe("deriveResourceInfo", () => {
         workflow: "events", eventType: "reminder", eventName: "Concert", description: "An evening of live jazz.",
         eventStartDatetime: "2024-06-01T20:00:00Z", eventStartDatetimeInstant: "2024-06-01T20:00:00.000Z", ticketReference: "TIX-1",
       });
-      expect(info).toEqual({ expectedResolutionDate: "2024-06-01T20:00:00.000Z", displayDate: "2024-06-01T20:00:00Z", resourceKey: "TIX-1", assets: [], title: "Concert", description: "An evening of live jazz." });
+      expect(info).toEqual(ok({ expectedResolutionDate: "2024-06-01T20:00:00.000Z", displayDate: "2024-06-01T20:00:00Z", resourceKey: "TIX-1", assets: [], title: "Concert", description: "An evening of live jazz." }));
     });
 
-    it("returns null when eventStartDatetime is missing", () => {
-      expect(deriveResourceInfo("events", { workflow: "events", eventType: "reminder", eventName: "Concert" })).toBeNull();
+    it("names the start and its instant as missing when eventStartDatetime is missing", () => {
+      expect(deriveResourceInfo("events", { workflow: "events", eventType: "reminder", eventName: "Concert" }))
+        .toEqual(err({ kind: "missing_fields", workflow: "events", fields: ["eventStartDatetime or eventDate", "eventDateInstant"] }));
     });
 
-    it("returns null when eventStartDatetime has no instant sibling", () => {
+    it("names eventStartDatetimeInstant as missing when eventStartDatetime has no instant sibling", () => {
       expect(deriveResourceInfo("events", {
         workflow: "events", eventType: "reminder", eventName: "Concert", eventStartDatetime: "not-a-date",
-      })).toBeNull();
+      })).toEqual(err({ kind: "missing_fields", workflow: "events", fields: ["eventStartDatetimeInstant"] }));
     });
 
     it("falls back to eventDate (date-only) when eventStartDatetime is absent — save-the-date", () => {
@@ -185,7 +196,7 @@ describe("deriveResourceInfo", () => {
         workflow: "events", eventType: "save_the_date", eventName: "Red Hat Summit Zurich",
         eventDate: "2027-02-03", eventDateInstant: "2027-02-02T23:00:00.000Z",
       });
-      expect(info).toEqual({ expectedResolutionDate: "2027-02-02T23:00:00.000Z", displayDate: "2027-02-03", resourceKey: "Red Hat Summit Zurich", assets: [], title: "Red Hat Summit Zurich" });
+      expect(info).toEqual(ok({ expectedResolutionDate: "2027-02-02T23:00:00.000Z", displayDate: "2027-02-03", resourceKey: "Red Hat Summit Zurich", assets: [], title: "Red Hat Summit Zurich" }));
     });
 
     it("prefers eventStartDatetime over eventDate when both are present", () => {
@@ -194,13 +205,13 @@ describe("deriveResourceInfo", () => {
         eventDate: "2027-02-03", eventDateInstant: "2027-02-02T23:00:00.000Z",
         eventStartDatetime: "2027-02-03T20:00", eventStartDatetimeInstant: "2027-02-03T19:00:00.000Z",
       });
-      expect(info).toEqual({ expectedResolutionDate: "2027-02-03T19:00:00.000Z", displayDate: "2027-02-03T20:00", resourceKey: "TIX-9", assets: [], title: "Concert" });
+      expect(info).toEqual(ok({ expectedResolutionDate: "2027-02-03T19:00:00.000Z", displayDate: "2027-02-03T20:00", resourceKey: "TIX-9", assets: [], title: "Concert" }));
     });
 
-    it("returns null when only eventDate is present but its instant sibling is missing", () => {
+    it("names eventDateInstant as missing when only eventDate is present but its instant sibling is missing", () => {
       expect(deriveResourceInfo("events", {
         workflow: "events", eventType: "save_the_date", eventName: "Concert", eventDate: "not-a-date",
-      })).toBeNull();
+      })).toEqual(err({ kind: "missing_fields", workflow: "events", fields: ["eventDateInstant"] }));
     });
 
     it("resolves on the date-only end of a multi-day event and exposes displayDateEnd", () => {
@@ -209,12 +220,12 @@ describe("deriveResourceInfo", () => {
         eventDate: "2027-09-28", eventDateInstant: "2027-09-27T22:00:00.000Z",
         eventEndDate: "2027-10-03", eventEndDateInstant: "2027-10-02T22:00:00.000Z",
       });
-      expect(info).toEqual({
+      expect(info).toEqual(ok({
         expectedResolutionDate: "2027-10-02T22:00:00.000Z",
         displayDate: "2027-09-28",
         displayDateEnd: "2027-10-03",
         resourceKey: "DevConf", assets: [], title: "DevConf",
-      });
+      }));
     });
 
     it("prefers eventEndDatetime over eventEndDate for the resolution instant and display end", () => {
@@ -224,12 +235,12 @@ describe("deriveResourceInfo", () => {
         eventEndDate: "2027-10-03", eventEndDateInstant: "2027-10-02T22:00:00.000Z",
         eventEndDatetime: "2027-10-03T17:00", eventEndDatetimeInstant: "2027-10-03T15:00:00.000Z",
       });
-      expect(info).toEqual({
+      expect(info).toEqual(ok({
         expectedResolutionDate: "2027-10-03T15:00:00.000Z",
         displayDate: "2027-09-28T09:00",
         displayDateEnd: "2027-10-03T17:00",
         resourceKey: "TIX-2", assets: [], title: "Summit",
-      });
+      }));
     });
 
     it("omits displayDateEnd and resolves on the start when the event has no end", () => {
@@ -237,11 +248,11 @@ describe("deriveResourceInfo", () => {
         workflow: "events", eventType: "reminder", eventName: "Concert", ticketReference: "TIX-3",
         eventStartDatetime: "2027-06-01T20:00", eventStartDatetimeInstant: "2027-06-01T18:00:00.000Z",
       });
-      expect(info).toEqual({
+      expect(info).toEqual(ok({
         expectedResolutionDate: "2027-06-01T18:00:00.000Z",
         displayDate: "2027-06-01T20:00",
         resourceKey: "TIX-3", assets: [], title: "Concert",
-      });
+      }));
     });
   });
 
@@ -250,20 +261,18 @@ describe("deriveResourceInfo", () => {
       const info = deriveResourceInfo("package", {
         workflow: "package", packageType: "shipping", retailer: "Amazon",
         orderNumber: "ORD-1", estimatedDelivery: "2027-03-15T14:00+02:00", estimatedDeliveryInstant: "2027-03-15T12:00:00.000Z",
-      });
-      expect(info).not.toBeNull();
-      expect(info!.expectedResolutionDate).toBe("2027-03-15T12:00:00.000Z");
-      expect(info!.displayDate).toBe("2027-03-15T14:00+02:00");
+      })._unsafeUnwrap();
+      expect(info.expectedResolutionDate).toBe("2027-03-15T12:00:00.000Z");
+      expect(info.displayDate).toBe("2027-03-15T14:00+02:00");
     });
 
     it("date-only display with its stored midnight-in-tz instant", () => {
       const info = deriveResourceInfo("package", {
         workflow: "package", packageType: "shipping", retailer: "Amazon",
         orderNumber: "ORD-3", estimatedDelivery: "2027-03-15", estimatedDeliveryInstant: "2027-03-14T23:00:00.000Z",
-      });
-      expect(info).not.toBeNull();
-      expect(info!.expectedResolutionDate).toBe("2027-03-14T23:00:00.000Z");
-      expect(info!.displayDate).toBe("2027-03-15");
+      })._unsafeUnwrap();
+      expect(info.expectedResolutionDate).toBe("2027-03-14T23:00:00.000Z");
+      expect(info.displayDate).toBe("2027-03-15");
     });
   });
 
@@ -274,27 +283,32 @@ describe("deriveResourceInfo", () => {
       const info = deriveResourceInfo("notice", {
         ...base, requiresAction: true, actionDeadline: "2026-11-06T05:30", actionDeadlineInstant: "2026-11-06T05:30:00.000Z",
       });
-      expect(info).toEqual({
+      expect(info).toEqual(ok({
         expectedResolutionDate: "2026-11-06T05:30:00.000Z", displayDate: "2026-11-06T05:30",
         resourceKey: "2026-11-06T05:30:00.000Z", assets: [],
-      });
+      }));
     });
 
     it.each([
       ["no action required", { requiresAction: false, actionDeadline: "2026-11-06", actionDeadlineInstant: "2026-11-06T00:00:00.000Z" }],
       ["requiresAction missing", { actionDeadline: "2026-11-06", actionDeadlineInstant: "2026-11-06T00:00:00.000Z" }],
-      ["no deadline", { requiresAction: true }],
-      ["unparseable deadline (no instant)", { requiresAction: true, actionDeadline: "soon" }],
-    ])("returns null when %s", (_label, extra) => {
-      expect(deriveResourceInfo("notice", { ...base, ...extra } as WorkflowData)).toBeNull();
+    ])("reports that no action is required when %s, because only a required action becomes a resource", (_label, extra) => {
+      expect(deriveResourceInfo("notice", { ...base, ...extra } as WorkflowData)).toEqual(err({ kind: "no_action_required", workflow: "notice" }));
+    });
+
+    it.each([
+      ["no deadline", { requiresAction: true }, ["actionDeadline", "actionDeadlineInstant"]],
+      ["unparseable deadline (no instant)", { requiresAction: true, actionDeadline: "soon" }, ["actionDeadlineInstant"]],
+    ])("names the missing deadline fields when %s", (_label, extra, fields) => {
+      expect(deriveResourceInfo("notice", { ...base, ...extra } as WorkflowData)).toEqual(err({ kind: "missing_fields", workflow: "notice", fields }));
     });
   });
 
   describe("non-resource workflows", () => {
     it.each(["auth", "conversation", "crm", "content", "onboarding", "support", "healthcheck", "test", "unspecified"] as const)(
-      "returns null for workflow %s",
+      "reports that workflow %s never produces a resource",
       (workflow) => {
-        expect(deriveResourceInfo(workflow, { workflow } as unknown as WorkflowData)).toBeNull();
+        expect(deriveResourceInfo(workflow, { workflow } as unknown as WorkflowData)).toEqual(err({ kind: "workflow_never_produces_resource", workflow }));
       },
     );
   });

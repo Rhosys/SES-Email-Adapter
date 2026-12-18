@@ -144,7 +144,7 @@ TDD suite written as correct behaviour before any change: multiple emails for on
 
 - **Decided (user)** — The resource upsert stays after `saveSignal`. It is not the most critical step: a failure logs ERROR `processor.resource_save_failed` and continues, with no retry. A redelivery that resumes past the signal save does not re-run it.
 - **Decided** — Assets are not persisted on the signal.
-- **Decided** — When assets were extracted but no resource was derived, log TRACK `processor.assets_without_resource`. Title states the exact reason (`workflow "X" never produces a resource` / `workflow "X" is missing <fields>`). Context: signal, thread, msg, receiveCount, opts, workflow, workflowData, missing fields, assets with `rawValue` redacted (scheme/prefix + length + sha256) — a 2FA QR `rawValue` is the TOTP secret. `deriveResourceInfo` returns the missing reason instead of bare `null`.
+- **Decided** — When assets were extracted but no resource was derived, log TRACK `processor.assets_without_resource`. Title states the exact reason (`workflow "X" never produces a resource` / `workflow "X" is missing <fields>`). Context: signal, thread, msg, receiveCount, opts, workflow, workflowData, missing fields, assets with `rawValue` redacted (scheme/prefix + length + sha256) — a 2FA QR `rawValue` is the TOTP secret. `deriveResourceInfo` returns the missing reason instead of bare `null`. Done: `deriveResourceInfo` returns `Result<ResourceInfo, NoResourceReason>` (`workflow_never_produces_resource`, `missing_fields`, `no_action_required`).
 
 ## 4. Existing problems found by the characterization suite
 

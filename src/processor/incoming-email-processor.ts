@@ -1,6 +1,7 @@
 import type { EmailContentStore, ContentStore } from "../content-store.js";
 import type { Address } from "../email/address.js";
 import { DateTime } from "luxon";
+import { createHash } from "node:crypto";
 import { generateId } from "../utils/id.js";
 import type { Logger } from "../logger.js";
 import type { Result } from "neverthrow";
@@ -1796,8 +1797,21 @@ export class IncomingEmailProcessor {
 
     // Resource upsert — best-effort, derived read-model only. A failure here must not
     // fail the signal ingest or trigger an SQS retry (unlike the thread/signal saves above).
-    const resourceInfo = deriveResourceInfo(signal.data.workflow, signal.data.workflowData);
-    if (resourceInfo) {
+    const resourceInfoResult = deriveResourceInfo(signal.data.workflow, signal.data.workflowData);
+    if (resourceInfoResult.isErr() && sanitizerAssets.length > 0) {
+      const reason = resourceInfoResult.error;
+      const reasonText = reason.kind === "workflow_never_produces_resource" ? `workflow "${reason.workflow}" never produces a resource`
+        : reason.kind === "missing_fields" ? `workflow "${reason.workflow}" is missing ${reason.fields.join(", ")}`
+        : `workflow "${reason.workflow}" requires no action`;
+      // A 2FA QR code's rawValue is the TOTP secret, so only its scheme, length and hash are logged.
+      const assets = sanitizerAssets.map(a => ({
+        type: a.type, label: a.label, ...(a.s3Key ? { s3Key: a.s3Key } : {}),
+        rawValue: { scheme: URL.canParse(a.rawValue) ? new URL(a.rawValue).protocol : null, length: a.rawValue.length, sha256: createHash("sha256").update(a.rawValue).digest("hex") },
+      }));
+      this.logger.track(`Assets extracted but no resource derived: ${reasonText}.`, { code: "processor.assets_without_resource", signal, thread, msg, receiveCount, opts, workflow: signal.data.workflow, workflowData: signal.data.workflowData, reason, assets });
+    }
+    if (resourceInfoResult.isOk()) {
+      const resourceInfo = resourceInfoResult.value;
       const extractedAssets: import("../types/index.js").ResourceAsset[] = sanitizerAssets.map(a => ({
         type: a.type, label: a.label, rawValue: a.rawValue, sourceSignalId: signal.id,
         extractedAt: new Date().toISOString(),
