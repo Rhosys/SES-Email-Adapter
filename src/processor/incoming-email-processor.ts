@@ -165,6 +165,15 @@ const SYSTEM_SIGNAL_RETENTION: RetentionDuration = "P90D";
 // user did not choose to keep it, so it is held only long enough for review/appeal, then expires.
 const SPAM_QUARANTINE_RETENTION: RetentionDuration = "P3M";
 
+const UNCLASSIFIED_BLOCKED_SENDER: ClassificationOutput = {
+  workflow: "notice",
+  workflowData: { workflow: "notice", noticeType: "other", provider: "", requiresAction: false },
+  tags: [],
+  summary: "",
+  labels: [],
+  actions: [],
+};
+
 export interface InboundSignalMessage {
   /**
    * Optional sanity-check value. The pipeline always re-derives the owning accountId
@@ -1282,40 +1291,22 @@ export class IncomingEmailProcessor {
 
     if (effectiveAliasSenderConfig && effectiveAliasSenderConfig.policy !== "allow") {
       const blockStatus = effectiveAliasSenderConfig.policy; // block_hidden | block_reject | report_violation
-      const now = DateTime.utc().toISO()!;
-      const signalId = generateId("sgn-");
-      const signal: Signal<InboundEmailSignalData> = {
-        id: signalId,
-        signalLookupId: msg.compositeMailMessageId,
-        threadId: null,
-        accountId,
+      // An explicitly blocked sender is never classified (no Bedrock call), so the signal carries a
+      // placeholder classification. Blocked mail is held only for review/appeal, never for the
+      // account's (possibly infinite) retention; saveSignal derives the ttl from this duration.
+      const signal = buildSignal({
         status: blockStatus,
-        source: "email",
-        type: "email",
-        labels: [],
-        createdAt: now,
-        // Blocked/quarantined mail is never subject to the account's (possibly infinite) retention —
-        // the user did not choose to keep it, so it is held only long enough for review/appeal.
-        // saveSignal derives the ttl from this duration.
+        accountId,
+        compositeMailMessageId: msg.compositeMailMessageId,
+        recipientAddress,
+        parsed,
+        classification: UNCLASSIFIED_BLOCKED_SENDER,
+        s3Key,
+        receivedAt: timestamp,
+        now: DateTime.utc().toISO()!,
         retentionDuration: SPAM_QUARANTINE_RETENTION,
         ...(gsi3pk !== undefined ? { gsi3pk } : {}),
-        data: {
-          s3Key,
-          recipientAddress,
-          receivedAt: timestamp,
-          from: parsed.from,
-          to: parsed.to,
-          cc: parsed.cc,
-          subject: parsed.subject,
-          attachments: parsed.attachments,
-          headers: parsed.headers,
-          workflow: "notice",
-          workflowData: { workflow: "notice", noticeType: "other", provider: "", requiresAction: false } as const,
-          actions: [],
-          tags: [],
-          summary: "",
-        },
-      };
+      }, this.logger);
       const saveResult = await this.threadDb.saveSignal(signal);
       if (saveResult.isErr()) return err(saveResult.error);
       this.logger.track(`Blocked email — sender explicitly blocked for this alias (pre-classify fast path). ${recipientAddress}`, { code: "processor.sender_block_early", signal, alias: recipientAddress, sender: parsed.from.address, senderETLD1, policy: blockStatus, msg, receiveCount, opts });
@@ -1538,30 +1529,6 @@ export class IncomingEmailProcessor {
 
     // 8. Assign system labels and merge classifier labels
     const effectiveFilterMode = resolveUnknownSenderPolicy(aliasConfig, filtering ?? null);
-
-    // Explicit sender block — if the sender has been explicitly blocked for this alias, short-circuit
-    // (post-classify path: preserves classification data on blocked signal for audit/review)
-    if (effectiveAliasSenderConfig && effectiveAliasSenderConfig.policy !== "allow") {
-      const blockStatus = effectiveAliasSenderConfig.policy; // block_hidden | block_reject | report_violation
-      // Blocked mail is never subject to the account's (possibly infinite) retention — held only for
-      // review/appeal. saveSignal derives the ttl from this duration.
-      const blockedSignal = buildSignal({ status: blockStatus, accountId, compositeMailMessageId: msg.compositeMailMessageId, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: SPAM_QUARANTINE_RETENTION }, this.logger);
-      const saveResult = await this.threadDb.saveSignal(blockedSignal);
-      if (saveResult.isErr()) return err(saveResult.error);
-      this.logger.track(`Blocked email — sender explicitly blocked for this alias ${recipientAddress}`, { code: "processor.sender_block", signal: blockedSignal, thread, alias: recipientAddress, sender: parsed.from.address, senderETLD1, policy: blockStatus, msg, receiveCount, opts });
-      const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, blockStatus);
-      if (repResult.isErr()) {
-        this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal: blockedSignal, thread, error: repResult.error, msg, receiveCount, opts });
-      }
-      const senderBlockCat = statusToMetric(blockStatus);
-      if (senderBlockCat) {
-        const statsResult = await this.accountDb.incrementStatMetric(accountId, senderBlockCat, 1, idempotencyKey);
-        if (statsResult.isErr()) {
-          this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal: blockedSignal, thread, error: statsResult.error, msg, receiveCount, opts });
-        }
-      }
-      return ok(undefined);
-    }
 
     const systemLabels = assignSystemLabels({
       workflow: classificationOutput.workflow,

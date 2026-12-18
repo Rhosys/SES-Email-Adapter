@@ -989,6 +989,29 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
     expectNoIngestBeyondSave(h);
   });
 
+  it("a blocked sender's signal keeps the body, Reply-To, send time and unsubscribe link, with the placeholder classification", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({
+      htmlBody: '<p>Hi</p><a href="https://sender.org/unsubscribe">unsubscribe</a>',
+      replyTo: { address: "replies@sender.org" },
+      sentAt: "2026-01-01T09:00:00.000Z",
+      headers: { "message-id": "<origin-001@sender.org>", "list-unsubscribe": "<https://sender.org/unsubscribe>" },
+    }) }));
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_hidden")));
+
+    await run(h);
+
+    expect(onlySavedEmailSignal(h).data).toMatchObject({
+      htmlBody: '<p>Hi</p><a href="https://sender.org/unsubscribe">unsubscribe</a>',
+      replyTo: { address: "replies@sender.org" },
+      sentAt: "2026-01-01T09:00:00.000Z",
+      unsubscribe: expect.objectContaining({ url: "https://sender.org/unsubscribe" }),
+      workflow: "notice",
+      workflowData: { workflow: "notice", noticeType: "other", provider: "", requiresAction: false },
+      actions: [], tags: [], summary: "",
+    });
+  });
+
   it("omits gsi3pk on the blocked signal when the message has no Message-ID header", async () => {
     const h = makeHarness();
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: {} }) }));
