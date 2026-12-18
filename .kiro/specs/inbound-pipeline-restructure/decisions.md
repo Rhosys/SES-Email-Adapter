@@ -166,7 +166,7 @@ TDD suite written as correct behaviour before any change: multiple emails for on
    6. **Rule outcomes are never persisted to the stored sender config.** `approve_sender` becomes per-message (exempts this message from the unknown-sender policy, stores nothing).
    - Unchanged: rule-set statuses still apply to approved senders; `approve_sender` still overrides rule-set quarantine (existing `outcome.quarantine && !outcome.approveSender` check); explicitly blocked senders never reach this code. Existing `allow` records written by past rule matches stay.
    - User rules checking `thread.labels` for this label keep working but see accumulated thread history.
-   - Done (1, 2, 3, 5): `d60534b`. 4 struck. Open: 6 (origin unverified, needs the user's confirmation).
+   - Done (1, 2, 3, 5): `d60534b`. 4 struck. 6 replaced by 4.6.2 (`approve_signal`).
 3. **Decided** — A `set_urgency` rule never updates a matched thread's urgency. Deliberate since `b881f91` ("existing arcs are never mutated for urgency; arc.urgency is user-settable via the API after creation"), but the active side-effect notify (`:724`) uses `thread.urgency`, so a rule's urgency has no effect on the push for a message on a matched thread, while the quarantine notify (`:1680`) uses the rule's urgency. Changes:
    1. **Escalate upward only.** When a rule set an urgency (`outcome.urgency`) that ranks higher than the matched thread's (`thread.urgency ?? "normal"`), raise the thread to it. Never lower it; an urgency inherited from the thread (no rule) never changes it. Rank: `critical > high > normal > low > silent`. The existing matched-thread field delta (`fields.urgency` when it differs) carries the write.
    2. **Active notify uses the signal's urgency.** `processSideEffect` notifies with `signal.data.urgency ?? "normal"` (already `rule ?? thread ?? "normal"`), matching the quarantine path.
@@ -182,6 +182,10 @@ TDD suite written as correct behaviour before any change: multiple emails for on
    2. The fallback gate counts only block/quarantine: `hasStatusOutcome = outcome.blockDisposition !== null || outcome.quarantine`. An unapproved sender gets the policy even when an archive rule matched.
    3. `outcome.archive` is applied only on the active path (thread `status: "archived"`), as today; the block/quarantine branches ignore it.
    4. Quarantine approval (`skipAllMatchedRuleStatusActions`) still clears `archive` — approval surfaces the message (unchanged).
+6. **Decided (user)** — One rule action list. Every action is valid for system rules, user rules, the API and the site, and every place reuses `RULE_ACTION_TYPES` (backend `src/types/index.ts`, site copy in `src/types/server.ts`). Changes are additions of missing entries or migrations of wrong ones; nothing is removed.
+   1. **Exception: `pong`.** `pong` is valid, but only for SR rules. It is in `RULE_ACTION_TYPES`; the API (`schemas.ts`, `requests.ts`) rejects it and the site editor does not offer it.
+   2. **`approve_signal` (new).** Exempts only this email from the unknown-sender policy and stores nothing. SR-01 uses `approve_signal`. `approve_sender` keeps writing the `allow` sender record. Replaces 4.2 part 6.
+   - Done: backend API schemas reuse `RULE_ACTION_TYPES` (`a10cacf`); site tables keyed on `RULE_ACTION_TYPES` (`c61c171`, which wrongly removed `pong` from the site; to be restored per 1).
 
 ## 5. Refactor plan
 
