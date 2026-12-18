@@ -1355,19 +1355,46 @@ describe("processInbound — thread matching", () => {
     expect(h.threadDb.createThread).toHaveBeenCalledTimes(1);
   });
 
+  // Product decision: an In-Reply-To match names the exact message being answered, so it is
+  // authoritative and beats the derived grouping key and the similarity guess. The grouping key in
+  // turn beats similarity. The lowest-numbered tier that matched wins.
   it.each([
-    { label: "grouping key beats In-Reply-To and similarity", gk: "thr-a", irt: "thr-b", sim: "thr-c", expected: "thr-a" },
+    { label: "In-Reply-To beats grouping key and similarity", gk: "thr-a", irt: "thr-b", sim: "thr-c", expected: "thr-b" },
+    { label: "In-Reply-To beats grouping key", gk: "thr-a", irt: "thr-b", sim: null, expected: "thr-b" },
     { label: "In-Reply-To beats similarity", gk: null, irt: "thr-b", sim: "thr-c", expected: "thr-b" },
-  ])("selects by tier priority: $label, and tracks the discrepancy", async ({ gk, irt, sim, expected }) => {
+    { label: "grouping key beats similarity", gk: "thr-a", irt: null, sim: "thr-c", expected: "thr-a" },
+  ])("selects by tier priority: $label", async ({ gk, irt, sim, expected }) => {
     const h = makeHarness();
     h.classifier.classify.mockResolvedValue(ok(notice()));
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-4@remote.org>" } }) }));
     h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(gk ? makeThread({ id: gk }) : null));
-    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-p", signalLookupId: "ses-p", threadId: irt, accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" }));
-    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: irt })));
-    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: sim })));
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok(irt ? { id: "sgn-p", signalLookupId: "ses-p", threadId: irt, accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" } : null));
+    if (irt) h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: irt })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(sim ? makeThread({ id: sim }) : null));
     await run(h);
     expect(onlySavedEmailSignal(h).threadId).toBe(expected);
+  });
+
+  it("does not track a discrepancy when In-Reply-To wins, even if the other tiers disagree with it", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(notice()));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-5@remote.org>" } }) }));
+    h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(makeThread({ id: "thr-a" })));
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-p", signalLookupId: "ses-p", threadId: "thr-b", accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" }));
+    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-b" })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-c" })));
+    await run(h);
+    expect(onlySavedEmailSignal(h).threadId).toBe("thr-b");
+    expect(logCodes(h)).not.toContain("processor.thread_match_discrepancy");
+  });
+
+  it("tracks a discrepancy when In-Reply-To misses and grouping key and similarity disagree", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(notice()));
+    h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(makeThread({ id: "thr-a" })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-c" })));
+    await run(h);
+    expect(onlySavedEmailSignal(h).threadId).toBe("thr-a");
     expect(logCodes(h, "track")).toContain("processor.thread_match_discrepancy");
   });
 
