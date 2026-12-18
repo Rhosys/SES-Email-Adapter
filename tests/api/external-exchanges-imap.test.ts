@@ -261,10 +261,12 @@ describe("External Exchanges IMAP API", () => {
     it.each([
       { field: "host", imapConfig: { host: null } },
       { field: "tlsConfig", imapConfig: { tlsConfig: "STARTTLS" } },
-    ])("an invalid imapConfig.$field: reports the status the IMAP branch's ZodError produces", async ({ imapConfig }) => {
+    ])("an invalid imapConfig.$field is rejected with 400 and never reaches the adapter", async ({ imapConfig }) => {
       const res = await req(app, "PATCH", `${A}/external-exchanges/emx_abc123xyz`, { body: { imapConfig } });
 
-      expect(res.status).toBe(500);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ errorCode: "INVALID_REQUEST" });
+      expect(imapAdapter.activate).not.toHaveBeenCalled();
     });
   });
 

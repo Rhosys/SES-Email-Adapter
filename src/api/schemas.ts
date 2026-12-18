@@ -67,6 +67,8 @@ export const ErrorCode = z.enum([
   "INVALID_CONDITION",
   "INVALID_EMAIL",
   "INVALID_RECIPIENT_DOMAIN",
+  // Request body failed schema validation; also what zParse returns for every route.
+  "INVALID_REQUEST",
   "INVALID_STATUS",
   "INVALID_STATUS_TRANSITION",
   "INVALID_TOKEN",
