@@ -8,6 +8,8 @@ Safety net: `tests/processor/process-inbound.characterization.spec.ts` (commit `
 
 - **Decided** — Every change is test-first: write unit tests for the **correct** behaviour (not the current behaviour), confirm they fail, then change code until they pass. `npm test` must pass before each commit.
 - **Decided** — Each item is reviewed and approved individually before moving to the next.
+- Never switch existing behaviour without asking the user first. "Decided" entries in this file
+  are written by the agent and are not permission to change existing code.
 
 ---
 
@@ -140,12 +142,9 @@ TDD suite written as correct behaviour before any change: multiple emails for on
 
 ## 3. Sanitizer assets and resources
 
-- **Decided** — The resource upsert moves before `saveSignal` (after the thread write; `inboundSignalId` and `thread.id` are known). A redelivery that re-runs ingest re-writes it.
-- **Decided** — Duplicate assets from re-runs are acceptable (`list_append`; resources are cleaned up).
-- **Decided** — Resource save failure stays non-fatal, as today: log ERROR `processor.resource_save_failed` and continue to save the signal.
+- **Decided (user)** — The resource upsert stays after `saveSignal`. It is not the most critical step: a failure logs ERROR `processor.resource_save_failed` and continues, with no retry. A redelivery that resumes past the signal save does not re-run it.
 - **Decided** — Assets are not persisted on the signal.
 - **Decided** — When assets were extracted but no resource was derived, log TRACK `processor.assets_without_resource`. Title states the exact reason (`workflow "X" never produces a resource` / `workflow "X" is missing <fields>`). Context: signal, thread, msg, receiveCount, opts, workflow, workflowData, missing fields, assets with `rawValue` redacted (scheme/prefix + length + sha256) — a 2FA QR `rawValue` is the TOTP secret. `deriveResourceInfo` returns the missing reason instead of bare `null`.
-- **Current bug (fixed by the move)** — Today the resource is never retried: a failed write is logged and acknowledged; any failure after the signal save resumes via the retry branch, which skips resource, stats, and calendar.
 
 ## 4. Existing problems found by the characterization suite
 
