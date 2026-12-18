@@ -1740,7 +1740,7 @@ describe("processInbound — unknown-sender fallback", () => {
     expect(h.threadDb.createThread).not.toHaveBeenCalled();
   });
 
-  it("an explicitly allowed sender goes active even when the matched thread carries a stale system:sender:untrusted label", async () => {
+  it("an approved sender's reply reaches the inbox even though the thread is still marked untrusted from their first, pre-approval email, because the user's approval of the sender decides", async () => {
     const h = makeHarness();
     h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
     h.accountDb.getSender.mockResolvedValue(ok(makeSender("allow")));
@@ -1752,8 +1752,10 @@ describe("processInbound — unknown-sender fallback", () => {
   });
 });
 
+// A thread keeps the labels of every email it ever received and never drops one, so it cannot say
+// whether the sender of THIS email is approved. Only the sender record of this email's sender can.
 describe("processInbound — sender trust is decided by this message's sender, not the thread", () => {
-  it("an unapproved sender is quarantined on a matched thread that has no untrusted label", async () => {
+  it("an unapproved sender is still quarantined when they write on a thread that is not marked untrusted, so moving the check off the thread lets no one through", async () => {
     const h = makeHarness();
     h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
     h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-clean", labels: [] })));
@@ -1761,14 +1763,14 @@ describe("processInbound — sender trust is decided by this message's sender, n
     expect(onlySavedEmailSignal(h).status).toBe("quarantine_visible");
   });
 
-  it("an unapproved sender's signal carries system:sender:untrusted on its own labels", async () => {
+  it("an unapproved sender's email is itself labelled system:sender:untrusted, so rules such as SR-01 can see that this email's sender is unapproved", async () => {
     const h = makeHarness();
     h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
     await run(h);
     expect(onlySavedEmailSignal(h).labels).toContain("system:sender:untrusted");
   });
 
-  it("an allowed sender's signal has no system:sender:untrusted label, even on a thread that has one", async () => {
+  it("an approved sender's email is not labelled untrusted even when its thread is, because the label describes this email's sender and is not copied from the thread", async () => {
     const h = makeHarness();
     h.accountDb.getSender.mockResolvedValue(ok(makeSender("allow")));
     h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-stale", labels: ["system:sender:untrusted"] })));
@@ -1776,7 +1778,7 @@ describe("processInbound — sender trust is decided by this message's sender, n
     expect(onlySavedEmailSignal(h).labels).not.toContain("system:sender:untrusted");
   });
 
-  it("an approve_sender rule overrides a policy block, the same way it overrides a policy quarantine", async () => {
+  it("an email whose sender a rule approves reaches the inbox even when the alias blocks unknown senders, because an approved sender is never subject to the alias's unknown sender policy, whether that policy blocks or quarantines", async () => {
     const h = makeHarness();
     h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "block_hidden" })));
     useRules(h, [{ rule: makeRule("r-approve", [{ type: "approve_sender" }]), matched: true }]);
