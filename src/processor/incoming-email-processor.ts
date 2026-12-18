@@ -355,7 +355,7 @@ async function applyRules(
     // If a prior rule already set the status and this rule's only contribution is a
     // redundant status change (no labels, no workflow, no other side-effect actions),
     // treat it as unmatched — don't pollute matchedRules with noise.
-    const statusAlreadySet = matchedRules.some((r) => r.statusChange);
+    const statusAlreadySet = matchedRules.some((r) => r.statusChange && r.statusChange !== "archived");
     if (statusAlreadySet && statusChange && labelsAdded.length === 0) {
       const STATUS_ACTION_TYPES = new Set(["block_reject", "block_hidden", "quarantine_hidden", "quarantine_visible", "archive"]);
       const hasNonStatusAction = actions.some((a) => !STATUS_ACTION_TYPES.has(a.type));
@@ -389,9 +389,7 @@ function deriveOutcome(matchedRules: MatchedRuleResult[]): ProcessingOutcome {
         case "quarantine_hidden":
           if (!statusSet) { outcome.quarantine = true; outcome.quarantineHidden = true; statusSet = true; }
           break;
-        case "archive":
-          if (!statusSet) { outcome.archive = true; statusSet = true; }
-          break;
+        case "archive":               outcome.archive = true; break;
         case "approve_sender":        outcome.approveSender = true; break;
         case "approve_signal":        outcome.approveSignal = true; break;
         case "suppress_notification": outcome.suppressNotification = true; break;
@@ -1606,7 +1604,7 @@ export class IncomingEmailProcessor {
     // Fallback: if no rule set a status and this sender is not approved, apply the unknown-sender
     // policy. An approved sender (stored allow record, or an approve_sender rule) or an approved
     // email (an approve_signal rule) is never subject to the alias or account policy.
-    const hasStatusOutcome = outcome.blockDisposition !== null || outcome.quarantine || outcome.archive;
+    const hasStatusOutcome = outcome.blockDisposition !== null || outcome.quarantine;
     const senderApproved = effectiveAliasSenderConfig?.policy === "allow" || outcome.approveSender || outcome.approveSignal;
     if (!hasStatusOutcome && !opts?.skipAllMatchedRuleStatusActions && !senderApproved) {
       switch (effectiveFilterMode) {

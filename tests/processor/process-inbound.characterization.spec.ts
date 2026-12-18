@@ -1857,6 +1857,52 @@ describe("processInbound — approve_signal approves only this email", () => {
   });
 });
 
+// An archive rule files mail the user wants kept out of the inbox. Only mail that would reach the
+// inbox may be archived: blocked or quarantined mail is never archived, because the user has to
+// deal with it first.
+describe("processInbound — an archive rule never lets an unapproved sender through", () => {
+  it("an unapproved sender's email that an archive rule matches is still quarantined by the alias's unknown sender policy, because archiving is not approving the sender", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    useRules(h, [{ rule: makeRule("r-archive", [{ type: "archive" }]), matched: true }]);
+    await run(h);
+    const signal = onlySavedEmailSignal(h);
+    expect(signal.status).toBe("quarantine_visible");
+    expect(signal.data.matchedRules?.map(r => r.ruleId)).toContain("SR-00");
+    expect(h.threadDb.createThread).not.toHaveBeenCalled();
+  });
+
+  it("a quarantine rule that matches after an archive rule still quarantines the email, because the archive rule does not decide whether the email reaches the inbox", async () => {
+    const h = makeHarness();
+    useRules(h, [
+      { rule: makeRule("r-archive", [{ type: "archive" }]), matched: true },
+      { rule: makeRule("r-q", [{ type: "quarantine_visible" }]), matched: true },
+    ]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("quarantine_visible");
+    expect(h.threadDb.createThread).not.toHaveBeenCalled();
+  });
+
+  it("an approved sender's email that an archive rule matches is archived, because it would otherwise reach the inbox", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    h.accountDb.getSender.mockResolvedValue(ok(makeSender("allow")));
+    useRules(h, [{ rule: makeRule("r-archive", [{ type: "archive" }]), matched: true }]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+    expect(h.threadDb.createThread.mock.calls[0]![0].status).toBe("archived");
+  });
+
+  it("an email the user approves from quarantine is not archived by an archive rule, because approving it is the instruction to surface it", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    useRules(h, [{ rule: makeRule("r-archive", [{ type: "archive" }]), matched: true }]);
+    await run(h, makeMessage(), 1, { force: true, skipAllMatchedRuleStatusActions: true });
+    expect(onlySavedEmailSignal(h).status).toBe("active");
+    expect(h.threadDb.createThread.mock.calls[0]![0].status).toBe("active");
+  });
+});
+
 // ===========================================================================
 // 11. Active persistence — thread write then signal write
 // ===========================================================================

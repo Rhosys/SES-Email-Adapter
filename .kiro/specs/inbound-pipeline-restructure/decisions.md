@@ -182,6 +182,8 @@ TDD suite written as correct behaviour before any change: multiple emails for on
    2. The fallback gate counts only block/quarantine: `hasStatusOutcome = outcome.blockDisposition !== null || outcome.quarantine`. An unapproved sender gets the policy even when an archive rule matched.
    3. `outcome.archive` is applied only on the active path (thread `status: "archived"`), as today; the block/quarantine branches ignore it.
    4. Quarantine approval (`skipAllMatchedRuleStatusActions`) still clears `archive` — approval surfaces the message (unchanged).
+   5. `applyRules`: an earlier archive rule no longer counts as "status already set", so a later rule whose only action is a block/quarantine is kept in `matchedRules` and applies.
+   - Done (1–5). Pinned by `process-inbound.characterization.spec.ts` "an archive rule never lets an unapproved sender through".
 6. **Decided (user)** — One rule action list. Every action is valid for system rules, user rules, the API and the site, and every place reuses `RULE_ACTION_TYPES` (backend `src/types/index.ts`, site copy in `src/types/server.ts`). Changes are additions of missing entries or migrations of wrong ones; nothing is removed.
    1. **`pong` is not a rule action.** No rule has used it since `01c9a19` removed SR-15 and the action type; `shouldPong` in `processSideEffect` decides a pong. The site's `pong` entries (`RuleActionType`, `ACTION_META`, `ACTION_LABELS`, `ACTION_COLORS`, the `rule_user_4` mock) are stale and are migrated away. Pinned by `tests/api/rule-action-pong.spec.ts`.
    2. **`approve_signal` (new).** Exempts only this email from the unknown-sender policy and stores nothing. SR-01 uses `approve_signal`. `approve_sender` keeps writing the `allow` sender record. Replaces 4.2 part 6.
