@@ -1503,11 +1503,11 @@ export class IncomingEmailProcessor {
       const describeTier = (label: string, thread: Thread | null, why: string): string =>
         thread ? `${label} -> thread ${thread.id} "${thread.subject}" (${why})` : `${label} -> no match`;
       const tierDescriptions = [
-        describeTier("groupingKey", tier1Thread, `grouping key "${groupingKey}" matched the thread's grouping key`),
-        describeTier("inReplyTo", tier15Thread, `In-Reply-To "${inReplyToMessageId}" is the message id of signal ${inReplyToSignalId} on this thread`),
-        describeTier("similarity", tier2Thread, "nearest embedding for this recipient above the similarity threshold with a compatible sender organization"),
+        describeTier("Tier 1 groupingKey (deterministic key derived from workflow/recipient/sender)", tier1Thread, `grouping key "${groupingKey}" matched the thread's grouping key`),
+        describeTier("Tier 1.5 inReplyTo (the In-Reply-To header points at a message already on a thread)", tier15Thread, `In-Reply-To "${inReplyToMessageId}" is the message id of signal ${inReplyToSignalId} on this thread`),
+        describeTier("Tier 2 similarity (embedding nearest-neighbour for this recipient)", tier2Thread, "nearest embedding above the similarity threshold with a compatible sender organization"),
       ].join("; ");
-      this.logger.track(`Thread match discrepancy — multiple tiers returned different threads for signal ${inboundSignalId} (${classificationOutput.workflow} email "${parsed.subject}" from ${parsed.from.address}). ${tierDescriptions}. Selected tier by priority: ${selectedTier}.`, {
+      this.logger.track(`Thread match discrepancy — tiers disagree on which thread signal ${inboundSignalId} (${classificationOutput.workflow} email "${parsed.subject}" from ${parsed.from.address}) belongs to. ${tierDescriptions}. The lowest-numbered tier that matched wins (Tier 1 > Tier 1.5 > Tier 2), so the email was placed on the ${selectedTier} thread. Action: compare the thread subjects above and decide which thread is correct. If the chosen thread is wrong, the winning tier's rule needs fixing (e.g. a too-broad grouping key, or a reply header from a mailing list or forwarder that points at an unrelated thread); if the other tier's thread is right, the lower-numbered tier is mis-threading this sender. If the chosen thread is right, the lower tier (usually similarity) is matching loosely and can be ignored.`, {
         code: "processor.thread_match_discrepancy",
         accountId,
         compositeMailMessageId: msg.compositeMailMessageId,
