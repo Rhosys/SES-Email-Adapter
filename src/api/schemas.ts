@@ -1,5 +1,5 @@
 import { z } from "@hono/zod-openapi";
-import { AMBIGUOUS_DATE_FORMATS } from "../types/index.js";
+import { AMBIGUOUS_DATE_FORMATS, RULE_ACTION_TYPES } from "../types/index.js";
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -35,12 +35,7 @@ export const UnknownSenderPolicy = z.enum([
 
 export const SenderPolicy = z.enum(["allow", "block_hidden", "block_reject", "report_violation"]);
 
-export const RuleActionType = z.enum([
-  "assign_label", "assign_workflow", "archive", "forward",
-  "block_hidden", "block_reject", "quarantine_visible", "quarantine_hidden",
-  "set_urgency", "suppress_notification", "approve_sender",
-  "auto_draft", "forwardCalendarInvite",
-]);
+export const RuleActionType = z.enum(RULE_ACTION_TYPES);
 
 export const RuleStatus = z.enum(["enabled", "disabled"]);
 export const SortField = z.enum(["lastSignalAt", "createdAt"]);
