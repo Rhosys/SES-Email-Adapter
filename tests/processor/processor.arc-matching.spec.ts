@@ -53,7 +53,7 @@ vi.mock("../../src/embedding/cluster-registry.js", () => {
 
 
 // ---------------------------------------------------------------------------
-// Parallel arc matching — Tier 1 / Tier 1.5 / Tier 2 selection & discrepancy
+// Parallel arc matching — Tier 1 In-Reply-To / Tier 2 grouping key / Tier 3 similarity selection & discrepancy
 // **Validates: Requirements R3, R4, R7**
 // ---------------------------------------------------------------------------
 describe("Feature: in-reply-to-arc-threading, Parallel arc matching tier selection", () => {
@@ -233,9 +233,11 @@ describe("Feature: in-reply-to-arc-threading, Parallel arc matching tier selecti
   });
 
   // -------------------------------------------------------------------------
-  // 2. Tier 1 and Tier 1.5 disagree → TRACK logged, Tier 1 arc selected
+  // 2. In-Reply-To and grouping key disagree → In-Reply-To wins, no discrepancy log
+  // Product decision: In-Reply-To names the exact message being answered, so it is authoritative
+  // over the derived grouping key; other tiers disagreeing with it is expected, not a signal.
   // -------------------------------------------------------------------------
-  it("Tier 1 and Tier 1.5 disagree → TRACK logged, Tier 1 arc selected", async () => {
+  it("In-Reply-To and grouping key disagree → In-Reply-To arc selected, no discrepancy log", async () => {
     const threadDb = {
       ...makeThreadDbMock(),
       findThreadByGroupingKey: vi.fn().mockReturnValue(Promise.resolve(ok(TIER1_ARC))),
@@ -250,13 +252,40 @@ describe("Feature: in-reply-to-arc-threading, Parallel arc matching tier selecti
       auroraWriter: makeAuroraWriter(null),
     });
 
-    const result = await processor.processInbound(makeMessage("msg-tier1-vs-tier15"), 1);
+    const result = await processor.processInbound(makeMessage("msg-irt-vs-gk"), 1);
+    expect(result.isOk()).toBe(true);
+
+    const trackCalls = mockLogger.calls.filter(c => c.method === "track" && c.context?.code === "processor.thread_match_discrepancy");
+    expect(trackCalls).toHaveLength(0);
+
+    const matchLog = mockLogger.calls.find(c => c.context?.code === "processor.thread_matched");
+    expect(matchLog!.context!.threadId).toBe(TIER15_ARC.id);
+    expect(matchLog!.context!.matchMethod).toBe("inReplyTo");
+  });
+
+  // -------------------------------------------------------------------------
+  // 2b. No In-Reply-To; grouping key and similarity disagree → TRACK logged, grouping key wins
+  // -------------------------------------------------------------------------
+  it("no In-Reply-To match, grouping key and similarity disagree → TRACK logged, grouping key arc selected", async () => {
+    const threadDb = {
+      ...makeThreadDbMock(),
+      findThreadByGroupingKey: vi.fn().mockReturnValue(Promise.resolve(ok(TIER1_ARC))),
+    };
+
+    const processor = buildProcessor({
+      threadDb,
+      classifier: makeNoticeClassifier(),
+      contentSanitizer: makeContentSanitizer({ inReplyTo: null }),
+      threadMatcher: { findMatch: vi.fn().mockReturnValue(Promise.resolve(ok(TIER2_ARC))), upsertEmbedding: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), deleteEmbeddingsForThread: vi.fn().mockResolvedValue(ok(undefined)) } as ThreadMatcherPort,
+    });
+
+    const result = await processor.processInbound(makeMessage("msg-gk-vs-sim"), 1);
     expect(result.isOk()).toBe(true);
 
     const trackCalls = mockLogger.calls.filter(c => c.method === "track" && c.context?.code === "processor.thread_match_discrepancy");
     expect(trackCalls).toHaveLength(1);
-    expect(trackCalls[0]!.context!.tier1ThreadId).toBe(TIER1_ARC.id);
-    expect(trackCalls[0]!.context!.tier15ThreadId).toBe(TIER15_ARC.id);
+    expect(trackCalls[0]!.context!.groupingKeyThreadId).toBe(TIER1_ARC.id);
+    expect(trackCalls[0]!.context!.similarityThreadId).toBe(TIER2_ARC.id);
     expect(trackCalls[0]!.context!.selectedTier).toBe("groupingKey");
 
     const matchLog = mockLogger.calls.find(c => c.context?.code === "processor.thread_matched");

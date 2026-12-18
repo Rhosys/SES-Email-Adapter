@@ -1437,21 +1437,16 @@ export class IncomingEmailProcessor {
     this.logger.trackPoint("thread_matcher_values_generated");
     this.logger.trackPoint("thread_match_search");
 
-    // Tier 1: Grouping key lookup
-    const tier1Promise = (async (): Promise<Thread | null> => {
-      if (!groupingKey) return null;
-      this.logger.trackPoint("thread_matcher_grouping_key_lookup");
-      const gkResult = await this.threadDb.findThreadByGroupingKey(accountId, groupingKey);
-      if (gkResult.isErr()) return null;
-      return gkResult.value;
-    })();
-
-    // Tier 1.5: In-Reply-To GSI3 lookup
-    const tier15Promise = (async (): Promise<Thread | null> => {
+    // Tier 1: In-Reply-To GSI3 lookup — the email names the exact message it answers, so when that
+    // message is already on one of this account's threads, that thread wins over any derived guess.
+    // Held in an object so the closure's write is visible to the discrepancy log below.
+    const inReplyToLookup: { messageId: string | null } = { messageId: null };
+    const inReplyToPromise = (async (): Promise<Thread | null> => {
       const inReplyToHeader = parsed.headers["in-reply-to"];
       if (!inReplyToHeader) return null;
       const firstMsgId = extractFirstInReplyTo(inReplyToHeader);
       if (!firstMsgId) return null;
+      inReplyToLookup.messageId = firstMsgId;
       const lookupKey = buildSignalGsi3pk(accountId, firstMsgId);
       const signalResult = await this.threadDb.findSignalByEmailMessageId(lookupKey);
       if (signalResult.isErr()) {
@@ -1468,8 +1463,17 @@ export class IncomingEmailProcessor {
       return threadResult.value;
     })();
 
-    // Tier 2: Similarity search
-    const tier2Promise = (async (): Promise<Thread | null> => {
+    // Tier 2: Grouping key lookup — a coarse bucket (recipient + workflow + sender domain / order / ticket)
+    const groupingKeyPromise = (async (): Promise<Thread | null> => {
+      if (!groupingKey) return null;
+      this.logger.trackPoint("thread_matcher_grouping_key_lookup");
+      const gkResult = await this.threadDb.findThreadByGroupingKey(accountId, groupingKey);
+      if (gkResult.isErr()) return null;
+      return gkResult.value;
+    })();
+
+    // Tier 3: Similarity search
+    const similarityPromise = (async (): Promise<Thread | null> => {
       this.logger.trackPoint("thread_matcher_similarity_search");
       const matchResult = await this.threadMatcher.findMatch(accountId, recipientAddress, embedding, classificationOutput.senderOrganizationName);
       if (matchResult.isErr()) {
@@ -1479,42 +1483,38 @@ export class IncomingEmailProcessor {
       return matchResult.value;
     })();
 
-    const [tier1Thread, tier15Thread, tier2Thread] = await Promise.all([tier1Promise, tier15Promise, tier2Promise]);
-
-    // Discrepancy detection — log when multiple tiers produce different results
-    const matchedThreads = [
-      ...(tier1Thread ? [{ tier: "groupingKey" as const, threadId: tier1Thread.id }] : []),
-      ...(tier15Thread ? [{ tier: "inReplyTo" as const, threadId: tier15Thread.id }] : []),
-      ...(tier2Thread ? [{ tier: "similarity" as const, threadId: tier2Thread.id }] : []),
-    ];
-    const uniqueThreadIds = new Set(matchedThreads.map(m => m.threadId));
-    if (uniqueThreadIds.size > 1) {
-      this.logger.track("Thread match discrepancy — multiple tiers returned different threads.", {
-        code: "processor.thread_match_discrepancy",
-        accountId,
-        compositeMailMessageId: msg.compositeMailMessageId,
-        tier1ThreadId: tier1Thread?.id ?? null,
-        tier15ThreadId: tier15Thread?.id ?? null,
-        tier2ThreadId: tier2Thread?.id ?? null,
-        selectedTier: tier1Thread ? "groupingKey" : tier15Thread ? "inReplyTo" : "similarity",
-        msg,
-        receiveCount,
-        opts,
-      });
-    }
-
-    // Select by priority: Tier 1 > Tier 1.5 > Tier 2
-    const matchedThread = tier1Thread ?? tier15Thread ?? tier2Thread;
-    const matchMethod: "groupingKey" | "inReplyTo" | "similarity" | "none" =
-      tier1Thread ? "groupingKey" : tier15Thread ? "inReplyTo" : tier2Thread ? "similarity" : "none";
-
-    const isMatchedThread = matchedThread !== null;
+    const [inReplyToThread, groupingKeyThread, similarityThread] = await Promise.all([inReplyToPromise, groupingKeyPromise, similarityPromise]);
 
     // The inbound signal's id is resolved before the thread shell so a brand-new thread can derive
     // its id from it (see deriveThreadIdFromSignalId) — making thread creation idempotent across
     // reprocess retries. On reprocess forceSignalId carries the original id; otherwise mint one now
     // and reuse it for buildSignal below so the thread id and signal id stay in lockstep.
     const inboundSignalId = opts?.forceSignalId ?? generateId("sgn-");
+
+    // Select by priority: Tier 1 inReplyTo > Tier 2 groupingKey > Tier 3 similarity
+    const matchedThread = inReplyToThread ?? groupingKeyThread ?? similarityThread;
+    const matchMethod: "inReplyTo" | "groupingKey" | "similarity" | "none" =
+      inReplyToThread ? "inReplyTo" : groupingKeyThread ? "groupingKey" : similarityThread ? "similarity" : "none";
+
+    // Discrepancy detection — only when the heuristic tiers (groupingKey, similarity) decided and
+    // disagree. An In-Reply-To match is authoritative, so other tiers disagreeing with it is expected.
+    if (!inReplyToThread && groupingKeyThread && similarityThread && groupingKeyThread.id !== similarityThread.id) {
+      this.logger.track(`Thread match discrepancy — the grouping key and similarity tiers picked different threads for signal ${inboundSignalId} (${classificationOutput.workflow} email "${parsed.subject}" from ${parsed.from.address}). Tier 1 inReplyTo -> no match (${inReplyToLookup.messageId ? `In-Reply-To "${inReplyToLookup.messageId}" is not a message on any thread` : "no In-Reply-To header"}); Tier 2 groupingKey (key derived from recipient + workflow + sender domain / order / ticket) -> thread ${groupingKeyThread.id} "${groupingKeyThread.subject}" (grouping key "${groupingKey}"); Tier 3 similarity (nearest embedding for this recipient above the threshold with a compatible sender organization) -> thread ${similarityThread.id} "${similarityThread.subject}". The lowest-numbered tier that matched wins, so the email was placed on the groupingKey thread. Action: compare the two thread subjects and decide which is correct. If the groupingKey thread is wrong, the grouping key for the "${classificationOutput.workflow}" workflow is too broad for this sender. If it is right, similarity is matching loosely and can be ignored.`, {
+        code: "processor.thread_match_discrepancy",
+        accountId,
+        compositeMailMessageId: msg.compositeMailMessageId,
+        signalId: inboundSignalId,
+        groupingKey,
+        groupingKeyThreadId: groupingKeyThread.id,
+        similarityThreadId: similarityThread.id,
+        selectedTier: matchMethod,
+        msg,
+        receiveCount,
+        opts,
+      });
+    }
+
+    const isMatchedThread = matchedThread !== null;
 
     // 7. Build thread shell (lastSignalAt applied after rules — archive outcome suppresses it on existing threads)
     let thread: Thread;
