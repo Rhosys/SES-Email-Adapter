@@ -1337,9 +1337,6 @@ export class IncomingEmailProcessor {
       }, this.logger);
       const saveResult = await this.threadDb.saveSignal(signal);
       if (saveResult.isErr()) return err(saveResult.error);
-      if (!opts?.force && !opts?.forceSignalId && !isSystemAccount(accountId) && msg.dmarcVerdict === "PASS") {
-        await this.autoUnsubscribeBlockedSender(effectiveAliasSenderConfig, parsed.headers, signal);
-      }
       this.logger.warn(`Blocked email — sender explicitly blocked for this alias (pre-classify fast path). ${recipientAddress}`, { code: "processor.sender_block_early", signal, alias: recipientAddress, sender: parsed.from.address, senderETLD1, policy: blockStatus, msg, receiveCount, opts });
       return ok({ signal, thread: null, resourceAssets: [], calendarExtraction: null });
     }
@@ -1808,6 +1805,16 @@ export class IncomingEmailProcessor {
 
     // Reputation is keyed on the sender's domain; a DKIM/DMARC spoof block stores no sender, so it has none.
     const senderETLD1 = inbound ? getETLD1(inbound.data.from.address) : "";
+
+    const isBlocked = signal.status === "block_hidden" || signal.status === "block_reject" || signal.status === "report_violation";
+    if (inbound && isBlocked && senderETLD1 && !opts?.force && !opts?.forceSignalId && !isSystemAccount(accountId) && msg.dmarcVerdict === "PASS") {
+      const senderResult = await this.accountDb.getSender(accountId, inbound.data.recipientAddress, senderETLD1);
+      if (senderResult.isErr()) {
+        this.logger.warn("Failed to load the blocked sender's record — skipping auto-unsubscribe.", { code: "processor.sender_unsubscribe_lookup_failed", signal, error: senderResult.error, msg, receiveCount, opts });
+      }
+      const sender = senderResult.isOk() ? senderResult.value : null;
+      if (sender && sender.policy !== "allow") await this.autoUnsubscribeBlockedSender(sender, inbound.data.headers, inbound);
+    }
     if ((signal.status === "block_hidden" || signal.status === "block_reject" || signal.status === "report_violation" || signal.status === "quarantine_visible" || signal.status === "quarantine_hidden") && senderETLD1) {
       const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, signal.status);
       if (repResult.isErr()) {

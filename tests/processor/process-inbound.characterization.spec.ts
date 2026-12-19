@@ -1219,6 +1219,19 @@ describe("processInbound — blocked-sender auto-unsubscribe", () => {
     expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
     expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
   });
+
+  // Auto-unsubscribe reruns with every other post-save step. A redelivery of the email that first
+  // recorded unsubscribeSeenAt may then unsubscribe after one email instead of two; that only sends a
+  // one-click unsubscribe to a sender the user already blocked, so simplicity wins over guarding it.
+  it("re-runs on a redelivery of a saved blocked signal, reading the sender record and the stored headers", async () => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP });
+    const saved: Signal<InboundEmailSignalData> = { ...makeSavedSignal({ status: "block_reject" }), threadId: null, data: { ...makeSavedSignal().data, headers: ONE_CLICK_HEADERS } };
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(saved));
+    expect((await run(h, makeMessage(), 2)).isOk()).toBe(true);
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+    expect(sendOneClickUnsubscribe).toHaveBeenCalledWith(UNSUB_URL);
+    expect(h.accountDb.markSenderUnsubscribe).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "unsubscribedAt");
+  });
 });
 
 // ===========================================================================
