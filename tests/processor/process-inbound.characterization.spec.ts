@@ -1046,6 +1046,26 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
   });
 });
 
+// A blocked or quarantined email has nothing after its signal save that asks for a redelivery:
+// reputation, stats and the quarantine notification all warn and continue. So a redelivery that
+// finds such a signal saved can only follow a crash or timeout after the save.
+describe("processInbound — nothing after a blocked or quarantined signal's save fails the message", () => {
+  it.each([
+    { policy: "block_hidden" as const },
+    { policy: "quarantine_visible" as const },
+  ])("an email the alias policy sends to $policy is acknowledged even when reputation, stats and notify all fail after its save", async ({ policy }) => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: policy })));
+    h.processingDb.updateGlobalReputation.mockResolvedValue(err(dbError("reputation down")));
+    h.accountDb.incrementStatMetric.mockResolvedValue(err(dbError("stats down")));
+    h.notifier.notifySignal.mockResolvedValue(err(dbError("notify down")));
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(onlySavedEmailSignal(h).status).toBe(policy);
+    expect(onlySavedEmailSignal(h).threadId).toBeNull();
+  });
+});
+
 // ===========================================================================
 // 2c. Auto-unsubscribe from user-blocked senders (sender fast path only)
 // ===========================================================================
