@@ -45,6 +45,8 @@ export interface HandleBounceParams {
   /** The outbound SES messageId, recorded on each suppression entry for traceability. */
   sesMessageId?: string;
   suppressionReason: SuppressionReason;
+  /** False when the recipient address is not at fault (e.g. the message was too large), so suppressing it would block healthy mail. */
+  suppressRecipients: boolean;
   /**
    * The send this bounce belongs to, when known. Drives the user-facing deliverability signal.
    * A calendar-rsvp bounce is deliberately passed without this so the recipient is suppressed but
@@ -83,9 +85,9 @@ export class BounceHandler {
   }
 
   async handleBounce(params: HandleBounceParams): Promise<Result<void, DbError>> {
-    const { accountId, bouncedRecipients, isPermanent, sesMessageId, suppressionReason, linkedSend, revertToDraft, disableForwardingRules, feedback } = params;
+    const { accountId, bouncedRecipients, isPermanent, sesMessageId, suppressionReason, suppressRecipients, linkedSend, revertToDraft, disableForwardingRules, feedback } = params;
 
-    for (const recipient of bouncedRecipients) {
+    for (const recipient of suppressRecipients ? bouncedRecipients : []) {
       const suppressResult = await this.processingDb.suppressAddress(buildBounceSuppressionEntry({
         address: recipient.address,
         isPermanent,

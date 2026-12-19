@@ -584,7 +584,7 @@ export class IncomingEmailProcessor {
 
     if (matched && matched.type === "calendar_event") {
       this.logger.info("Inbound DSN bounces one of our own calendar RSVPs — suppressing the organizer address and dropping; not surfaced to the user.", { code: "processor.inbound_bounce.calendar_rsvp_dropped", ...logContext, linkedSignalId: matched.id, threadId: matched.threadId });
-      return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
+      return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, suppressRecipients: true, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
     }
 
     if (matched && matched.source === "user" && matched.type === "email") {
@@ -593,7 +593,7 @@ export class IncomingEmailProcessor {
       // draft is never reverted from this channel (the SES feedback path, which sees the full
       // recipient set, owns that decision).
       return this.bounceHandler.handleBounce({
-        accountId, bouncedRecipients, isPermanent, suppressionReason,
+        accountId, bouncedRecipients, isPermanent, suppressionReason, suppressRecipients: true,
         linkedSend: { linkedSignalId: matched.id, signalLookupId: matched.signalLookupId, ...(matched.threadId ? { threadId: matched.threadId } : {}) },
         revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo,
       });
@@ -602,7 +602,7 @@ export class IncomingEmailProcessor {
     // No match: we cannot know what this DSN was for. Suppress the dead address anyway (anti-spam),
     // TRACK with full context, drop. Promote to WARN if this becomes frequent.
     this.logger.reportToDevTeam("Inbound DSN did not resolve to any send of ours — suppressing the failed address and dropping. Origin is unknowable without a Message-ID match; promote to WARN if frequent.", { code: "processor.inbound_bounce.unmatched", ...logContext, referencedMsgId });
-    return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
+    return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, suppressRecipients: true, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
   }
 
   /**

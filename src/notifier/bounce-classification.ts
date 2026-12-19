@@ -1,0 +1,81 @@
+export type BounceLogLevel = "info" | "reportToDevTeam" | "warn" | "error";
+
+/**
+ * What a specific SES bounce type/subtype pair means for us. Exists because SES reuses the
+ * Bounce notification for outcomes that are not a failing recipient address (an out-of-office
+ * auto-reply, an oversized message, SES's own suppression gates), and treating all of them as a
+ * soft or hard bounce suppresses healthy addresses and tells users their mail failed when it did not.
+ */
+export interface BounceDisposition {
+  code: string;
+  logLevel: BounceLogLevel;
+  levelThreshold?: number;
+  explanation: string;
+  /** False when SES delivered the message and the "bounce" is an automatic response: nothing to suppress or surface. */
+  actionable: boolean;
+  /** False when the recipient address is not at fault, so suppressing it would block healthy mail. */
+  suppressRecipients: boolean;
+  /** True when the SMTP status says nothing the user can act on but the subtype does (e.g. MessageTooLarge). */
+  reasonFromSubType: boolean;
+}
+
+const MESSAGE_CONTENT_PROBLEM: BounceDisposition = {
+  code: "feedback.bounce_message_content_problem",
+  logLevel: "reportToDevTeam",
+  explanation: "The recipient's provider rejected the message itself, not the address. Not suppressing the recipient.",
+  actionable: true,
+  suppressRecipients: false,
+  reasonFromSubType: true,
+};
+
+const DISPOSITIONS: Record<string, BounceDisposition> = {
+  "Transient/AutoReply": {
+    code: "feedback.bounce_auto_reply",
+    logLevel: "info",
+    explanation: "The recipient auto-replied (for example out of office), so the message was delivered. Ignoring.",
+    actionable: false,
+    suppressRecipients: false,
+    reasonFromSubType: false,
+  },
+  "Transient/MessageTooLarge": MESSAGE_CONTENT_PROBLEM,
+  "Transient/ContentRejected": MESSAGE_CONTENT_PROBLEM,
+  "Transient/AttachmentRejected": MESSAGE_CONTENT_PROBLEM,
+  "Permanent/EmailValidationSuppressed": {
+    code: "feedback.bounce_email_validation_suppressed",
+    logLevel: "warn",
+    explanation: "SES blocked the send because the address failed our email validation settings. The address did not bounce, so not writing a hard-bounce suppression.",
+    actionable: true,
+    suppressRecipients: false,
+    reasonFromSubType: false,
+  },
+  "Permanent/Suppressed": {
+    code: "feedback.bounce_sent_to_ses_suppressed_address",
+    logLevel: "reportToDevTeam",
+    explanation: "SES refused to send to an address on its own suppression list, which means our suppression check did not stop this send.",
+    actionable: true,
+    suppressRecipients: true,
+    reasonFromSubType: false,
+  },
+  "Permanent/NoEmail": {
+    code: "feedback.bounce_no_email",
+    logLevel: "error",
+    explanation: "SES could not extract the recipient address from the bounce, so the recipients listed are unreliable and are not being suppressed.",
+    actionable: true,
+    suppressRecipients: false,
+    reasonFromSubType: false,
+  },
+  "Undetermined/Undetermined": {
+    code: "feedback.bounce_undetermined",
+    logLevel: "warn",
+    levelThreshold: 1,
+    explanation: "SES could not determine why the message bounced. Treating it as a soft bounce.",
+    actionable: true,
+    suppressRecipients: true,
+    reasonFromSubType: false,
+  },
+};
+
+/** Returns undefined for pairs with no dedicated policy, which keep the generic hard/soft bounce handling. */
+export function classifyBounce(bounceType: string, bounceSubType: string): BounceDisposition | undefined {
+  return DISPOSITIONS[`${bounceType}/${bounceSubType}`];
+}

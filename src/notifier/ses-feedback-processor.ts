@@ -9,6 +9,8 @@ import type { DbError, Result } from "../errors.js";
 import type { Logger } from "../logger.js";
 import { TAG_ACCOUNT_ID, TAG_TYPE, TAG_SIGNAL_ID, TAG_THREAD_ID, TAG_HEALTHCHECK_ID, TAG_PURPOSE, isEmailSendType, systemResponsibleForBounces } from "../email/ses-tags.js";
 import { BounceHandler } from "./bounce-handler.js";
+import { classifyBounce } from "./bounce-classification.js";
+import type { BounceDisposition } from "./bounce-classification.js";
 
 /** First value of an SES feedback message tag, or undefined. SES delivers tag values as arrays. */
 function sesFeedbackTag(feedback: SesFeedback, name: string): string | undefined {
@@ -105,21 +107,44 @@ export class SesFeedbackProcessor {
     return { sendType: "unknown", systemResponsible: false };
   }
 
+  private logBounceDisposition(disposition: BounceDisposition, message: string, feedback: SesFeedback): void {
+    const context = {
+      code: disposition.code,
+      ...(disposition.levelThreshold !== undefined ? { levelThreshold: disposition.levelThreshold } : {}),
+      bounceType: feedback.bounce?.bounceType,
+      bounceSubType: feedback.bounce?.bounceSubType,
+      feedback,
+    };
+    switch (disposition.logLevel) {
+      case "info": this.logger.info(message, context); break;
+      case "reportToDevTeam": this.logger.reportToDevTeam(message, context); break;
+      case "warn": this.logger.warn(message, context); break;
+      case "error": this.logger.error(message, context); break;
+    }
+  }
+
   private async processFeedback(feedback: SesFeedback): Promise<Result<void, DbError>> {
     const type = resolveSesEventType(feedback);
 
     if (type === "Bounce" && feedback.bounce) {
       const isPermanent = feedback.bounce.bounceType === "Permanent";
       const sendType = this.describeSendType(feedback);
-      const bouncedRecipients = feedback.bounce.bouncedRecipients.map(r => ({
-        address: r.emailAddress,
-        bounceType: isPermanent ? "permanent" as const : "transient" as const,
-        ...(r.status ? { reason: r.status } : {}),
-      }));
+      const disposition = classifyBounce(feedback.bounce.bounceType, feedback.bounce.bounceSubType);
+      const bouncedRecipients = feedback.bounce.bouncedRecipients.map(r => {
+        const reason = disposition?.reasonFromSubType ? feedback.bounce!.bounceSubType : r.status;
+        return {
+          address: r.emailAddress,
+          bounceType: isPermanent ? "permanent" as const : "transient" as const,
+          ...(reason ? { reason } : {}),
+        };
+      });
 
       const recipients = bouncedRecipients.map(r => r.address).join(", ") || "(none)";
       const kind = `${feedback.bounce.bounceType}/${feedback.bounce.bounceSubType}`;
-      if (sendType.systemResponsible) {
+      if (disposition) {
+        this.logBounceDisposition(disposition, `SES ${kind} bounce on a ${sendType.sendType} send — email from ${feedback.mail.source} (messageId ${feedback.mail.messageId}) bounced for ${recipients}. ${disposition.explanation}`, feedback);
+        if (!disposition.actionable) return ok(undefined);
+      } else if (sendType.systemResponsible) {
         this.logger.error(`SES ${kind} bounce on a ${sendType.sendType} send — a system email we send (from ${feedback.mail.source}, messageId ${feedback.mail.messageId}) failed delivery to ${recipients}.`, { code: "feedback.system_bounce", feedback });
       } else {
         this.logger.reportToDevTeam(`SES ${kind} bounce on a ${sendType.sendType} send — email from ${feedback.mail.source} (messageId ${feedback.mail.messageId}) bounced for ${recipients}.`, { code: "feedback.bounce", feedback });
@@ -149,6 +174,7 @@ export class SesFeedbackProcessor {
         isPermanent,
         sesMessageId: feedback.mail.messageId,
         suppressionReason: isPermanent ? "hard_bounce" : "soft_bounce",
+        suppressRecipients: disposition?.suppressRecipients ?? true,
         ...(userSend ? { linkedSend: { linkedSignalId: userSend.id, signalLookupId: userSend.signalLookupId, ...(tagThreadId || userSend.threadId ? { threadId: tagThreadId || userSend.threadId! } : {}) } } : {}),
         revertToDraft,
         disableForwardingRules: accountId !== undefined && sesFeedbackTag(feedback, TAG_TYPE) === "forward",
