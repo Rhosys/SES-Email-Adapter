@@ -87,6 +87,26 @@ describe("stats-writer integration (row-per-day design)", () => {
       expect(mockSend).toHaveBeenCalledTimes(2); // No further writes
     });
 
+    // Every metric of an account's day lives on one item with one `history` list of idempotency
+    // keys, so a key already used by one metric that day stops every other metric using it.
+    it("a key already recorded by one metric that day deduplicates a different metric's increment", async () => {
+      mockSend
+        .mockResolvedValueOnce({}) // quarantined: step 1 UpdateItem succeeds, appends the key to history
+        .mockResolvedValueOnce(trimHistoryGet())
+        .mockRejectedValueOnce(condCheckFailed()) // allowed: step 1 fails, the key is in history
+        .mockResolvedValueOnce({ Item: { history: ["email-1"] } });
+
+      await db.incrementStatMetric("acc-test", "quarantined", 1, "email-1");
+      const result = await db.incrementStatMetric("acc-test", "allowed", 1, "email-1");
+
+      expect(result.isOk()).toBe(true);
+      const quarantinedWrite = mockSend.mock.calls[0]![0].input;
+      const allowedWrite = mockSend.mock.calls[2]![0].input;
+      expect(allowedWrite.Key).toEqual(quarantinedWrite.Key);
+      expect(allowedWrite.ConditionExpression).toBe("attribute_exists(pk) AND NOT contains(history, :key)");
+      expect(mockSend).toHaveBeenCalledTimes(4); // no write for allowed
+    });
+
     it("step 1 fails, GetItem returns no Item → PutItem succeeds (row doesn't exist)", async () => {
       mockSend
         .mockRejectedValueOnce(condCheckFailed()) // Step 1 fails
