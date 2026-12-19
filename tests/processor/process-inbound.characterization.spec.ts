@@ -64,6 +64,8 @@ const COMPOSITE_ID = "ses-msg-char-001";
 const S3_KEY = "emails/msg-char-001";
 const TIMESTAMP = "2024-01-15T10:00:00.000Z";
 const IDEMPOTENCY_KEY = "sqs-msg-char-001";
+// An email is counted once, whichever delivery or reprocess counts it.
+const STATS_KEY = `${COMPOSITE_ID}#incoming`;
 
 function makeMessage(overrides: Partial<InboundSignalMessage> = {}): InboundSignalMessage {
   return {
@@ -546,13 +548,13 @@ describe("processInbound — dedup and retry-resume", () => {
   });
 
   // Every step after the save reruns: a delivery may have stopped after any of them. Stats are
-  // deduplicated by the message idempotency key, so a repeat does not double count.
-  it("on redelivery, re-runs stats with the message idempotency key", async () => {
+  // deduplicated by the email's own stats key, so a repeat does not double count.
+  it("on redelivery, re-runs stats with the email's stats key", async () => {
     const h = makeHarness();
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
     h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
     await run(h, makeMessage(), 2);
-    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, STATS_KEY);
   });
 
   // The sanitizer's extracted assets exist only while the original email is being ingested, and
@@ -595,7 +597,7 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(result.isOk()).toBe(true);
     expect(h.threadDb.getThread).not.toHaveBeenCalled();
     expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, status);
-    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, STATS_KEY);
     expect(h.notifier.notifySignal).not.toHaveBeenCalled();
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
     expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
@@ -610,7 +612,7 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(h.threadDb.getThread).not.toHaveBeenCalled();
     expect(h.notifier.notifySignal).toHaveBeenCalledWith(ACCOUNT_ID, null, threadless, "normal", "new_signal");
     expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, status);
-    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "quarantined", 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "quarantined", 1, STATS_KEY);
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -723,7 +725,7 @@ describe("processInbound — DKIM/DMARC spoof block", () => {
     });
     expect(signal.threadId).toBeNull();
     expect(logCodes(h, "warn")).toContain("processor.dkim_dmarc_block");
-    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, STATS_KEY);
     expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
     expect(h.accountDb.getAccount).not.toHaveBeenCalled();
     expectNoIngestBeyondSave(h);
@@ -1025,7 +1027,7 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
     expect(signal.threadId).toBeNull();
     expect(logCodes(h, "warn")).toContain("processor.sender_block_early");
     expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, policy);
-    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, STATS_KEY);
     expect(h.classifier.classify).not.toHaveBeenCalled();
     expect(h.embeddingGenerator.generateForModel).not.toHaveBeenCalled();
     expectNoIngestBeyondSave(h);
@@ -1088,7 +1090,7 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
     const result = await run(h);
     expect(result.isErr()).toBe(true);
     expect(h.processingDb.updateGlobalReputation).not.toHaveBeenCalled();
-    expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, STATS_KEY);
   });
 
   it("warns and still succeeds when the reputation update fails", async () => {
@@ -1098,7 +1100,7 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     expect(logCodes(h, "warn")).toContain("processor.reputation_update_failed");
-    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, STATS_KEY);
   });
 
   it("warns and still succeeds when the stats increment fails", async () => {
@@ -1649,7 +1651,7 @@ describe("processInbound — rules and outcome", () => {
     expect(signal.threadId).toBeNull();
     expect(logCodes(h, "track")).toContain("processor.rule_block");
     expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, action);
-    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, STATS_KEY);
     expectNoIngestBeyondSave(h);
   });
 
@@ -1705,7 +1707,7 @@ describe("processInbound — rules and outcome", () => {
     expect(h.notifier.notifySignal).toHaveBeenCalledWith(ACCOUNT_ID, null, signal, "normal", "new_signal");
     expect(logCodes(h, "info")).toContain("processor.quarantine");
     expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, action);
-    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "quarantined", 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "quarantined", 1, STATS_KEY);
     expectNoIngestBeyondSave(h);
   });
 
@@ -2212,7 +2214,7 @@ describe("processInbound — active thread and signal persistence", () => {
     h.threadDb.saveSignal.mockResolvedValue(err(dbError("signal write down")));
     const result = await run(h);
     expect(result.isErr()).toBe(true);
-    expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, STATS_KEY);
     expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
   });
@@ -2234,7 +2236,7 @@ describe("processInbound — active post-save steps", () => {
   it("counts the active signal as allowed with the message idempotency key", async () => {
     const h = makeHarness();
     await run(h);
-    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, IDEMPOTENCY_KEY);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, STATS_KEY);
   });
 
   it("warns and continues when the allowed stat fails", async () => {
@@ -2579,10 +2581,9 @@ describe("processInbound — calendar attachments", () => {
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
-  // One email is counted twice when the user approves it from quarantine: once as quarantined when
-  // it arrives, and once as allowed when the approval reprocesses it. Both writes land in the same
-  // day's stats item, so the approval's key must differ from the arrival's or it is dropped.
-  it("approving a quarantined email counts it as allowed with a key different from the one its quarantined count used", async () => {
+  // An email is counted once. Approving it from quarantine reprocesses it, and that reprocess uses
+  // the same stats key as its arrival, so the day's stats item drops the second count.
+  it("approving a quarantined email reuses the stats key its quarantined count used, so the email is counted once", async () => {
     const arrival = makeHarness();
     arrival.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
     await run(arrival);
@@ -2597,7 +2598,8 @@ describe("processInbound — calendar attachments", () => {
     await approval.processor.reprocessSignal(ACCOUNT_ID, COMPOSITE_ID, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
     const [, approvalMetric, , approvalKey] = approval.accountDb.incrementStatMetric.mock.calls.find(c => c[1] === "allowed")!;
     expect(approvalMetric).toBe("allowed");
-    expect(approvalKey).not.toBe(arrivalKey);
+    expect(arrivalKey).toBe(STATS_KEY);
+    expect(approvalKey).toBe(arrivalKey);
   });
 
   it("approving a quarantined invite creates the calendar event on the new thread and forwards the invite to the user's calendar", async () => {

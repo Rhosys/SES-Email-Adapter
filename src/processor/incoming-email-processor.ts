@@ -1824,7 +1824,8 @@ export class IncomingEmailProcessor {
 
     const statsCat = statusToMetric(signal.status);
     if (statsCat) {
-      const statsResult = await this.accountDb.incrementStatMetric(accountId, statsCat, 1, msg.idempotencyKey);
+      // An email is counted once: every delivery and reprocess of it shares this key.
+      const statsResult = await this.accountDb.incrementStatMetric(accountId, statsCat, 1, `${msg.compositeMailMessageId}#incoming`);
       if (statsResult.isErr()) {
         this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal, thread, error: statsResult.error, msg, receiveCount, opts });
       }

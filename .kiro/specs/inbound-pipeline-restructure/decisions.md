@@ -35,7 +35,7 @@ Safety net: `tests/processor/process-inbound.characterization.spec.ts` (commit `
 - **Decided** — Remove the `receiveCount > 1` branch, the `!existing.threadId` guard (current bug: every redelivery of a blocked/quarantined signal fails for 14 days), and the first-delivery dedup skip. A duplicate delivery re-runs only the post-save steps.
 - **Decided** — Post-save steps read only persisted state (the saved signal, the thread loaded by `saved.threadId`, the account re-read for `billingPlan`). Never in-memory ingest variables.
 - **Decided** — `completeSavedSignal` dispatches on `saved.status`: `active` → `completeActiveSignal`; `block_*`/`report_violation` → `completeBlockedSignal`; `quarantine_*` → `completeQuarantinedSignal`. First attempt and redelivery call the same method.
-- **Decided** — Stats idempotency key moves from the SQS message id to `compositeMailMessageId` (`signal.signalLookupId`).
+- **Decided (user)** — An email is counted once. The stats key is `${compositeMailMessageId}#incoming` for every delivery and reprocess, so a quarantine approval does not add an `allowed` count to the `quarantined` one (within the same day's stats item; dedup is per day). Done.
 - **Decided** — Duplicate global-reputation increments and duplicate quarantine notifications on redelivery are acceptable (rare); no dedupe.
 - **Decided** — Quarantine approval (`reprocessSignal`, `force: true`) never reaches the resume path; unchanged.
 - **Decided** — `verifiedDkimDomains` is persisted on `InboundEmailSignalData` so the bounce decision can run on redelivery (it cannot be recomputed from stored headers: DKIM needs the raw body and exact header bytes).
