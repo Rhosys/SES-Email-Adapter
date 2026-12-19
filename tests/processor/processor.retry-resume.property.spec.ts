@@ -432,8 +432,8 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
   });
 
   // -------------------------------------------------------------------------
-  // Boundary: threadId falsy on retry → early error return
-  // The code checks `if (!signal.threadId) return err(processError(...))`
+  // Boundary: an active signal with no thread on retry. The thread is always written before an
+  // active signal, so this cannot heal: it is logged as a terminal ERROR and the message acknowledged.
   // -------------------------------------------------------------------------
 
   const FALSY_THREAD_ID_CASES = [
@@ -441,7 +441,7 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
     { label: "threadId='' (empty string — falsy)", threadId: "" },
   ] as const;
 
-  it.each(FALSY_THREAD_ID_CASES)("returns batchItemFailure when signal exists but $label", async ({ threadId: testThreadId }) => {
+  it.each(FALSY_THREAD_ID_CASES)("acknowledges the redelivery without any writes when an active signal exists but $label", async ({ threadId: testThreadId }) => {
     const signal: Signal = {
       id: "sgn-noArc000000000000000abc",
       signalLookupId: "ses-msg-no-arc",
@@ -502,7 +502,7 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
 
     const result = await processor.processInbound(makeMessage("msg-no-arc"), 2);
 
-    expect(result.isErr()).toBe(true);
+    expect(result.isOk()).toBe(true);
     // No Aurora upserts should execute when threadId is falsy
     expect(auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
     // No DDB writes should execute

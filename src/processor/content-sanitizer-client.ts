@@ -60,7 +60,7 @@ export interface QrScanIssue {
   detail?: string;
 }
 
-interface ExtractedAsset {
+export interface ExtractedAsset {
   type: "qr_code" | "pkpass";
   label: string;
   rawValue: string;

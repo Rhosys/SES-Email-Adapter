@@ -16,7 +16,7 @@ import { deriveGroupingKey } from "../grouping-key.js";
 import { DEFAULT_UNKNOWN_SENDER_POLICY, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData, THREAD_URGENCIES } from "../types/index.js";
 import type { SuppressionReason } from "../types/index.js";
 import type { ParsedMime } from "./mime.js";
-import type { ContentSanitizerClient, BounceInfo } from "./content-sanitizer-client.js";
+import type { ContentSanitizerClient, BounceInfo, ExtractedAsset } from "./content-sanitizer-client.js";
 import type { UserCodeExecutorClient, TemplateParameterResult } from "./user-code-client.js";
 import type { RuleEvalResult } from "./interpret-rule-result.js";
 import { buildEmbedText } from "../embedding/embed-text.js";
@@ -256,6 +256,18 @@ function isPermanentBounce(bounceInfo: BounceInfo): boolean {
 // ---------------------------------------------------------------------------
 // Processing outcome
 // ---------------------------------------------------------------------------
+
+/**
+ * An email's saved signal and what its post-save steps need. `thread` is null for a signal saved
+ * without one (blocked and quarantined mail). `resourceAssets` are the sanitizer's extracted assets,
+ * known only while the original email is ingested, so a signal found already saved carries none.
+ */
+interface SavedInboundSignal {
+  signal: Signal;
+  thread: Thread | null;
+  resourceAssets: ExtractedAsset[];
+  calendarExtraction: CalendarAttachmentExtractionResult | null;
+}
 
 interface ProcessingOutcome {
   blockDisposition: "block_hidden" | "block_reject" | "report_violation" | null;
@@ -1090,8 +1102,7 @@ export class IncomingEmailProcessor {
   }
 
   private async _processInboundUnsafe(msg: InboundSignalMessage, receiveCount: number, opts?: ProcessInboundOptions): Promise<Result<void, DbError | InvalidResponseError | NoAccountError | ThreadIdCollisionError>> {
-    const { s3Key, idempotencyKey, timestamp, primaryRecipient } = msg;
-    const recipientAddress = primaryRecipient;
+    const recipientAddress = msg.primaryRecipient;
 
     // 0. Resolve the owning account + alias from the recipient address. Single source of
     // truth for accountId — always re-derived, never trusted from the message.
@@ -1106,50 +1117,49 @@ export class IncomingEmailProcessor {
       this.logger.reportToDevTeam("Derived accountId does not match expectedAccountId on the message — proceeding with the derived value.", { code: "processor.account_id_mismatch", expectedAccountId: msg.expectedAccountId, derivedAccountId: accountId, recipientAddress, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
     }
 
-    // 1. Dedup / retry-resume — a single signal lookup serves both. On force (reprocess)
-    // we skip it and always run the full pipeline.
-    if (!opts?.force) {
-      const existingResult = await this.threadDb.getSignalByMessageId(accountId, msg.compositeMailMessageId);
-      if (existingResult.isErr()) return err(existingResult.error);
-      this.logger.trackPoint("signal_dedup_lookup");
-      const existing = existingResult.value;
-      if (existing) {
-        if (receiveCount > 1) {
-          // Retry after the signal was already saved — thread is guaranteed to exist (thread is
-          // saved before signal). Resume from the idempotent convergence point rather than
-          // re-running classify/embed/match.
-          this.logger.info("Signal found in DDB on retry — resuming from the convergence point.", { code: "processor.retry_signal_found", signalId: existing.id, threadId: existing.threadId, accountId, compositeMailMessageId: msg.compositeMailMessageId, receiveCount });
-          if (!existing.threadId) return err(dbError("signal missing threadId on retry"));
-          const threadResult = await this.threadDb.getThread(accountId, existing.threadId);
-          if (threadResult.isErr()) return err(threadResult.error);
-          this.logger.trackPoint("retry_thread_lookup");
-          const thread = threadResult.value;
-          if (!thread) return err(dbError("thread not found on retry"));
-
-          if (isEmailSignal(existing) && isInboundEmailSignalData(existing.data)) {
-            const retryCalendarExtraction = await new CalendarExtractor(this.contentStore, this.logger).extract(existing.data.attachments ?? [], existing.data.recipientAddress);
-            if (retryCalendarExtraction.isErr()) {
-              this.logCalendarAttachmentReadFailure(retryCalendarExtraction.error, { signal: existing, thread, msg, receiveCount, opts });
-              return err(dbError(retryCalendarExtraction.error.cause));
-            }
-            const calendarResult = await this.processCalendarAttachment({ ...existing, data: existing.data }, thread, accountId, retryCalendarExtraction.value, existing.retentionDuration);
-            if (calendarResult.isErr()) return err(calendarResult.error);
-          }
-
-          const auroraResult = await this.executeAuroraUpserts(existing, thread);
-          if (auroraResult.isErr()) return err(auroraResult.error);
-
-          const dispatchResult = await this.dispatchSideEffects(existing, thread, opts?.skipNotify ?? false);
-          if (dispatchResult.isErr()) return err(dispatchResult.error);
-
-          return ok(undefined);
-        }
-        // First delivery seeing an existing signal — true duplicate, already fully
-        // processed (including dispatch). Dedup and return.
-        this.logger.warn(`Signal ${existing.id} already processed — dedup skip.`, { code: "processor.dedup_skip", levelThreshold: 2, signalId: existing.id, accountId, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
-        return ok(undefined);
+    // 1. A signal already saved for this message (a redelivery, or a duplicate first delivery) is
+    // completed, never created again. On force (reprocess) the lookup is skipped and it is recreated.
+    const existingResult = opts?.force ? ok(null) : await this.threadDb.getSignalByMessageId(accountId, msg.compositeMailMessageId);
+    if (existingResult.isErr()) return err(existingResult.error);
+    this.logger.trackPoint("signal_dedup_lookup");
+    const existing = existingResult.value;
+    let saved: SavedInboundSignal;
+    if (existing) {
+      this.logger.info("Signal already saved for this message — completing it without re-ingesting.", { code: "processor.retry_signal_found", signalId: existing.id, threadId: existing.threadId, accountId, compositeMailMessageId: msg.compositeMailMessageId, receiveCount });
+      let thread: Thread | null = null;
+      if (existing.threadId) {
+        const threadResult = await this.threadDb.getThread(accountId, existing.threadId);
+        if (threadResult.isErr()) return err(threadResult.error);
+        this.logger.trackPoint("retry_thread_lookup");
+        thread = threadResult.value;
       }
+      // Calendar invites are re-read from the stored attachments; only a signal on a thread has any.
+      let calendarExtraction: CalendarAttachmentExtractionResult | null = null;
+      if (thread && isEmailSignal(existing) && isInboundEmailSignalData(existing.data)) {
+        const extractionResult = await new CalendarExtractor(this.contentStore, this.logger).extract(existing.data.attachments ?? [], existing.data.recipientAddress);
+        if (extractionResult.isErr()) {
+          this.logCalendarAttachmentReadFailure(extractionResult.error, { signal: existing, thread, msg, receiveCount, opts });
+          return err(dbError(extractionResult.error.cause));
+        }
+        calendarExtraction = extractionResult.value;
+      }
+      saved = { signal: existing, thread, resourceAssets: [], calendarExtraction };
+    } else {
+      const createResult = await this.createSignal(msg, receiveCount, opts, accountId, aliasConfig);
+      if (createResult.isErr()) return err(createResult.error);
+      if (!createResult.value) return ok(undefined);
+      saved = createResult.value;
     }
+    return this.completeSavedSignal(saved, msg, receiveCount, opts);
+  }
+
+  /**
+   * Ingests an email that has no saved signal yet: everything up to and including saving its
+   * signal. Returns null when the email produces no signal (an inbound bounce, handled there).
+   */
+  private async createSignal(msg: InboundSignalMessage, receiveCount: number, opts: ProcessInboundOptions | undefined, accountId: string, aliasConfig: Alias | null): Promise<Result<SavedInboundSignal | null, DbError | InvalidResponseError | NoAccountError | ThreadIdCollisionError>> {
+    const { s3Key, idempotencyKey, timestamp, primaryRecipient } = msg;
+    const recipientAddress = primaryRecipient;
 
     // 1b. Block emails that fail DKIM or DMARC — spoofed sender, reject immediately
     if (!opts?.unsafeSkipDmarc && (msg.dkimVerdict === "FAIL" || msg.dmarcVerdict === "FAIL")) {
@@ -1197,14 +1207,7 @@ export class IncomingEmailProcessor {
       const saveResult = await this.threadDb.saveSignal(signal);
       if (saveResult.isErr()) return err(saveResult.error);
       this.logger.warn(`Blocked email from ${msg.sender ?? "unknown sender"} — DKIM or DMARC verification failed.`, { code: "processor.dkim_dmarc_block", signal, dkimVerdict: msg.dkimVerdict, dmarcVerdict: msg.dmarcVerdict, msg, receiveCount, opts });
-      const dkimCat = statusToMetric(signal.status);
-      if (dkimCat) {
-        const statsResult = await this.accountDb.incrementStatMetric(accountId, dkimCat, 1, idempotencyKey);
-        if (statsResult.isErr()) {
-          this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal, error: statsResult.error, msg, receiveCount, opts });
-        }
-      }
-      return ok(undefined);
+      return ok({ signal, thread: null, resourceAssets: [], calendarExtraction: null });
     }
 
     // 2. Content Sanitizer — fetch, parse, sanitize, extract
@@ -1262,7 +1265,7 @@ export class IncomingEmailProcessor {
       if (bounceResult.isErr()) return err(bounceResult.error);
       // A detected bounce is always terminal here — it never falls through to classify/rules.
       // Reaching SR-04 (block all notices) with a notice/bounce would mean bounce handling leaked.
-      return ok(undefined);
+      return ok(null);
     }
 
     if (sanitizedParsed.droppedAttachments && sanitizedParsed.droppedAttachments.length > 0) {
@@ -1338,18 +1341,7 @@ export class IncomingEmailProcessor {
         await this.autoUnsubscribeBlockedSender(effectiveAliasSenderConfig, parsed.headers, signal);
       }
       this.logger.warn(`Blocked email — sender explicitly blocked for this alias (pre-classify fast path). ${recipientAddress}`, { code: "processor.sender_block_early", signal, alias: recipientAddress, sender: parsed.from.address, senderETLD1, policy: blockStatus, msg, receiveCount, opts });
-      const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, blockStatus);
-      if (repResult.isErr()) {
-        this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal, error: repResult.error, msg, receiveCount, opts });
-      }
-      const senderBlockCat = statusToMetric(blockStatus);
-      if (senderBlockCat) {
-        const statsResult = await this.accountDb.incrementStatMetric(accountId, senderBlockCat, 1, idempotencyKey);
-        if (statsResult.isErr()) {
-          this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal, error: statsResult.error, msg, receiveCount, opts });
-        }
-      }
-      return ok(undefined);
+      return ok({ signal, thread: null, resourceAssets: [], calendarExtraction: null });
     }
 
     // 3. Fetch account labels for closed-set label selection
@@ -1667,60 +1659,22 @@ export class IncomingEmailProcessor {
     const spamRetentionArgs = { retentionDuration: SPAM_QUARANTINE_RETENTION };
 
     if (outcome.blockDisposition) {
-      const blockSignal = buildSignal({ status: outcome.blockDisposition, ...buildArgs, ...spamRetentionArgs }, this.logger);
-      const saveResult = await this.threadDb.saveSignal({ ...blockSignal, data: { ...blockSignal.data, matchedRules } });
+      const blockBase = buildSignal({ status: outcome.blockDisposition, ...buildArgs, ...spamRetentionArgs }, this.logger);
+      const blockSignal: Signal<InboundEmailSignalData> = { ...blockBase, data: { ...blockBase.data, matchedRules } };
+      const saveResult = await this.threadDb.saveSignal(blockSignal);
       if (saveResult.isErr()) return err(saveResult.error);
-      const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, outcome.blockDisposition);
-      if (repResult.isErr()) {
-        this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal: blockSignal, thread, error: repResult.error, msg, receiveCount, opts });
-      }
-      const blockCat = statusToMetric(outcome.blockDisposition);
-      if (blockCat) {
-        const statsResult = await this.accountDb.incrementStatMetric(accountId, blockCat, 1, idempotencyKey);
-        if (statsResult.isErr()) {
-          this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal: blockSignal, thread, error: statsResult.error, msg, receiveCount, opts });
-        }
-      }
-      return ok(undefined);
+      return ok({ signal: blockSignal, thread: null, resourceAssets: [], calendarExtraction: null });
     }
 
     // approveSender/approveSignal override quarantine — SR-01 (auto-approve on matched conversation) fires before SR-03/SR-04
     if (outcome.quarantine && !outcome.approveSender && !outcome.approveSignal) {
       const quarantineStatus = outcome.quarantineHidden ? "quarantine_hidden" : "quarantine_visible";
       const quarantineBase = buildSignal({ status: quarantineStatus, ...buildArgs, ...spamRetentionArgs }, this.logger);
-      const quarantinedSignal: Signal = { ...quarantineBase, data: { ...quarantineBase.data, matchedRules } };
+      const quarantinedSignal: Signal<InboundEmailSignalData> = { ...quarantineBase, data: { ...quarantineBase.data, matchedRules } };
       const saveResult = await this.threadDb.saveSignal(quarantinedSignal);
       if (saveResult.isErr()) return err(saveResult.error);
       this.logger.info("Quarantined email — rule or sender filter matched.", { code: "processor.quarantine", accountId, threadId: thread.id, signalId: quarantinedSignal.id, status: quarantineStatus, matchedRules: matchedRules.map(r => r.ruleId) });
-
-      // A quarantined signal is never attached to a persisted thread, so notify with a null thread —
-      // the client surfaces it from the signal alone (status drives the quarantine queue refresh).
-      // Notify failure is non-fatal: the signal is already saved, so a delivery error must not
-      // trigger an SQS retry that would re-save it. Mirrors the active-path notify guard.
-      if (!outcome.suppressNotification && !(opts?.skipNotify ?? false)) {
-        const notifyUrgency = outcome.urgency ?? "normal";
-        try {
-          const notifyResult = await this.notifier.notifySignal(accountId, null, quarantinedSignal, notifyUrgency, "new_signal");
-          if (notifyResult.isErr()) {
-            this.logger.warn(`Quarantine notification failed: ${notifyResult.error.message}`, { code: "processor.quarantine.notify_failed", signal: quarantinedSignal, accountId, urgency: notifyUrgency, error: notifyResult.error, msg, receiveCount, opts });
-          }
-        } catch (e) {
-          this.logger.warn(`Quarantine notification threw unexpectedly: ${e instanceof Error ? e.message : e}`, { code: "processor.quarantine.notify_error", signal: quarantinedSignal, accountId, urgency: notifyUrgency, error: e, msg, receiveCount, opts });
-        }
-      }
-
-      const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, quarantineStatus);
-      if (repResult.isErr()) {
-        this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal: quarantinedSignal, thread, error: repResult.error, msg, receiveCount, opts });
-      }
-      const quarantineCat = statusToMetric(quarantineStatus);
-      if (quarantineCat) {
-        const statsResult = await this.accountDb.incrementStatMetric(accountId, quarantineCat, 1, idempotencyKey);
-        if (statsResult.isErr()) {
-          this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal: quarantinedSignal, thread, error: statsResult.error, msg, receiveCount, opts });
-        }
-      }
-      return ok(undefined);
+      return ok({ signal: quarantinedSignal, thread: null, resourceAssets: [], calendarExtraction: null });
     }
 
     // Auto-approve: record the sender allow when approve_sender fires or allow_all mode is active,
@@ -1824,9 +1778,98 @@ export class IncomingEmailProcessor {
     const saveSignalResult = await this.threadDb.saveSignal(signal);
     if (saveSignalResult.isErr()) return err(saveSignalResult.error);
     this.logger.trackPoint("signal_saved", { signalId: signal.id, threadId: thread.id });
+    return ok({ signal, thread, resourceAssets: sanitizerAssets, calendarExtraction });
+  }
 
-    // Resource upsert — best-effort, derived read-model only. A failure here must not
-    // fail the signal ingest or trigger an SQS retry (unlike the thread/signal saves above).
+  /**
+   * Everything after an email's signal is saved, run the same way for a signal just created and
+   * for one found already saved (a redelivery, or a duplicate first delivery that may have stopped
+   * anywhere after the save). Every step reruns; each one tolerates or guards its own repeat.
+   */
+  private async completeSavedSignal(saved: SavedInboundSignal, msg: InboundSignalMessage, receiveCount: number, opts?: ProcessInboundOptions): Promise<Result<void, DbError>> {
+    const { signal, thread, resourceAssets } = saved;
+    const accountId = signal.accountId;
+
+    // The thread is always written before an active signal is saved, so an active signal without
+    // its thread cannot heal; retrying would fail forever.
+    if (signal.status === "active" && !thread) {
+      this.logger.error(`Active signal ${signal.id} has no thread (threadId ${signal.threadId ?? "null"}) — the thread is written before an active signal is saved, so this cannot heal; the message is acknowledged without completing it.`, { code: "processor.active_signal_without_thread", signal, msg, receiveCount, opts });
+      return ok(undefined);
+    }
+
+    const inbound = isEmailSignal(signal) && isInboundEmailSignalData(signal.data) ? { ...signal, data: signal.data } : null;
+    if (inbound && thread) {
+      await this.upsertResource(inbound, thread, resourceAssets, msg, receiveCount, opts);
+    }
+
+    if (inbound && (signal.status === "quarantine_visible" || signal.status === "quarantine_hidden")) {
+      await this.notifyQuarantined(inbound, msg, receiveCount, opts);
+    }
+
+    // Reputation is keyed on the sender's domain; a DKIM/DMARC spoof block stores no sender, so it has none.
+    const senderETLD1 = inbound ? getETLD1(inbound.data.from.address) : "";
+    if ((signal.status === "block_hidden" || signal.status === "block_reject" || signal.status === "report_violation" || signal.status === "quarantine_visible" || signal.status === "quarantine_hidden") && senderETLD1) {
+      const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, signal.status);
+      if (repResult.isErr()) {
+        this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal, thread, error: repResult.error, msg, receiveCount, opts });
+      }
+    }
+
+    const statsCat = statusToMetric(signal.status);
+    if (statsCat) {
+      const statsResult = await this.accountDb.incrementStatMetric(accountId, statsCat, 1, msg.idempotencyKey);
+      if (statsResult.isErr()) {
+        this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal, thread, error: statsResult.error, msg, receiveCount, opts });
+      }
+    }
+
+    if (!thread) return ok(undefined);
+
+    // 12b. Calendar attachment processing — detect .ics, parse, create calendar signal
+    // Unexpected exceptions propagate to the caller (SQS retry). Only IcsParseError is caught.
+    if (inbound) {
+      const calendarResult = await this.processCalendarAttachment(inbound, thread, accountId, saved.calendarExtraction, signal.retentionDuration);
+      if (calendarResult.isErr()) return err(calendarResult.error);
+    }
+
+    // 14. Aurora upserts — gates side-effect dispatch. All clusters must succeed.
+    const auroraResult = await this.executeAuroraUpserts(signal, thread);
+    if (auroraResult.isErr()) return err(dbError(new Error("Aurora upsert failed")));
+
+    // Dispatch side-effects via SQS after Aurora succeeds
+    const dispatchResult = await this.dispatchSideEffects(signal, thread, opts?.skipNotify ?? false);
+    if (dispatchResult.isErr()) return err(dbError(new Error("Side-effect dispatch failed")));
+
+    // Side-effects (forward, auto-reply, auto-draft, notify) are handled by processSideEffect via SQS dispatch.
+    return ok(undefined);
+  }
+
+  /**
+   * A quarantined signal is never attached to a persisted thread, so it is notified with a null
+   * thread — the client surfaces it from the signal alone. Urgency and suppression come from the
+   * signal's own matched rules so a redelivery decides exactly as the first delivery did.
+   */
+  private async notifyQuarantined(signal: Signal<InboundEmailSignalData>, msg: InboundSignalMessage, receiveCount: number, opts?: ProcessInboundOptions): Promise<void> {
+    const outcome = deriveOutcome(signal.data.matchedRules ?? []);
+    if (outcome.suppressNotification || (opts?.skipNotify ?? false)) return;
+    const notifyUrgency = outcome.urgency ?? "normal";
+    try {
+      const notifyResult = await this.notifier.notifySignal(signal.accountId, null, signal, notifyUrgency, "new_signal");
+      if (notifyResult.isErr()) {
+        this.logger.warn(`Quarantine notification failed: ${notifyResult.error.message}`, { code: "processor.quarantine.notify_failed", signal, accountId: signal.accountId, urgency: notifyUrgency, error: notifyResult.error, msg, receiveCount, opts });
+      }
+    } catch (e) {
+      this.logger.warn(`Quarantine notification threw unexpectedly: ${e instanceof Error ? e.message : e}`, { code: "processor.quarantine.notify_error", signal, accountId: signal.accountId, urgency: notifyUrgency, error: e, msg, receiveCount, opts });
+    }
+  }
+
+  /**
+   * Resource upsert — best-effort, derived read-model only. A failure is logged and never fails
+   * the message. Sanitizer assets exist only while the original email is ingested, so a signal
+   * found already saved upserts with none and the stored assets are left as they are.
+   */
+  private async upsertResource(signal: Signal<InboundEmailSignalData>, thread: Thread, sanitizerAssets: ExtractedAsset[], msg: InboundSignalMessage, receiveCount: number, opts?: ProcessInboundOptions): Promise<void> {
+    const accountId = signal.accountId;
     const resourceInfoResult = deriveResourceInfo(signal.data.workflow, signal.data.workflowData);
     if ((resourceInfoResult.isErr() || resourceInfoResult.value === null) && sanitizerAssets.length > 0) {
       const reasonText = resourceInfoResult.isErr()
@@ -1869,31 +1912,6 @@ export class IncomingEmailProcessor {
       }
       this.logger.trackPoint("resource_saved", { threadId: thread.id, workflow: signal.data.workflow, status: resourceResult.isOk() ? resourceResult.value.status : null });
     }
-
-    const allowedCat = statusToMetric(signal.status);
-    if (allowedCat) {
-      const statsResult = await this.accountDb.incrementStatMetric(accountId, allowedCat, 1, idempotencyKey);
-      if (statsResult.isErr()) {
-        this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal, thread, error: statsResult.error, msg, receiveCount, opts });
-      }
-    }
-
-    // 12b. Calendar attachment processing — detect .ics, parse, create calendar signal
-    // Unexpected exceptions propagate to the caller (SQS retry). Only IcsParseError is caught.
-    const calendarResult = await this.processCalendarAttachment(signal, thread, accountId, calendarExtraction, signal.retentionDuration);
-    if (calendarResult.isErr()) return err(calendarResult.error);
-
-    // 14. Aurora upserts — gates side-effect dispatch. All clusters must succeed.
-    const auroraResult = await this.executeAuroraUpserts(signal, thread);
-    if (auroraResult.isErr()) return err(dbError(new Error("Aurora upsert failed")));
-
-    // Dispatch side-effects via SQS after Aurora succeeds
-    const dispatchResult = await this.dispatchSideEffects(signal, thread, opts?.skipNotify ?? false);
-    if (dispatchResult.isErr()) return err(dbError(new Error("Side-effect dispatch failed")));
-
-    // Side-effects (forward, auto-reply, auto-draft, notify) are handled by processSideEffect via SQS dispatch.
-
-    return ok(undefined);
   }
 
   /**

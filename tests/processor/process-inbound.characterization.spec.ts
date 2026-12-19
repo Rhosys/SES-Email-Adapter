@@ -512,15 +512,20 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(h.contentSanitizer.invoke).toHaveBeenCalledTimes(1);
   });
 
-  it("on first delivery with an existing signal, warns dedup_skip and does nothing else", async () => {
+  // A first delivery that finds its signal already saved is a duplicate of a delivery that may
+  // have stopped anywhere after the save, so it completes the signal exactly as a redelivery does.
+  it("on a duplicate first delivery of a saved active signal, completes it like a redelivery without re-ingesting", async () => {
     const h = makeHarness();
-    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+    const saved = makeSavedSignal();
+    const thread = makeThread({ id: "thr-saved" });
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(saved));
+    h.threadDb.getThread.mockResolvedValue(ok(thread));
     const result = await run(h, makeMessage(), 1);
     expect(result.isOk()).toBe(true);
-    expect(logCodes(h, "warn")).toContain("processor.dedup_skip");
+    expect(logCodes(h, "warn")).not.toContain("processor.dedup_skip");
     expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
-    expect(h.threadDb.getThread).not.toHaveBeenCalled();
-    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+    expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledWith({ signal: saved, thread });
   });
 
   it.each([2, 31])("on redelivery %i of a saved active signal, resumes Aurora and dispatch without re-ingesting", async (receiveCount) => {
@@ -540,13 +545,29 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
   });
 
-  it("on redelivery, does not re-run stats or resource upsert (diverges from first attempt)", async () => {
+  // Every step after the save reruns: a delivery may have stopped after any of them. Stats are
+  // deduplicated by the message idempotency key, so a repeat does not double count.
+  it("on redelivery, re-runs stats with the message idempotency key", async () => {
     const h = makeHarness();
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
     h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
     await run(h, makeMessage(), 2);
-    expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalled();
-    expect(h.resourceDb.saveResource).not.toHaveBeenCalled();
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, IDEMPOTENCY_KEY);
+  });
+
+  // The sanitizer's extracted assets exist only while the original email is being ingested, and
+  // the sanitizer must run on the original email, never on the signal. A redelivery therefore
+  // upserts the resource without assets; saveResource leaves stored assets untouched when given none.
+  it("on redelivery, re-runs the resource upsert without assets", async () => {
+    const h = makeHarness();
+    const saved = makeSavedSignal({ data: { ...makeSavedSignal().data, workflow: "package", workflowData: { workflow: "package", packageType: "shipping", retailer: "Shop", orderNumber: "ORD-1", estimatedDelivery: "2024-02-01", estimatedDeliveryInstant: "2024-02-01T12:00:00Z" } } });
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(saved));
+    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
+    await run(h, makeMessage(), 2);
+    const params = h.resourceDb.saveResource.mock.calls[0]![0];
+    expect(params).toMatchObject({ accountId: ACCOUNT_ID, threadId: "thr-saved", workflow: "package", resourceKey: "ORD-1" });
+    expect(params).not.toHaveProperty("assets");
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
   });
 
   it("on redelivery, carries skipNotify onto the dispatched side-effect payload", async () => {
@@ -559,20 +580,72 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledWith({ signal: saved, thread, skipNotify: true });
   });
 
-  // Every path now writes threadId: null (spoof and pre-classify used to omit it), so null is the only threadless shape.
-  it.each((["block_hidden", "block_reject", "report_violation", "quarantine_visible", "quarantine_hidden"] as const).map(status => ({ status })))(
-    "on redelivery of a saved $status signal with threadId null, fails with 'signal missing threadId on retry' (current bug)",
-    async ({ status }) => {
-      const h = makeHarness();
-      const threadless: Signal<InboundEmailSignalData> = { ...makeSavedSignal({ status }), threadId: null };
-      h.threadDb.getSignalByMessageId.mockResolvedValue(ok(threadless));
-      const result = await run(h, makeMessage(), 2);
-      expect(result.isErr() && result.error.kind).toBe("db_error");
-      expect(result.isErr() && result.error.kind === "db_error" && result.error.message).toBe("signal missing threadId on retry");
-      expect(h.threadDb.getThread).not.toHaveBeenCalled();
-      expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
-    },
-  );
+  // Blocked and quarantined signals are saved with threadId: null by design, so the thread is looked
+  // up only when the signal names one. Their own post-save steps still rerun: the dashboard counts
+  // them, and a quarantined email's notification is how the user learns it is waiting for review.
+  it.each([
+    { status: "block_hidden" as const, metric: "blocked" },
+    { status: "block_reject" as const, metric: "blocked" },
+    { status: "report_violation" as const, metric: "reported" },
+  ])("on redelivery of a saved $status signal, looks up no thread and re-runs reputation and stats", async ({ status, metric }) => {
+    const h = makeHarness();
+    const threadless: Signal<InboundEmailSignalData> = { ...makeSavedSignal({ status }), threadId: null };
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(threadless));
+    const result = await run(h, makeMessage(), 2);
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.getThread).not.toHaveBeenCalled();
+    expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, status);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, IDEMPOTENCY_KEY);
+    expect(h.notifier.notifySignal).not.toHaveBeenCalled();
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+  });
+
+  it.each(["quarantine_visible", "quarantine_hidden"] as const)("on redelivery of a saved %s signal, looks up no thread and re-runs the notification, reputation and stats", async (status) => {
+    const h = makeHarness();
+    const threadless: Signal<InboundEmailSignalData> = { ...makeSavedSignal({ status }), threadId: null };
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(threadless));
+    const result = await run(h, makeMessage(), 2);
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.getThread).not.toHaveBeenCalled();
+    expect(h.notifier.notifySignal).toHaveBeenCalledWith(ACCOUNT_ID, null, threadless, "normal", "new_signal");
+    expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, status);
+    expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "quarantined", 1, IDEMPOTENCY_KEY);
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("on redelivery of a saved quarantined signal, notifies with the urgency its rules set and not at all when a rule suppressed it", async () => {
+    const h = makeHarness();
+    const urgent: Signal<InboundEmailSignalData> = { ...makeSavedSignal({ status: "quarantine_visible" }), threadId: null, data: { ...makeSavedSignal().data, matchedRules: [{ ruleId: "r-u", actions: [{ type: "set_urgency", value: "high" }], labelsAdded: [] }] } };
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(urgent));
+    await run(h, makeMessage(), 2);
+    expect(h.notifier.notifySignal).toHaveBeenCalledWith(ACCOUNT_ID, null, urgent, "high", "new_signal");
+
+    const quiet = makeHarness();
+    const suppressed: Signal<InboundEmailSignalData> = { ...urgent, data: { ...urgent.data, matchedRules: [{ ruleId: "r-s", actions: [{ type: "suppress_notification" }], labelsAdded: [] }] } };
+    quiet.threadDb.getSignalByMessageId.mockResolvedValue(ok(suppressed));
+    await run(quiet, makeMessage(), 2);
+    expect(quiet.notifier.notifySignal).not.toHaveBeenCalled();
+  });
+
+  // The thread is always written before an active signal is saved, so an active signal without its
+  // thread can never heal: retrying would fail forever. It is logged once with everything needed to
+  // repair it, and the message is acknowledged.
+  it.each([
+    { label: "has threadId null", threadId: null, thread: null },
+    { label: "names a thread that does not exist", threadId: "thr-gone", thread: null },
+  ])("on redelivery of a saved active signal that $label, logs a terminal ERROR and acknowledges the message", async ({ threadId, thread }) => {
+    const h = makeHarness();
+    const orphan: Signal<InboundEmailSignalData> = { ...makeSavedSignal(), threadId };
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(orphan));
+    h.threadDb.getThread.mockResolvedValue(ok(thread));
+    const result = await run(h, makeMessage(), 2);
+    expect(result.isOk()).toBe(true);
+    const logged = h.logger.calls.find(c => c.context?.["code"] === "processor.active_signal_without_thread");
+    expect(logged?.method).toBe("error");
+    expect(logged?.context).toMatchObject({ signal: orphan, receiveCount: 2 });
+    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+  });
 
   it("on redelivery, returns the thread lookup error", async () => {
     const h = makeHarness();
@@ -581,14 +654,6 @@ describe("processInbound — dedup and retry-resume", () => {
     const result = await run(h, makeMessage(), 2);
     expect(result.isErr() && result.error.kind).toBe("db_error");
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
-  });
-
-  it("on redelivery, fails with 'thread not found on retry' when the thread is missing", async () => {
-    const h = makeHarness();
-    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
-    h.threadDb.getThread.mockResolvedValue(ok(null));
-    const result = await run(h, makeMessage(), 2);
-    expect(result.isErr() && result.error.kind === "db_error" && result.error.message).toBe("thread not found on retry");
   });
 
   it("on redelivery, fails and does not dispatch when the Aurora upsert fails", async () => {
