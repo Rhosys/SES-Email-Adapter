@@ -15,6 +15,13 @@ Safety net: `tests/processor/process-inbound.characterization.spec.ts` (commit `
 
 ## 1. Retry-resume structure (`_processInboundUnsafe`)
 
+- **Decided (user)** — After `getSignalByMessageId`, only "not found" differs: `createSignal(...)` runs everything up to and including `saveSignal` and returns `{ signal, resourceAssets }`. Everything after runs identically whether the signal was found or just created; every step is independent, always reruns, and itself decides whether a repeat is safe (a step that must not repeat first checks whether it already ran).
+- **Decided (user)** — `thread` is `Thread | null` after the signal fetch and is looked up only when `signal.threadId` is set. Every step checks it. The `!existing.threadId` guard is removed: blocked and quarantined signals are saved threadless by design.
+- **Decided (user)** — An `active` signal with no thread is a terminal ERROR (`processor.active_signal_without_thread`, full context) and the message is acknowledged: the thread is always written before an active signal (pinned by "saves the active signal after the thread…" and "returns the $label error without saving the signal"), so it cannot heal.
+- **Decided (user)** — Post-save steps on every status rerun: auto-unsubscribe (explicit sender block), resource upsert (ERROR and continue), quarantine notify, global reputation, stats (deduped by idempotency key), and, with a thread, calendar → Aurora → dispatch. Inputs come from the saved signal and the SQS message (`deriveOutcome(signal.data.matchedRules)` for urgency/`suppressNotification`).
+- **Decided (user)** — Resource assets travel in `createSignal`'s result, never on the signal, and the sanitizer is never re-run (it must run on the original email). A found signal upserts its resource with no assets; `saveResource` only `list_append`s when assets are given, so the first delivery's assets stay.
+- Superseded by the entries above where they differ:
+
 - **Decided** — The signal save is the commit point of ingest. Structure:
 
   ```ts
