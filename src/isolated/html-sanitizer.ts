@@ -195,11 +195,11 @@ interface TypeState {
 
 type Sides = { t: number; r: number; b: number; l: number };
 
-const EST_VIEWPORT_WIDTH_PX = 600;
+const EST_VIEWPORT_WIDTH_PX = 700;
 const EST_BODY_PADDING_PX = 16; // wrapEmailHtml (UI) gives <body> 1rem padding
 const EST_BASE_FONT_PX = 16;
-const EST_LINE_HEIGHT_FACTOR = 1.35;
-const EST_CHAR_WIDTH_EM = 0.52;
+const EST_LINE_HEIGHT_FACTOR = 1.2; // browsers resolve `line-height: normal` to ~1.15-1.2 for common fonts
+const EST_CHAR_WIDTH_EM = 0.5;
 const EST_DEFAULT_IMAGE_HEIGHT_PX = 150;
 const EST_IMAGE_ASPECT = 0.6;
 const EST_MAX_DEPTH = 60;
@@ -279,13 +279,21 @@ function lineHeightPx(t: TypeState): number {
   return t.lhPx ?? t.font * (t.lhFactor ?? EST_LINE_HEIGHT_FACTOR);
 }
 
+// Only these elements treat a `width`/`height` attribute as presentational. On any other
+// element (e.g. the `<div width="1">` mailing-list trackers) browsers ignore it.
+const SIZED_ATTR_TAGS = new Set(["TABLE", "TD", "TH", "TR", "IMG", "COL", "COLGROUP"]);
+
+function sizeAttr(el: LayoutNode, name: "width" | "height"): string | null | undefined {
+  return SIZED_ATTR_TAGS.has(el.tagName ?? "") ? el.getAttribute?.(name) : undefined;
+}
+
 /** Explicit width of an element in px (style wins over the width attribute), if declared. */
 function declaredWidth(el: LayoutNode, style: Record<string, string>, avail: number): number | undefined {
-  return lengthPx(style["width"], avail) ?? lengthPx(el.getAttribute?.("width"), avail);
+  return lengthPx(style["width"], avail) ?? lengthPx(sizeAttr(el, "width"), avail);
 }
 
 function declaredHeight(el: LayoutNode, style: Record<string, string>): number {
-  const h = lengthPx(style["height"], 0) ?? lengthPx(el.getAttribute?.("height"), 0) ?? 0;
+  const h = lengthPx(style["height"], 0) ?? lengthPx(sizeAttr(el, "height"), 0) ?? 0;
   return Math.max(h, lengthPx(style["min-height"], 0) ?? 0);
 }
 

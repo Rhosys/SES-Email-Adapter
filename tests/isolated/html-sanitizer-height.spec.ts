@@ -58,6 +58,13 @@ describe("html-sanitizer height estimate", () => {
     expect(withHidden).toBe(visible);
   });
 
+  it("ignores width/height attributes on elements that don't support them", () => {
+    // Mailing-list trackers like <div width="1"> must not squeeze their text to one char per line.
+    const plain = height("<div>_._,_._,_</div>");
+    const withAttr = height('<div width="1" height="1">_._,_._,_</div>');
+    expect(withAttr).toBe(plain);
+  });
+
   it("never exceeds the cap", () => {
     const h = height(`<table><tr><td height="999999">x</td></tr></table>`);
     expect(h).toBe(MAX_ESTIMATED_HEIGHT_PX);
