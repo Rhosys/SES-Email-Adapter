@@ -264,7 +264,7 @@ export class SignalClassifier {
         workflowData[field] = null;
         // mailto: links are intentionally unsupported — nullify silently, nothing to report.
         if (/^mailto:/i.test(value.trim())) continue;
-        this.logger.track("Classifier returned non-URL value for URL field — nullified.", { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
+        this.logger.reportToDevTeam("Classifier returned non-URL value for URL field — nullified.", { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
       }
     }
 
@@ -296,7 +296,7 @@ export class SignalClassifier {
     if (typeof coercedWorkflowData.currency === "string") {
       const raw = coercedWorkflowData.currency as string;
       if (!isValidCurrencyCode(raw)) {
-        this.logger.track("Classifier returned invalid currency code — nullified.", {
+        this.logger.reportToDevTeam("Classifier returned invalid currency code — nullified.", {
           code: "classifier.invalid_currency",
           value: raw,
           signalId: input.signalId,
@@ -388,7 +388,7 @@ export class SignalClassifier {
         if (filter.confidence === "NONE") continue;
 
         const detectionType = filter.type === "PROMPT_ATTACK" ? "PROMPT_ATTACK" : "CONTENT_FILTER";
-        this.logger.track("classifier.guardrail_detection", {
+        this.logger.reportToDevTeam("classifier.guardrail_detection", {
           code: "classifier.guardrail_detection",
           signalId,
           accountId,

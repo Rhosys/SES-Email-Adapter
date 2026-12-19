@@ -77,7 +77,7 @@ function makeMocks() {
     getInvocationId: vi.fn(),
     trackPoint: vi.fn(),
     info: vi.fn(),
-    track: vi.fn(),
+    reportToDevTeam: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
     critical: vi.fn(),

@@ -65,7 +65,7 @@ export class ThreadSavedStateService {
     const signals = signalsResult.value;
 
     if (signals.length > MAX_SIGNALS_BEFORE_ASYNC_WARNING) {
-      this.logger.track(
+      this.logger.reportToDevTeam(
         `Thread saved-state change touched ${signals.length} signals inline in the PATCH request. This cascade (one S3 tag call per attachment plus one DynamoDB write per signal, in series) is only safe for small threads — move it to an async job before threads of this size become common.`,
         { code: "thread_saved_state.inline_cascade_large", accountId, threadId, saved, signalCount: signals.length },
       );

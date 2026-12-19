@@ -183,7 +183,7 @@ const mockLogger = {
   getInvocationId: vi.fn().mockReturnValue("test-invocation-id"),
   trackPoint: vi.fn(),
   info: vi.fn(),
-  track: vi.fn(),
+  reportToDevTeam: vi.fn(),
   warn: vi.fn(),
   error: vi.fn(),
   critical: vi.fn(),

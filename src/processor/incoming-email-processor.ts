@@ -525,7 +525,7 @@ export class IncomingEmailProcessor {
     }
     const doneResult = await this.accountDb.markSenderUnsubscribe(accountId, aliasAddress, senderDomain, "unsubscribedAt");
     if (doneResult.isErr()) this.logger.warn("Auto-unsubscribed from blocked sender but failed to record it.", { code: "processor.sender_unsubscribe_record_failed", signal, senderDomain, error: doneResult.error });
-    this.logger.track("Auto-unsubscribed from user-blocked sender.", { code: "processor.sender_unsubscribed", signal, senderDomain, url: unsubscribe.url });
+    this.logger.reportToDevTeam("Auto-unsubscribed from user-blocked sender.", { code: "processor.sender_unsubscribed", signal, senderDomain, url: unsubscribe.url });
   }
 
   /**
@@ -601,7 +601,7 @@ export class IncomingEmailProcessor {
 
     // No match: we cannot know what this DSN was for. Suppress the dead address anyway (anti-spam),
     // TRACK with full context, drop. Promote to WARN if this becomes frequent.
-    this.logger.track("Inbound DSN did not resolve to any send of ours — suppressing the failed address and dropping. Origin is unknowable without a Message-ID match; promote to WARN if frequent.", { code: "processor.inbound_bounce.unmatched", ...logContext, referencedMsgId });
+    this.logger.reportToDevTeam("Inbound DSN did not resolve to any send of ours — suppressing the failed address and dropping. Origin is unknowable without a Message-ID match; promote to WARN if frequent.", { code: "processor.inbound_bounce.unmatched", ...logContext, referencedMsgId });
     return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
   }
 
@@ -744,13 +744,13 @@ export class IncomingEmailProcessor {
           this.logger.trackPoint("side_effect_forward_start");
           const forwardResult = await this.forwardingService.forward(toAddress, signal, thread);
           if (forwardResult.isErr()) {
-            this.logger.track(`Side-effect forward failed — will force retry: ${"message" in forwardResult.error ? forwardResult.error.message : "errorName" in forwardResult.error ? forwardResult.error.errorName : forwardResult.error.kind}`, { code: "processor.side_effect.forward_failed", signal, thread, payload, toAddress, error: forwardResult.error, receiveCount });
+            this.logger.reportToDevTeam(`Side-effect forward failed — will force retry: ${"message" in forwardResult.error ? forwardResult.error.message : "errorName" in forwardResult.error ? forwardResult.error.errorName : forwardResult.error.kind}`, { code: "processor.side_effect.forward_failed", signal, thread, payload, toAddress, error: forwardResult.error, receiveCount });
             criticalFailures.push(forwardResult.error);
           } else {
             this.logger.trackPoint("side_effect_forward_complete");
           }
         } catch (e) {
-          this.logger.track(`Side-effect forward threw unexpectedly — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.forward_error", signal, thread, payload, toAddress, error: e, receiveCount });
+          this.logger.reportToDevTeam(`Side-effect forward threw unexpectedly — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.forward_error", signal, thread, payload, toAddress, error: e, receiveCount });
           criticalFailures.push(e);
         }
       }
@@ -762,7 +762,7 @@ export class IncomingEmailProcessor {
         this.logger.trackPoint("side_effect_notify_start");
         const notifyResult = await this.notifier.notifySignal(accountId, thread, signal, signal.data.urgency ?? "normal");
         if (notifyResult.isErr()) {
-          this.logger.track(`Side-effect notification failed: ${notifyResult.error.message}`, { code: "processor.side_effect.notify_failed", signal, thread, payload, error: notifyResult.error, receiveCount });
+          this.logger.reportToDevTeam(`Side-effect notification failed: ${notifyResult.error.message}`, { code: "processor.side_effect.notify_failed", signal, thread, payload, error: notifyResult.error, receiveCount });
         }
         this.logger.trackPoint("side_effect_notify_complete");
       } catch (e) {
@@ -775,7 +775,7 @@ export class IncomingEmailProcessor {
     const dispatchResult = await this.handlerRegistry.dispatch(signal, thread, accountId);
     this.logger.trackPoint("side_effect_workflow_complete");
     if (dispatchResult.isErr()) {
-      this.logger.track(`Side-effect workflow dispatch failed — will force retry: ${dispatchResult.error.message}`, { code: "processor.side_effect.workflow_dispatch_failed", signal, thread, payload, error: dispatchResult.error, receiveCount });
+      this.logger.reportToDevTeam(`Side-effect workflow dispatch failed — will force retry: ${dispatchResult.error.message}`, { code: "processor.side_effect.workflow_dispatch_failed", signal, thread, payload, error: dispatchResult.error, receiveCount });
       criticalFailures.push(dispatchResult.error);
     }
 
@@ -785,7 +785,7 @@ export class IncomingEmailProcessor {
     // "test", or the account is new with no threads yet, or onboarding hasn't seen a test).
     const pongResult = await this.shouldPong(accountId, signal);
     if (pongResult.isErr()) {
-      this.logger.track("Failed to evaluate pong eligibility — skipping pong.", { code: "processor.side_effect.pong_eligibility_failed", accountId, signalId: signal.id, error: pongResult.error, receiveCount });
+      this.logger.reportToDevTeam("Failed to evaluate pong eligibility — skipping pong.", { code: "processor.side_effect.pong_eligibility_failed", accountId, signalId: signal.id, error: pongResult.error, receiveCount });
     }
     if (pongResult.isOk() && pongResult.value) {
       try {
@@ -814,14 +814,14 @@ export class IncomingEmailProcessor {
           // Already logged an ERROR with full context inside sendReply — retrying would hit
           // the exact same hop count again and never succeed, so this is handled, not failed.
         } else if (sendResult.isErr()) {
-          this.logger.track(`Side-effect pong failed — will force retry: ${"message" in sendResult.error ? sendResult.error.message : sendResult.error.kind}`, { code: "processor.side_effect.pong_failed", signal, thread, payload, error: sendResult.error, receiveCount });
+          this.logger.reportToDevTeam(`Side-effect pong failed — will force retry: ${"message" in sendResult.error ? sendResult.error.message : sendResult.error.kind}`, { code: "processor.side_effect.pong_failed", signal, thread, payload, error: sendResult.error, receiveCount });
           criticalFailures.push(sendResult.error);
         } else {
           this.logger.trackPoint("side_effect_pong_complete");
           await this.markTestEmailReceived(accountId);
         }
       } catch (e) {
-        this.logger.track(`Side-effect pong failed — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.pong_failed", signal, thread, payload, error: e, receiveCount });
+        this.logger.reportToDevTeam(`Side-effect pong failed — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.pong_failed", signal, thread, payload, error: e, receiveCount });
         criticalFailures.push(e);
       }
     }
@@ -928,7 +928,7 @@ export class IncomingEmailProcessor {
             const replyTargetResult = isReplyTargetSafe(signal, approvedDomains);
             if (!replyTargetResult.safe) {
               shouldAutoSend = false;
-              this.logger.track("Auto-send suppressed — Reply-To domain mismatch.", {
+              this.logger.reportToDevTeam("Auto-send suppressed — Reply-To domain mismatch.", {
                 code: "processor.side_effect.reply_target_suppressed",
                 signal, thread, payload,
                 fromAddress: signal.data.from.address,
@@ -951,7 +951,7 @@ export class IncomingEmailProcessor {
           // by ReplySenderService's hop-count cap.
           if (shouldAutoSend && isAutomatedMessage(signal.data.headers)) {
             shouldAutoSend = false;
-            this.logger.track("Auto-send suppressed — inbound message is itself automated (Auto-Submitted/null Return-Path).", {
+            this.logger.reportToDevTeam("Auto-send suppressed — inbound message is itself automated (Auto-Submitted/null Return-Path).", {
               code: "processor.side_effect.auto_send_suppressed_automated",
               signal, thread, payload,
               fromAddress: signal.data.from.address,
@@ -998,7 +998,7 @@ export class IncomingEmailProcessor {
 
           const draftSaveResult = await this.threadDb.saveSignal(draft);
           if (draftSaveResult.isErr()) {
-            this.logger.track(`Side-effect auto-draft save failed — will force retry: ${draftSaveResult.error.message}`, { code: "processor.side_effect.auto_draft_failed", signal, thread, payload, error: draftSaveResult.error, receiveCount });
+            this.logger.reportToDevTeam(`Side-effect auto-draft save failed — will force retry: ${draftSaveResult.error.message}`, { code: "processor.side_effect.auto_draft_failed", signal, thread, payload, error: draftSaveResult.error, receiveCount });
             criticalFailures.push(draftSaveResult.error);
             continue;
           }
@@ -1010,7 +1010,7 @@ export class IncomingEmailProcessor {
               300,
             );
             if (dispatchResult.isErr()) {
-              this.logger.track(`Side-effect auto-draft SQS dispatch failed — draft remains pending_send, will not send automatically: ${dispatchResult.error.message}`, { code: "processor.side_effect.auto_draft_dispatch_failed", signal, thread, payload, signalId: draft.id, error: dispatchResult.error, receiveCount });
+              this.logger.reportToDevTeam(`Side-effect auto-draft SQS dispatch failed — draft remains pending_send, will not send automatically: ${dispatchResult.error.message}`, { code: "processor.side_effect.auto_draft_dispatch_failed", signal, thread, payload, signalId: draft.id, error: dispatchResult.error, receiveCount });
             }
           }
 
@@ -1020,7 +1020,7 @@ export class IncomingEmailProcessor {
         }
         this.logger.trackPoint("side_effect_auto_draft_complete");
       } catch (e) {
-        this.logger.track(`Side-effect auto-draft threw unexpectedly: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.auto_draft_error", signal, thread, payload, error: e, receiveCount });
+        this.logger.reportToDevTeam(`Side-effect auto-draft threw unexpectedly: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.auto_draft_error", signal, thread, payload, error: e, receiveCount });
       }
     }
 
@@ -1039,10 +1039,10 @@ export class IncomingEmailProcessor {
         // Every calendar event signal this email created gets its own forward
         const calendarSignalsResult = await this.threadDb.listLinkedCalendarSignals(accountId, thread.id, signal.id);
         if (calendarSignalsResult.isErr()) {
-          this.logger.track(`Calendar forward failed — linked calendar signal lookup errored, will force retry: ${calendarSignalsResult.error.message}`, { code: "processor.side_effect.calendar_forward_lookup_failed", signal, thread, payload, error: calendarSignalsResult.error, receiveCount });
+          this.logger.reportToDevTeam(`Calendar forward failed — linked calendar signal lookup errored, will force retry: ${calendarSignalsResult.error.message}`, { code: "processor.side_effect.calendar_forward_lookup_failed", signal, thread, payload, error: calendarSignalsResult.error, receiveCount });
           criticalFailures.push(calendarSignalsResult.error);
         } else if (calendarSignalsResult.value.length === 0) {
-          this.logger.track("Calendar forward skipped — no linked calendar signal found.", { code: "processor.side_effect.calendar_forward_no_signal", signal, thread, payload, receiveCount });
+          this.logger.reportToDevTeam("Calendar forward skipped — no linked calendar signal found.", { code: "processor.side_effect.calendar_forward_no_signal", signal, thread, payload, receiveCount });
         } else {
           for (const calendarSignal of calendarSignalsResult.value) {
             const forwardResult = await this.calendarForwarder.forwardInvite(
@@ -1057,7 +1057,7 @@ export class IncomingEmailProcessor {
               this.logger,
             );
             if (forwardResult.isErr()) {
-              this.logger.track(`Calendar forward failed — will force retry: ${"message" in forwardResult.error ? forwardResult.error.message : forwardResult.error.errorName}`, { code: "processor.side_effect.calendar_forward_failed", signal, thread, payload, calendarSignal, error: forwardResult.error, receiveCount });
+              this.logger.reportToDevTeam(`Calendar forward failed — will force retry: ${"message" in forwardResult.error ? forwardResult.error.message : forwardResult.error.errorName}`, { code: "processor.side_effect.calendar_forward_failed", signal, thread, payload, calendarSignal, error: forwardResult.error, receiveCount });
               criticalFailures.push(forwardResult.error);
             } else {
               this.logger.trackPoint("side_effect_calendar_forward_complete", { calendarSignalId: calendarSignal.id });
@@ -1065,7 +1065,7 @@ export class IncomingEmailProcessor {
           }
         }
       } catch (e) {
-        this.logger.track(`Calendar forward threw unexpectedly — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.calendar_forward_error", signal, thread, payload, error: e, receiveCount });
+        this.logger.reportToDevTeam(`Calendar forward threw unexpectedly — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.calendar_forward_error", signal, thread, payload, error: e, receiveCount });
         criticalFailures.push(e);
       }
     }
@@ -1098,12 +1098,12 @@ export class IncomingEmailProcessor {
     const resolved = await this.resolveAccountIdAndAlias(recipientAddress);
     if (resolved.isErr()) return err(resolved.error);
     if (!resolved.value) {
-      this.logger.track(`No account owns the recipient address ${recipientAddress || "(none)"} — dropping message.`, { code: "processor.no_account_for_recipient", recipientAddress, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
+      this.logger.reportToDevTeam(`No account owns the recipient address ${recipientAddress || "(none)"} — dropping message.`, { code: "processor.no_account_for_recipient", recipientAddress, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
       return err(noAccountError(recipientAddress, msg.compositeMailMessageId, msg.expectedAccountId));
     }
     const { accountId, aliasConfig } = resolved.value;
     if (msg.expectedAccountId !== undefined && msg.expectedAccountId !== accountId) {
-      this.logger.track("Derived accountId does not match expectedAccountId on the message — proceeding with the derived value.", { code: "processor.account_id_mismatch", expectedAccountId: msg.expectedAccountId, derivedAccountId: accountId, recipientAddress, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
+      this.logger.reportToDevTeam("Derived accountId does not match expectedAccountId on the message — proceeding with the derived value.", { code: "processor.account_id_mismatch", expectedAccountId: msg.expectedAccountId, derivedAccountId: accountId, recipientAddress, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
     }
 
     // 1. Dedup / retry-resume — a single signal lookup serves both. On force (reprocess)
@@ -1507,7 +1507,7 @@ export class IncomingEmailProcessor {
     // Discrepancy detection — only when the heuristic tiers (groupingKey, similarity) decided and
     // disagree. An In-Reply-To match is authoritative, so other tiers disagreeing with it is expected.
     if (!inReplyToThread && groupingKeyThread && similarityThread && groupingKeyThread.id !== similarityThread.id) {
-      this.logger.track(`Thread match discrepancy — the grouping key and similarity tiers picked different threads for signal ${inboundSignalId} (${classificationOutput.workflow} email "${parsed.subject}" from ${parsed.from.address}). Tier 1 inReplyTo -> no match (${inReplyToLookup.messageId ? `In-Reply-To "${inReplyToLookup.messageId}" is not a message on any thread` : "no In-Reply-To header"}); Tier 2 groupingKey (key derived from recipient + workflow + sender domain / order / ticket) -> thread ${groupingKeyThread.id} "${groupingKeyThread.subject}" (grouping key "${groupingKey}"); Tier 3 similarity (nearest embedding for this recipient above the threshold with a compatible sender organization) -> thread ${similarityThread.id} "${similarityThread.subject}". The lowest-numbered tier that matched wins, so the email was placed on the groupingKey thread. Action: compare the two thread subjects and decide which is correct. If the groupingKey thread is wrong, the grouping key for the "${classificationOutput.workflow}" workflow is too broad for this sender. If it is right, similarity is matching loosely and can be ignored.`, {
+      this.logger.reportToDevTeam(`Thread match discrepancy — the grouping key and similarity tiers picked different threads for signal ${inboundSignalId} (${classificationOutput.workflow} email "${parsed.subject}" from ${parsed.from.address}). Tier 1 inReplyTo -> no match (${inReplyToLookup.messageId ? `In-Reply-To "${inReplyToLookup.messageId}" is not a message on any thread` : "no In-Reply-To header"}); Tier 2 groupingKey (key derived from recipient + workflow + sender domain / order / ticket) -> thread ${groupingKeyThread.id} "${groupingKeyThread.subject}" (grouping key "${groupingKey}"); Tier 3 similarity (nearest embedding for this recipient above the threshold with a compatible sender organization) -> thread ${similarityThread.id} "${similarityThread.subject}". The lowest-numbered tier that matched wins, so the email was placed on the groupingKey thread. Action: compare the two thread subjects and decide which is correct. If the groupingKey thread is wrong, the grouping key for the "${classificationOutput.workflow}" workflow is too broad for this sender. If it is right, similarity is matching loosely and can be ignored.`, {
         code: "processor.thread_match_discrepancy",
         accountId,
         compositeMailMessageId: msg.compositeMailMessageId,
@@ -1616,7 +1616,7 @@ export class IncomingEmailProcessor {
     }
     this.logger.trackPoint("rules_evaluated", { matchedRuleCount: matchedRules.length });
     if (outcome.blockDisposition) {
-      this.logger.track(`Blocked email — rule matched with block disposition. accountId=${accountId}, alias=${recipientAddress}, subject="${parsed.subject}", sender=${parsed.from.address}`, { code: "processor.rule_block", disposition: outcome.blockDisposition, matchedRules: matchedRules.map(r => r.ruleId), msg, receiveCount, opts });
+      this.logger.reportToDevTeam(`Blocked email — rule matched with block disposition. accountId=${accountId}, alias=${recipientAddress}, subject="${parsed.subject}", sender=${parsed.from.address}`, { code: "processor.rule_block", disposition: outcome.blockDisposition, matchedRules: matchedRules.map(r => r.ruleId), msg, receiveCount, opts });
     }
 
     // Propagate assign_workflow to signal data — the signal should reflect the final workflow after all rules
@@ -1837,7 +1837,7 @@ export class IncomingEmailProcessor {
         type: a.type, label: a.label, ...(a.s3Key ? { s3Key: a.s3Key } : {}),
         rawValue: { scheme: URL.canParse(a.rawValue) ? new URL(a.rawValue).protocol : null, length: a.rawValue.length, sha256: createHash("sha256").update(a.rawValue).digest("hex") },
       }));
-      this.logger.track(`Assets extracted but no resource derived: ${reasonText}.`, { code: "processor.assets_without_resource", signal, thread, msg, receiveCount, opts, workflow: signal.data.workflow, workflowData: signal.data.workflowData, ...(resourceInfoResult.isErr() ? { error: resourceInfoResult.error } : {}), assets });
+      this.logger.reportToDevTeam(`Assets extracted but no resource derived: ${reasonText}.`, { code: "processor.assets_without_resource", signal, thread, msg, receiveCount, opts, workflow: signal.data.workflow, workflowData: signal.data.workflowData, ...(resourceInfoResult.isErr() ? { error: resourceInfoResult.error } : {}), assets });
     }
     if (resourceInfoResult.isOk() && resourceInfoResult.value) {
       const resourceInfo = resourceInfoResult.value;
@@ -2234,7 +2234,7 @@ export class IncomingEmailProcessor {
       if (annotateResult.isErr()) { this.logger.warn("Failed to annotate template function error", { code: "processor.annotate_template_failed", accountId, templateId, functionName, error: annotateResult.error }); }
     } catch {
       // Best-effort — don't fail draft generation if annotation fails
-      this.logger.track("Failed to annotate template function error.", { code: "processor.annotate_template_failed", accountId, templateId, functionName });
+      this.logger.reportToDevTeam("Failed to annotate template function error.", { code: "processor.annotate_template_failed", accountId, templateId, functionName });
     }
   }
 }
@@ -2380,7 +2380,7 @@ function buildSignal(opts: {
       const originalBytes = Buffer.byteLength(htmlBody, "utf-8");
       htmlBody = result.html;
       htmlBodyTruncated = true;
-      logger?.track("HTML body truncated before DynamoDB storage — full content in S3.", {
+      logger?.reportToDevTeam("HTML body truncated before DynamoDB storage — full content in S3.", {
         code: "processor.html_body_truncated",
         signalId,
         originalBytes,

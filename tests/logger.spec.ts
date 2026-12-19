@@ -131,7 +131,7 @@ describe("logger edge cases", () => {
       const logger = new RequestLogger({ containerId: "test1234" });
       // Do NOT call startInvocation — startTime remains 0
       logger.trackPoint("early.point");
-      logger.track("timing.report");
+      logger.reportToDevTeam("timing.report");
 
       const output = consoleSpy.mock.calls[0]![0] as Record<string, unknown>;
       expect(output.level).toBe("TRACK");

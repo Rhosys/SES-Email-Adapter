@@ -202,7 +202,7 @@ export class CalendarForwarder {
     const calendarData = calendarSignal.data;
 
     if (!calendarForwardingAddress) {
-      logger.track("Calendar forwarding skipped — no calendarForwardingAddress configured.", {
+      logger.reportToDevTeam("Calendar forwarding skipped — no calendarForwardingAddress configured.", {
         code: "processor.calendar_forwarder.no_forwarding_address",
         accountId,
         signalId: calendarSignal.id,

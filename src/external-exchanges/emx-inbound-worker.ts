@@ -99,7 +99,7 @@ export class EmxInboundWorker {
 
     const processResult = await this.processor.processInbound(message, receiveCount);
     if (processResult.isErr() && processResult.error.kind === "no_account_for_recipient") {
-      this.logger.track("EMX inbound: no alias found for recipient, attempting self-heal.", {
+      this.logger.reportToDevTeam("EMX inbound: no alias found for recipient, attempting self-heal.", {
         code: "emx.inbound.no_account_for_recipient.self_heal",
         source, providerMessageId, emxId, accountId, emailAddress: emx.emailAddress,
       });

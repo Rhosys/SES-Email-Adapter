@@ -223,7 +223,7 @@ export class DraftSendWorker {
     }
     const linked = linkedResult.value;
     if (!linked || !isEmailSignal(linked)) {
-      this.logger.track("Draft send: linked signal missing or not an email — In-Reply-To will be omitted.", { code: "draft_send.linked_signal_not_found", signalId: signal.id, accountId, linkedSignalId });
+      this.logger.reportToDevTeam("Draft send: linked signal missing or not an email — In-Reply-To will be omitted.", { code: "draft_send.linked_signal_not_found", signalId: signal.id, accountId, linkedSignalId });
       return undefined;
     }
     const messageId = linked.data.headers["message-id"];

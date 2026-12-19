@@ -1750,7 +1750,7 @@ describe("IncomingEmailProcessor", () => {
     });
 
     it("TRACKs an unmatched DSN (no Message-ID resolved to one of our sends) with full context", async () => {
-      const trackSpy = vi.spyOn(mockLogger, "track");
+      const trackSpy = vi.spyOn(mockLogger, "reportToDevTeam");
 
       await processor.processInbound(makeMessage(), 1);
 
@@ -1863,7 +1863,7 @@ describe("IncomingEmailProcessor", () => {
       vi.mocked(threadDb.findSignalByEmailMessageId).mockReturnValueOnce(Promise.resolve(ok({
         id: "sgn-cal-1", signalLookupId: "ses-rsvp-1", threadId: "thr-1", accountId: TEST_ACCOUNT_ID, status: "active", source: "signal", type: "calendar_event",
       })));
-      const trackSpy = vi.spyOn(mockLogger, "track");
+      const trackSpy = vi.spyOn(mockLogger, "reportToDevTeam");
 
       await processor.processInbound(makeMessage(), 1);
 

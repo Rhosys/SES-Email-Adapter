@@ -155,7 +155,7 @@ export class SignalsApi {
           return [];
         }
         if (listResult.value.nextCursor) {
-          logger.track("Quarantine partition has more than one page — siblings beyond the first page were not cascaded.", { code: "api.quarantine_response.sibling_list_multiple_pages", accountId, signalId });
+          logger.reportToDevTeam("Quarantine partition has more than one page — siblings beyond the first page were not cascaded.", { code: "api.quarantine_response.sibling_list_multiple_pages", accountId, signalId });
         }
         return listResult.value.items.filter((s) => {
           if (s.signalLookupId === signal.signalLookupId) return false;

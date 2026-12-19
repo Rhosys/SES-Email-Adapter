@@ -170,7 +170,7 @@ export class EventBridgeSchedulerClient implements SchedulerClient {
         });
         return ok(undefined);
       }
-      this.logger.track("DeleteSchedule failed", {
+      this.logger.reportToDevTeam("DeleteSchedule failed", {
         code: "scheduler.delete.failed",
         scheduleName,
         error: e,

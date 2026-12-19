@@ -42,7 +42,7 @@ export class JsonLogicRuleEvaluator implements RuleEvaluator {
       const matched = await evalCondition(rule.condition, ruleContext);
       return { matched, dynamicActions: [], warnings: [] };
     } catch {
-      this.logger.track("Rule condition evaluation threw an exception. The json-logic engine failed to evaluate the condition expression. The rule will be treated as non-matching and processing continues.", { code: "rule_evaluator.condition.failed", ruleId: rule.id, condition: rule.condition });
+      this.logger.reportToDevTeam("Rule condition evaluation threw an exception. The json-logic engine failed to evaluate the condition expression. The rule will be treated as non-matching and processing continues.", { code: "rule_evaluator.condition.failed", ruleId: rule.id, condition: rule.condition });
       return { matched: false, dynamicActions: [], warnings: [] };
     }
   }
@@ -58,7 +58,7 @@ export class JsonLogicRuleEvaluator implements RuleEvaluator {
 
       if (response.isErr()) {
         await this.annotateRuleError(rule, response.error);
-        this.logger.track("User code execution failed for JS rule condition. The rule will be treated as non-matching.", {
+        this.logger.reportToDevTeam("User code execution failed for JS rule condition. The rule will be treated as non-matching.", {
           code: "rule_evaluator.js_condition.failed",
           ruleId: rule.id,
           accountId: context.signal.accountId,
@@ -70,7 +70,7 @@ export class JsonLogicRuleEvaluator implements RuleEvaluator {
 
       return interpretRuleResult(response.value.value);
     } catch (e) {
-      this.logger.track("Unexpected error invoking User Code Executor for JS rule condition.", {
+      this.logger.reportToDevTeam("Unexpected error invoking User Code Executor for JS rule condition.", {
         code: "rule_evaluator.js_condition.invoke_error",
         ruleId: rule.id,
         accountId: context.signal.accountId,
@@ -86,7 +86,7 @@ export class JsonLogicRuleEvaluator implements RuleEvaluator {
       if (annotateResult.isErr()) { this.logger.warn("Failed to annotate rule error", { code: "rule_evaluator.annotate_failed", ruleId: rule.id, error: annotateResult.error }); }
     } catch {
       // Best-effort — don't fail rule evaluation if annotation fails
-      this.logger.track("Failed to annotate rule error.", { code: "rule_evaluator.annotate_failed", ruleId: rule.id });
+      this.logger.reportToDevTeam("Failed to annotate rule error.", { code: "rule_evaluator.annotate_failed", ruleId: rule.id });
     }
   }
 }

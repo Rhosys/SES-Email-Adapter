@@ -52,23 +52,23 @@ export class CalendarReminderHandler {
     if (!collapse.winners.has(scheduled.id)) {
       const winner = meetingSignals.find(s => collapse.winners.has(s.id));
       if (winner?.data.method === "CANCEL") {
-        this.logger.track("Calendar reminder: the meeting was cancelled, discarding.", { code: "calendar_reminder.cancelled", message, scheduled, winner });
+        this.logger.reportToDevTeam("Calendar reminder: the meeting was cancelled, discarding.", { code: "calendar_reminder.cancelled", message, scheduled, winner });
       } else {
-        this.logger.track("Calendar reminder: a later message replaced the one this reminder was scheduled for, discarding.", { code: "calendar_reminder.superseded", message, scheduled, winner });
+        this.logger.reportToDevTeam("Calendar reminder: a later message replaced the one this reminder was scheduled for, discarding.", { code: "calendar_reminder.superseded", message, scheduled, winner });
       }
       return ok(undefined);
     }
 
     const eventStart = DateTime.fromISO(scheduled.data.startTime, { zone: "utc" });
     if (!eventStart.isValid || eventStart <= DateTime.utc()) {
-      this.logger.track("Calendar reminder: the meeting has started, discarding.", { code: "calendar_reminder.event_passed", message, scheduled });
+      this.logger.reportToDevTeam("Calendar reminder: the meeting has started, discarding.", { code: "calendar_reminder.event_passed", message, scheduled });
       return ok(undefined);
     }
 
     if (purpose === "rsvp_reminder") {
       const answered = partitionResult.value.some(s => isCalendarRsvpSignal(s) && rsvpSortKey(s.data) === rsvpSortKey(scheduled.data));
       if (answered) {
-        this.logger.track("Calendar reminder: the user already answered, discarding.", { code: "calendar_reminder.already_responded", message, scheduled });
+        this.logger.reportToDevTeam("Calendar reminder: the user already answered, discarding.", { code: "calendar_reminder.already_responded", message, scheduled });
         return ok(undefined);
       }
     }
@@ -78,7 +78,7 @@ export class CalendarReminderHandler {
     if (threadResult.isErr()) return err(threadResult.error);
     const thread = threadResult.value;
     if (!thread) {
-      this.logger.track("Calendar reminder: thread not found, discarding.", { code: "calendar_reminder.thread_missing", message, scheduled, threadId });
+      this.logger.reportToDevTeam("Calendar reminder: thread not found, discarding.", { code: "calendar_reminder.thread_missing", message, scheduled, threadId });
       return ok(undefined);
     }
 

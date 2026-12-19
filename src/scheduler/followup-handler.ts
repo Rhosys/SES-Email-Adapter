@@ -57,7 +57,7 @@ export class FollowupHandler {
 
     // 2. Stale-fire: thread missing or deleted → discard
     if (!thread || thread.status === "deleted") {
-      this.logger.track("Followup stale-fire: thread missing or deleted, discarding.", {
+      this.logger.reportToDevTeam("Followup stale-fire: thread missing or deleted, discarding.", {
         code: "followup.stale_fire",
         accountId,
         threadId,
@@ -96,7 +96,7 @@ export class FollowupHandler {
     }
 
     // 5. Any other status (e.g. report_violation) → discard without action
-    this.logger.track("Followup: thread in unexpected status, discarding.", {
+    this.logger.reportToDevTeam("Followup: thread in unexpected status, discarding.", {
       code: "followup.unexpected_status",
       thread,
     });

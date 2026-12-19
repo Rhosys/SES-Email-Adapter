@@ -221,7 +221,7 @@ export class ForwardingService implements IForwardingService {
       })
 
       if (!response.ok) {
-        this.logger.track("Webhook forwarding failed — non-2xx response", {
+        this.logger.reportToDevTeam("Webhook forwarding failed — non-2xx response", {
           code: "forwarding.webhook_failed",
           url,
           statusCode: response.status,
@@ -232,7 +232,7 @@ export class ForwardingService implements IForwardingService {
 
       return ok(undefined)
     } catch (e) {
-      this.logger.track("Webhook forwarding failed — network error or timeout", {
+      this.logger.reportToDevTeam("Webhook forwarding failed — network error or timeout", {
         code: "forwarding.webhook_error",
         url,
         error: e,

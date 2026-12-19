@@ -179,7 +179,7 @@ export class LambdaContentSanitizer implements ContentSanitizerClient {
       const allQrScanIssues = wireResult.qrScanIssues ?? [];
       const overLimitIssues = allQrScanIssues.filter(i => i.reason === "over_image_count_limit");
       if (overLimitIssues.length > 0) {
-        this.logger.track(`Content Sanitizer skipped QR scanning for ${overLimitIssues.length} image(s) beyond the per-email image limit (${overLimitIssues[0]!.detail ?? "limit reached"}).`, {
+        this.logger.reportToDevTeam(`Content Sanitizer skipped QR scanning for ${overLimitIssues.length} image(s) beyond the per-email image limit (${overLimitIssues[0]!.detail ?? "limit reached"}).`, {
           code: "content_sanitizer.qr_scan_image_limit",
           executedVersion,
           accountId: request.accountId,
@@ -191,7 +191,7 @@ export class LambdaContentSanitizer implements ContentSanitizerClient {
       const qrScanIssues = allQrScanIssues.filter(i => i.reason !== "over_image_count_limit");
       if (qrScanIssues.length > 0) {
         const reasons = [...new Set(qrScanIssues.map(i => i.reason))].join(", ");
-        this.logger.track(`Content Sanitizer skipped or failed QR scanning for ${qrScanIssues.length} image(s): ${reasons}`, {
+        this.logger.reportToDevTeam(`Content Sanitizer skipped or failed QR scanning for ${qrScanIssues.length} image(s): ${reasons}`, {
           code: "content_sanitizer.qr_scan_issues",
           executedVersion,
           accountId: request.accountId,

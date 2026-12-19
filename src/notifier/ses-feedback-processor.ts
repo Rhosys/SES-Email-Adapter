@@ -75,7 +75,7 @@ export class SesFeedbackProcessor {
 
       const result = await this.processFeedback(feedback);
       if (result.isErr()) {
-        this.logger.track(`Failed to process SES bounce/complaint feedback. A database operation failed while suppressing the address or disabling forward rules. The suppression entry may be incomplete: ${result.error.message}`, { code: "feedback.process_failed", error: result.error });
+        this.logger.reportToDevTeam(`Failed to process SES bounce/complaint feedback. A database operation failed while suppressing the address or disabling forward rules. The suppression entry may be incomplete: ${result.error.message}`, { code: "feedback.process_failed", error: result.error });
       }
     }
   }
@@ -122,7 +122,7 @@ export class SesFeedbackProcessor {
       if (sendType.systemResponsible) {
         this.logger.error(`SES ${kind} bounce on a ${sendType.sendType} send — a system email we send (from ${feedback.mail.source}, messageId ${feedback.mail.messageId}) failed delivery to ${recipients}.`, { code: "feedback.system_bounce", feedback });
       } else {
-        this.logger.track(`SES ${kind} bounce on a ${sendType.sendType} send — email from ${feedback.mail.source} (messageId ${feedback.mail.messageId}) bounced for ${recipients}.`, { code: "feedback.bounce", feedback });
+        this.logger.reportToDevTeam(`SES ${kind} bounce on a ${sendType.sendType} send — email from ${feedback.mail.source} (messageId ${feedback.mail.messageId}) bounced for ${recipients}.`, { code: "feedback.bounce", feedback });
       }
 
       // Resolve the originating send from the tags we stamped. A user-composed email surfaces a
@@ -164,7 +164,7 @@ export class SesFeedbackProcessor {
       if (sendType.systemResponsible) {
         this.logger.error(`SES complaint on a ${sendType.sendType} send — a system email we send (from ${from}, messageId ${messageId}) was marked as spam by ${recipients}.`, { code: "feedback.system_complaint", feedback });
       } else {
-        this.logger.track(`SES complaint on a ${sendType.sendType} send — email from ${from} (messageId ${messageId}) marked as spam by ${recipients}.`, { code: "feedback.complaint", feedback });
+        this.logger.reportToDevTeam(`SES complaint on a ${sendType.sendType} send — email from ${from} (messageId ${messageId}) marked as spam by ${recipients}.`, { code: "feedback.complaint", feedback });
       }
 
       for (const r of feedback.complaint.complainedRecipients) {
@@ -180,7 +180,7 @@ export class SesFeedbackProcessor {
       // A known SES event type (Delivery, Send, Reject, Open, Click, RenderingFailure,
       // DeliveryDelay, Subscription) that we don't act on today. Tracked rather than
       // silently dropped so it stays visible if it ever becomes unexpectedly frequent.
-      this.logger.track("SES feedback event received but not actioned by this processor.", { code: "feedback.unactioned_event_type", feedback });
+      this.logger.reportToDevTeam("SES feedback event received but not actioned by this processor.", { code: "feedback.unactioned_event_type", feedback });
     } else {
       this.logger.error("SES feedback notification with an unrecognised eventType/notificationType — check the SNS subscription or event-destination configuration.", { code: "feedback.unknown_type", feedback });
     }

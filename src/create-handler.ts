@@ -448,7 +448,7 @@ export function createHandler(root: HandlerDependencies) {
     const pathMatch = /\/accounts\/([^/?]+)/.exec(event.requestContext?.path ?? event.headers?.["x-forwarded-path"] ?? "");
     const accountId = pathMatch?.[1] ?? event.queryStringParameters?.["accountId"] ?? "";
     if (!accountId) {
-      logger.track("WS authorizer denied: accountId missing from both path and query string", { code: "handler.ws_authorizer.missing_account_id", event });
+      logger.reportToDevTeam("WS authorizer denied: accountId missing from both path and query string", { code: "handler.ws_authorizer.missing_account_id", event });
       return wsDeny(event.methodArn);
     }
 
@@ -546,7 +546,7 @@ export function createHandler(root: HandlerDependencies) {
           if (confirmResult.isErr()) {
             // "gone" is a benign race: the client disconnected between its frame and our reply.
             if (confirmResult.error.kind === "gone") {
-              logger.track(`WS connection closed before connect confirmation could be sent for account ${accountId}.`, { code: "handler.ws.confirm_gone", accountId, connectionId });
+              logger.reportToDevTeam(`WS connection closed before connect confirmation could be sent for account ${accountId}.`, { code: "handler.ws.confirm_gone", accountId, connectionId });
             } else {
               logger.error(`Failed to send WS connect confirmation for account ${accountId} to a connection that just sent us a frame.`, { code: "handler.ws.confirm_failed", accountId, connectionId }, confirmResult.error);
             }
@@ -563,7 +563,7 @@ export function createHandler(root: HandlerDependencies) {
       const parsed = JSON.parse(event.body) as { type?: unknown };
       return parsed.type === "ping" ? { type: "ping" } : undefined;
     } catch (error) {
-      logger.track("Received a WebSocket frame that is not valid JSON.", { code: "handler.ws.invalid_frame", body: event.body, requestContext: event.requestContext }, error);
+      logger.reportToDevTeam("Received a WebSocket frame that is not valid JSON.", { code: "handler.ws.invalid_frame", body: event.body, requestContext: event.requestContext }, error);
       return undefined;
     }
   }

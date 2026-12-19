@@ -27,7 +27,7 @@ function makeLogger(): Logger {
     getInvocationId: vi.fn(() => "inv-001"),
     trackPoint: vi.fn(),
     info: vi.fn(),
-    track: vi.fn(),
+    reportToDevTeam: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
     critical: vi.fn(),
@@ -175,7 +175,7 @@ describe("CalendarForwarder.forwardInvite — no-op when calendarForwardingAddre
 
     expect(result.isOk()).toBe(true);
     expect(emailService.sendRaw).not.toHaveBeenCalled();
-    expect(logger.track).toHaveBeenCalledWith(
+    expect(logger.reportToDevTeam).toHaveBeenCalledWith(
       expect.stringContaining("no calendarForwardingAddress"),
       expect.objectContaining({ code: "processor.calendar_forwarder.no_forwarding_address" }),
     );

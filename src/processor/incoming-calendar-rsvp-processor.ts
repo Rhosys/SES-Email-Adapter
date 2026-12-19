@@ -90,7 +90,7 @@ export class IncomingCalendarRsvpProcessor {
       // Most likely the user hit "reply" on a forwarded invite instead of RSVPing. Tracked so
       // we can see how often that happens and decide whether such replies need handling.
       const inReplyToMsgId = inReplyTo ? extractFirstInReplyTo(inReplyTo) : null;
-      this.logger.track("Calendar RSVP: no calendar attachment on message — dropping.", {
+      this.logger.reportToDevTeam("Calendar RSVP: no calendar attachment on message — dropping.", {
         code: "processor.calendar_response.no_ics",
         recipient,
         compositeMailMessageId: msg.compositeMailMessageId,
@@ -242,7 +242,7 @@ export class IncomingCalendarRsvpProcessor {
     );
     if (recordResult.isErr()) return err(recordResult.error);
 
-    this.logger.track("Calendar RSVP processed successfully.", {
+    this.logger.reportToDevTeam("Calendar RSVP processed successfully.", {
       code: "processor.calendar_response.success",
       accountId,
       threadId,

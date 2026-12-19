@@ -446,7 +446,7 @@ function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logg
   for (const record of records) {
     const method = record.event.method.toUpperCase();
     if (!isCalendarMeetingMethod(method)) {
-      logger.track(`Calendar record with METHOD ${method} is not stored; only REQUEST, CANCEL and PUBLISH become calendar event signals.`, {
+      logger.reportToDevTeam(`Calendar record with METHOD ${method} is not stored; only REQUEST, CANCEL and PUBLISH become calendar event signals.`, {
         code: "ics_parser.unhandled_method",
         method,
         calendarEvent: record.event,
@@ -470,7 +470,7 @@ function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logg
     const cancelled = group.some((r) => r.event.method === "CANCEL");
 
     if (group.length > 1) {
-      logger.track(`Calendar event assembled from ${group.length} record(s) across attachments; collapsed to one signal.`, {
+      logger.reportToDevTeam(`Calendar event assembled from ${group.length} record(s) across attachments; collapsed to one signal.`, {
         code: "ics_parser.multiple_records_collapsed",
         calendarEvents: group.map(r => r.event),
         winner: winnerRecord.event,
@@ -510,7 +510,7 @@ export class IcsParser {
     const calendarAttachments = attachments.filter(isCalendarAttachment);
 
     if (calendarAttachments.length > 1) {
-      this.logger.track(
+      this.logger.reportToDevTeam(
         `Multiple calendar attachments found on signal (${calendarAttachments.length}). Extracting events from all of them.`,
         {
           code: "ics_parser.multiple_calendar_attachments",

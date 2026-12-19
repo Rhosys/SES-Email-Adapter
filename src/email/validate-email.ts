@@ -10,7 +10,7 @@ export function isValidEmail(value: string, logger: Logger): boolean {
   const regexResult = emailRegex.test(value);
 
   if (zodResult !== regexResult) {
-    logger.track("Email validation divergence between zod and RFC regex. Both must pass for the email to be considered valid.", {
+    logger.reportToDevTeam("Email validation divergence between zod and RFC regex. Both must pass for the email to be considered valid.", {
       code: "email.validation_divergence",
       email: value,
       zodPassed: zodResult,

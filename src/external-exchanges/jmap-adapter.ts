@@ -364,14 +364,14 @@ export class JmapAdapter implements ProviderAdapter {
     const deviceClientId = body["deviceClientId"] as string | undefined;
 
     if (!deviceClientId || !token) {
-      this.logger.track("JMAP webhook: missing deviceClientId or token", { code: "emx.jmap.webhook.missing_params" });
+      this.logger.reportToDevTeam("JMAP webhook: missing deviceClientId or token", { code: "emx.jmap.webhook.missing_params" });
       return ok(undefined);
     }
 
     // Parse compound deviceClientId → [accountId, emxId]
     const colonIdx = deviceClientId.indexOf(":");
     if (colonIdx < 1) {
-      this.logger.track("JMAP webhook: malformed deviceClientId", { code: "emx.jmap.webhook.unknown_device", deviceClientId });
+      this.logger.reportToDevTeam("JMAP webhook: malformed deviceClientId", { code: "emx.jmap.webhook.unknown_device", deviceClientId });
       return ok(undefined);
     }
     const accountId = deviceClientId.slice(0, colonIdx);
@@ -387,7 +387,7 @@ export class JmapAdapter implements ProviderAdapter {
     const tokenBuf = Buffer.from(token);
     const expectedBuf = Buffer.from(expectedToken);
     if (tokenBuf.length !== expectedBuf.length || !timingSafeEqual(tokenBuf, expectedBuf)) {
-      this.logger.track("JMAP webhook: invalid HMAC token", { code: "emx.jmap.webhook.invalid_hmac", deviceClientId });
+      this.logger.reportToDevTeam("JMAP webhook: invalid HMAC token", { code: "emx.jmap.webhook.invalid_hmac", deviceClientId });
       return ok(undefined);
     }
 
@@ -400,12 +400,12 @@ export class JmapAdapter implements ProviderAdapter {
 
     const emx = emxResult.value;
     if (!emx || emx.platform !== "jmap") {
-      this.logger.track("JMAP webhook: unknown deviceClientId", { code: "emx.jmap.webhook.unknown_device", deviceClientId });
+      this.logger.reportToDevTeam("JMAP webhook: unknown deviceClientId", { code: "emx.jmap.webhook.unknown_device", deviceClientId });
       return ok(undefined);
     }
 
     if (emx.status !== "active") {
-      this.logger.track("JMAP webhook: exchange no longer active", { code: "emx.jmap.webhook.inactive_exchange", emxId: emx.id, status: emx.status });
+      this.logger.reportToDevTeam("JMAP webhook: exchange no longer active", { code: "emx.jmap.webhook.inactive_exchange", emxId: emx.id, status: emx.status });
       return ok(undefined);
     }
 

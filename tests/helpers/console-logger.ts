@@ -14,7 +14,7 @@ export function createConsoleLogger(): Logger {
     getInvocationId() { return invocationId; },
     trackPoint() { /* no-op */ },
     info(msg, ctx) { console.log("[info]", msg, ctx ?? ""); },
-    track(msg, ctx) { console.log("[track]", msg, ctx ?? ""); },
+    reportToDevTeam(msg, ctx) { console.log("[track]", msg, ctx ?? ""); },
     warn(msg, ctx) { console.warn("[warn]", msg, ctx ?? ""); },
     error(msg, ctx) { console.error("[error]", msg, ctx ?? ""); },
     critical(msg, ctx) { console.error("[critical]", msg, ctx ?? ""); },

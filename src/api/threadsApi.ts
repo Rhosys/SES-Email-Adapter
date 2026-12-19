@@ -228,7 +228,7 @@ export class ThreadsApi {
             logger.error(`Failed to save sender for report violation: ${saveSenderResult.error.message}`, { code: "api.thread.report_violation.save_sender_failed", error: saveSenderResult.error });
             return err(c, 500, "Internal Server Error");
           }
-          logger.track("Thread reported as GDPR violation. Sender domain blocked with report_violation policy and thread deleted.", {
+          logger.reportToDevTeam("Thread reported as GDPR violation. Sender domain blocked with report_violation policy and thread deleted.", {
             code: "api.thread.report_violation", signal, thread, senderDomain: senderETLD1,
           });
         }
@@ -352,7 +352,7 @@ export class ThreadsApi {
         return err(c, 500, "Internal Server Error");
       }
       if (result.value.items.length > MANY_THREAD_SIGNALS) {
-        logger.track(`Thread has more than ${MANY_THREAD_SIGNALS} signals; calendar cards are collapsed within each page of ${THREAD_SIGNALS_PAGE_SIZE}.`, {
+        logger.reportToDevTeam(`Thread has more than ${MANY_THREAD_SIGNALS} signals; calendar cards are collapsed within each page of ${THREAD_SIGNALS_PAGE_SIZE}.`, {
           code: "api.thread.many_signals",
           levelThreshold: 20,
           accountId,
@@ -571,7 +571,7 @@ export class ThreadsApi {
       }
 
       if (signal.data.from.address !== thread.recipientAddress) {
-        logger.track("Draft send: from address does not match thread alias — rejecting.", {
+        logger.reportToDevTeam("Draft send: from address does not match thread alias — rejecting.", {
           code: "draft_send.from_address_mismatch", signal, thread,
           fromAddress: signal.data.from.address, threadRecipientAddress: thread.recipientAddress,
         });
@@ -661,7 +661,7 @@ export class ThreadsApi {
       }
 
       if (unsubscribe.type === "mailto") {
-        logger.track("Unsubscribe via mailto — user must complete externally.", {
+        logger.reportToDevTeam("Unsubscribe via mailto — user must complete externally.", {
           code: "unsubscribe.mailto_pending", signal: emailSignal, thread, url: unsubscribe.url,
         });
       }

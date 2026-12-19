@@ -286,7 +286,7 @@ export class AccountsApi {
       const profiles = await Promise.all(users.map(async (u) => {
         const profileResult = await access.getUserProfile(u.userId);
         if (profileResult.isErr()) {
-          logger.track(`Failed to fetch user profile from Authress — returning user without profile data: ${profileResult.error.message}`, { code: "accounts.authress_profile_fetch_failed", userId: u.userId, error: profileResult.error });
+          logger.reportToDevTeam(`Failed to fetch user profile from Authress — returning user without profile data: ${profileResult.error.message}`, { code: "accounts.authress_profile_fetch_failed", userId: u.userId, error: profileResult.error });
           return u;
         }
         const { name, email, picture } = profileResult.value;
@@ -312,7 +312,7 @@ export class AccountsApi {
       }
       const inviteResult = await access.createInvite(accountId, body.email, body.role);
       if (inviteResult.isErr()) {
-        logger.track(`Authress invite creation failed. The Authress API rejected the invite request: ${inviteResult.error.message}`, { code: "invite.authress_creation_failed", accountId, email: body.email, error: inviteResult.error });
+        logger.reportToDevTeam(`Authress invite creation failed. The Authress API rejected the invite request: ${inviteResult.error.message}`, { code: "invite.authress_creation_failed", accountId, email: body.email, error: inviteResult.error });
         return err(c, 422, "Failed to create invite", "INVITE_CREATION_FAILED");
       }
       const { inviteId } = inviteResult.value;
@@ -362,7 +362,7 @@ export class AccountsApi {
       // untracked AccessRecord — this change wouldn't reach it, so their effective
       // permissions could silently diverge from what this endpoint reports. TRACK so this
       // is investigable if a discrepancy is ever reported.
-      logger.track("Role changed on canonical Authress record only — if user reports the change didn't take effect, check Authress directly for a separate AccessRecord granting them access to this account and reconcile manually.", { code: "accounts.user_role_updated", accountId, userId: targetUserId, role: body.role });
+      logger.reportToDevTeam("Role changed on canonical Authress record only — if user reports the change didn't take effect, check Authress directly for a separate AccessRecord granting them access to this account and reconcile manually.", { code: "accounts.user_role_updated", accountId, userId: targetUserId, role: body.role });
       logger.info("User role updated", { code: "api.users.role_updated", accountId, targetUserId, role: body.role });
       return c.json({ userId: targetUserId, role: body.role }, 200);
     });

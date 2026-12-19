@@ -4,8 +4,16 @@ import type { Logger, LogLevel } from "../../src/logger.js";
 
 const ALL_LEVELS: LogLevel[] = ["info", "track", "warn", "error", "critical"];
 
+const METHOD_FOR_LEVEL = {
+  info: "info",
+  track: "reportToDevTeam",
+  warn: "warn",
+  error: "error",
+  critical: "critical",
+} as const satisfies Record<LogLevel, keyof Logger>;
+
 function simulateConsumer(logger: Logger, level: LogLevel, message: string, context?: Record<string, unknown>): void {
-  logger[level](message, context);
+  logger[METHOD_FOR_LEVEL[level]](message, context);
 }
 
 describe("Mock logger routes all calls to mock.calls without stdout", () => {

@@ -363,7 +363,7 @@ export async function handler(event: ContentSanitizeRequest): Promise<ContentSan
   // the await itself never returns. This is a plain timer, not a Promise.race, precisely
   // so it still fires even if the awaited work hangs all the way to the Lambda timeout.
   const slowInvocationTimer = setTimeout(() => {
-    logger?.track("Content sanitizer invocation exceeded 50s — at risk of Lambda timeout.", { code: "content_sanitizer.slow_invocation", elapsedMs: Date.now() - start, accountId: event.accountId, rawMime: diagnostics.rawMime?.toString("latin1") });
+    logger?.reportToDevTeam("Content sanitizer invocation exceeded 50s — at risk of Lambda timeout.", { code: "content_sanitizer.slow_invocation", elapsedMs: Date.now() - start, accountId: event.accountId, rawMime: diagnostics.rawMime?.toString("latin1") });
   }, SLOW_INVOCATION_THRESHOLD_MS);
 
   // One happy-dom Window for the whole invocation (DOMPurify + post-processing + link
@@ -462,7 +462,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
     const parseElapsedMs = Date.now() - parseStart;
     logger?.trackPoint("mime_parse_complete");
     if (parseElapsedMs > SLOW_PARSE_THRESHOLD_MS) {
-      logger?.track("MIME parse exceeded 10s.", { code: "content_sanitizer.slow_parse", elapsedMs: parseElapsedMs, sizeBytes: rawMime.length, accountId: event.accountId, rawMime: rawMime.toString("latin1") });
+      logger?.reportToDevTeam("MIME parse exceeded 10s.", { code: "content_sanitizer.slow_parse", elapsedMs: parseElapsedMs, sizeBytes: rawMime.length, accountId: event.accountId, rawMime: rawMime.toString("latin1") });
     }
   } catch (e) {
     return {
@@ -609,7 +609,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
   logger?.trackPoint("attachments_processed", { attachmentRefCount: attachmentRefs.length, inlineImageCount: inlineImages.length, inlineImageRefCount: inlineImageRefs.length, droppedCount: droppedAttachments.length });
   if (droppedAttachments.length > 0) {
     const reasonSummary = summarizeDroppedReasons(droppedAttachments);
-    logger?.track(`Attachment(s) dropped from message: ${reasonSummary}`, {
+    logger?.reportToDevTeam(`Attachment(s) dropped from message: ${reasonSummary}`, {
       code: "content_sanitizer.attachments_dropped",
       accountId: event.accountId,
       droppedCount: droppedAttachments.length,

@@ -8,8 +8,16 @@ const NO_TRACK_POINT_LEVELS: LogLevel[] = ["info", "warn"];
 const STACK_LEVELS: LogLevel[] = ["warn", "track", "error", "critical"];
 const NO_STACK_LEVELS: LogLevel[] = ["info"];
 
+const METHOD_FOR_LEVEL = {
+  info: "info",
+  track: "reportToDevTeam",
+  warn: "warn",
+  error: "error",
+  critical: "critical",
+} as const satisfies Record<LogLevel, keyof RequestLogger>;
+
 function callLevel(logger: RequestLogger, level: LogLevel, message: string, context?: Record<string, unknown>): void {
-  logger[level](message, context);
+  logger[METHOD_FOR_LEVEL[level]](message, context);
 }
 
 function lastEntryFromSpies(...spies: Array<ReturnType<typeof vi.spyOn>>): Record<string, unknown> {
@@ -218,7 +226,7 @@ describe("startInvocation resets state and preserves container ID", () => {
     const logger = new RequestLogger({ containerId: "test1234" });
     logger.startInvocation("first-invocation");
     logger.trackPoint("old.point");
-    logger.track("before.reset");
+    logger.reportToDevTeam("before.reset");
 
     const firstEntry = lastEntryFromSpies(logSpy, warnSpy, errorSpy);
     expect(firstEntry.invocationId).toBe("first-invocation");
@@ -227,7 +235,7 @@ describe("startInvocation resets state and preserves container ID", () => {
     logSpy.mockClear();
     warnSpy.mockClear();
     errorSpy.mockClear();
-    logger.track("after.reset");
+    logger.reportToDevTeam("after.reset");
 
     const secondEntry = lastEntryFromSpies(logSpy, warnSpy, errorSpy);
     expect(secondEntry.invocationId).toBe("second-invocation");

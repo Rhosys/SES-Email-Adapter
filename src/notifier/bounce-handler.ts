@@ -105,11 +105,11 @@ export class BounceHandler {
       for (const recipient of bouncedRecipients) {
         const disableResult = await this.accountDb.disableRulesForwardingTo(accountId, recipient.address);
         if (disableResult.isErr()) {
-          this.logger.track(`Failed to disable rules forwarding to bounced address. The DynamoDB update returned an error. Emails may continue to be forwarded to the bouncing address: ${disableResult.error.message}`, { code: "feedback.disable_forward_failed", accountId, address: recipient.address, error: disableResult.error });
+          this.logger.reportToDevTeam(`Failed to disable rules forwarding to bounced address. The DynamoDB update returned an error. Emails may continue to be forwarded to the bouncing address: ${disableResult.error.message}`, { code: "feedback.disable_forward_failed", accountId, address: recipient.address, error: disableResult.error });
           continue;
         }
         for (const ruleId of disableResult.value) {
-          this.logger.track("Rule disabled due to permanent forward bounce", { code: "feedback.rule_disabled_on_bounce", accountId, ruleId, bouncedAddress: recipient.address });
+          this.logger.reportToDevTeam("Rule disabled due to permanent forward bounce", { code: "feedback.rule_disabled_on_bounce", accountId, ruleId, bouncedAddress: recipient.address });
         }
       }
     }

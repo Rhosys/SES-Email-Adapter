@@ -44,7 +44,8 @@ export interface Logger {
   // (its `.error` is unwrapped). When supplied, its readable message is appended to the title,
   // its `kind` fills `code` (unless context already has one), and the full error is attached as
   // structured context under `error` — so a call site never has to hand-inline the reason.
-  track(message: string, context?: Record<string, unknown>, error?: unknown): void;
+  /** Reports a problem or scenario to the development team. Emitted at level TRACK. Never for routine or expected events — use info. */
+  reportToDevTeam(message: string, context?: Record<string, unknown>, error?: unknown): void;
   warn(message: string, context?: Record<string, unknown>, error?: unknown): void;
   error(message: string, context?: Record<string, unknown>, error?: unknown): void;
   critical(message: string, context?: Record<string, unknown>, error?: unknown): void;
@@ -233,7 +234,7 @@ export class RequestLogger implements Logger {
     this.emit("info", message, context);
   }
 
-  track(message: string, context?: Record<string, unknown>, error?: unknown): void {
+  reportToDevTeam(message: string, context?: Record<string, unknown>, error?: unknown): void {
     this.emit("track", message, context, error);
   }
 

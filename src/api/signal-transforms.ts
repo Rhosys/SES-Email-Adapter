@@ -262,7 +262,7 @@ export class SignalTransformer {
   toApiSignal(signal: AnySignal, cdnBase: string): Result<Api.Signal, UnknownSignalTypeError> {
     const result = toApiSignal(signal, cdnBase);
     if (result.isErr() && !RETIRED_SIGNAL_TYPES.has(result.error.signalType)) {
-      this.logger.track(`Signal of type "${result.error.signalType}" has no API transform and was omitted from the response; a signal type reached the DB without a matching toApiSignal case.`, {
+      this.logger.reportToDevTeam(`Signal of type "${result.error.signalType}" has no API transform and was omitted from the response; a signal type reached the DB without a matching toApiSignal case.`, {
         code: "api.unknown_signal_type",
         levelThreshold: 20,
         signalId: result.error.signalId,

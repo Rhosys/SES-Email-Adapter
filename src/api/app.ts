@@ -227,7 +227,7 @@ export function createApp({ threadDb, resourceDb, accountDb, exchangesDb, auditD
     // await itself never returns. This is a plain timer, not a check after the await,
     // precisely so it still fires even if the request hangs all the way to Lambda timeout.
     const slowRequestTimer = setTimeout(() => {
-      logger.track("Request exceeded 25s — at risk of Lambda timeout.", { code: "api.slow_request", method: c.req.method, path: c.req.path, elapsedMs: Date.now() - start });
+      logger.reportToDevTeam("Request exceeded 25s — at risk of Lambda timeout.", { code: "api.slow_request", method: c.req.method, path: c.req.path, elapsedMs: Date.now() - start });
     }, 25_000);
 
     try {

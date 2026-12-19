@@ -113,7 +113,7 @@ export class HttpFcmClient implements FcmClient {
 
   async send(message: FcmMessage): Promise<FcmSendResult> {
     if (!this.credentials.client_email || !this.credentials.private_key) {
-      this.logger.track("FCM push skipped — no service account configured. To enable mobile push: (1) create a Firebase project, (2) Project Settings → Service Accounts → Generate new private key, (3) KMS-encrypt the JSON, (4) set FCM_SERVICE_ACCOUNT env var to the decrypted JSON at deploy time, (5) set FCM_PROJECT_ID to the Firebase project ID.", { code: "fcm.no_credentials", token: message.token });
+      this.logger.reportToDevTeam("FCM push skipped — no service account configured. To enable mobile push: (1) create a Firebase project, (2) Project Settings → Service Accounts → Generate new private key, (3) KMS-encrypt the JSON, (4) set FCM_SERVICE_ACCOUNT env var to the decrypted JSON at deploy time, (5) set FCM_PROJECT_ID to the Firebase project ID.", { code: "fcm.no_credentials", token: message.token });
       return { ok: false, error: "UNAVAILABLE", detail: "FCM service account not configured" };
     }
 
