@@ -2579,6 +2579,27 @@ describe("processInbound — calendar attachments", () => {
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
+  // One email is counted twice when the user approves it from quarantine: once as quarantined when
+  // it arrives, and once as allowed when the approval reprocesses it. Both writes land in the same
+  // day's stats item, so the approval's key must differ from the arrival's or it is dropped.
+  it("approving a quarantined email counts it as allowed with a key different from the one its quarantined count used", async () => {
+    const arrival = makeHarness();
+    arrival.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+    await run(arrival);
+    const [, arrivalMetric, , arrivalKey] = arrival.accountDb.incrementStatMetric.mock.calls.find(c => c[1] === "quarantined")!;
+    expect(arrivalMetric).toBe("quarantined");
+
+    const approval = makeHarness();
+    const quarantined = makeSavedSignal({ status: "quarantine_visible", threadId: null });
+    approval.threadDb.getSignalByMessageId
+      .mockResolvedValueOnce(ok(quarantined))
+      .mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "thr-landed" }));
+    await approval.processor.reprocessSignal(ACCOUNT_ID, COMPOSITE_ID, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
+    const [, approvalMetric, , approvalKey] = approval.accountDb.incrementStatMetric.mock.calls.find(c => c[1] === "allowed")!;
+    expect(approvalMetric).toBe("allowed");
+    expect(approvalKey).not.toBe(arrivalKey);
+  });
+
   it("approving a quarantined invite creates the calendar event on the new thread and forwards the invite to the user's calendar", async () => {
     const h = makeHarness();
     const quarantined = makeSavedSignal({ status: "quarantine_visible", threadId: null, data: { ...makeSavedSignal().data, attachments: [ICS_ATTACHMENT] } });
