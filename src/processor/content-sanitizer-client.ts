@@ -4,6 +4,7 @@ import type { DbError, Result } from "../errors.js";
 import type { S3RetentionTag } from "./retention.js";
 import type { Logger } from "../logger.js";
 import type { PresignedPost, UploadField } from "../s3-object-storage.js";
+import type { BodyHeightEstimate } from "../types/index.js";
 
 // ---------------------------------------------------------------------------
 // Types (mirror the Content Sanitizer Lambda's request/response)
@@ -90,7 +91,7 @@ export interface ContentSanitizeResponse {
     subject: string;
     textBody?: string;
     htmlBody?: string;
-    htmlBodyHeight?: number;
+    htmlBodyHeights?: BodyHeightEstimate[];
     attachments: AttachmentRef[];
     headers: Record<string, string>;
     sentAt?: string;
