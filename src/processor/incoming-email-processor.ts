@@ -1269,7 +1269,7 @@ export class IncomingEmailProcessor {
       ...(sanitizedParsed.replyTo ? { replyTo: sanitizedParsed.replyTo } : {}),
       ...(sanitizedParsed.textBody !== undefined ? { textBody: sanitizedParsed.textBody } : {}),
       ...(sanitizedParsed.htmlBody !== undefined ? { htmlBody: sanitizedParsed.htmlBody } : {}),
-      ...(sanitizedParsed.htmlBodyHeight !== undefined ? { htmlBodyHeight: sanitizedParsed.htmlBodyHeight } : {}),
+      ...(sanitizedParsed.htmlBodyHeights !== undefined ? { htmlBodyHeights: sanitizedParsed.htmlBodyHeights } : {}),
       ...(sanitizedParsed.sentAt !== undefined ? { sentAt: sanitizedParsed.sentAt } : {}),
       ...(sanitizedParsed.inlineImages ? { inlineImages: sanitizedParsed.inlineImages } : {}),
     };
@@ -2466,8 +2466,8 @@ function buildSignal(opts: {
       ...(parsed.replyTo !== undefined ? { replyTo: parsed.replyTo } : {}),
       ...(htmlBody !== undefined ? { htmlBody } : {}),
       ...(htmlBodyTruncated ? { htmlBodyTruncated: true } : {}),
-      // The estimate describes the full body; once truncated it no longer matches what is stored.
-      ...(parsed.htmlBodyHeight !== undefined && !htmlBodyTruncated ? { htmlBodyHeight: parsed.htmlBodyHeight } : {}),
+      // The estimates describe the full body; once truncated they no longer match what is stored.
+      ...(parsed.htmlBodyHeights !== undefined && !htmlBodyTruncated ? { htmlBodyHeights: parsed.htmlBodyHeights } : {}),
       ...(parsed.sentAt !== undefined ? { sentAt: parsed.sentAt } : {}),
       ...(unsubscribe !== undefined ? { unsubscribe } : {}),
       ...(parsed.inlineImages && parsed.inlineImages.length > 0 ? { inlineImages: parsed.inlineImages } : {}),

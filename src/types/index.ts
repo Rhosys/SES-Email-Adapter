@@ -444,6 +444,12 @@ export interface Attachment {
   s3Key: string;
 }
 
+/** Estimated rendered height of an email body when displayed in a frame `width` px wide. */
+export interface BodyHeightEstimate {
+  width: number;
+  height: number;
+}
+
 // A CID-referenced inline image too large (or too numerous — see MAX_INLINE_DATA_URI_COUNT
 // in the content sanitizer) to embed as a base64 data URI in htmlBody without risking the
 // DynamoDB 400KB item cap. Uploaded to S3 like a regular Attachment instead; only the s3Key
@@ -533,8 +539,8 @@ export interface InboundEmailSignalData extends EmailSignalDataBase {
   htmlBody?: string;
   /** Set to true when htmlBody was truncated before storage. Full content recoverable from S3 via s3Key. */
   htmlBodyTruncated?: boolean;
-  /** Estimated rendered height (px) of htmlBody from the content sanitizer. A layout-free heuristic; absent when truncated. */
-  htmlBodyHeight?: number;
+  /** Estimated rendered height (px) of htmlBody at several frame widths, from the content sanitizer. A layout-free heuristic; absent when truncated. */
+  htmlBodyHeights?: BodyHeightEstimate[];
   /** Inline CID images stored via S3 (not embedded as data URIs) — see InlineImageRef. */
   inlineImages?: InlineImageRef[];
 }
