@@ -157,6 +157,29 @@ describe("SesFeedbackProcessor — bounce subtype handling", () => {
     });
   });
 
+  describe.each(["OnAccountSuppressionList", "OnTenantSuppressionList"])("Permanent/%s", (subType) => {
+    it("logs at info with the subtype in the message, because nothing needs a developer", async () => {
+      await processor.processNotification(userSendBounce("Permanent", subType));
+
+      const log = findLog("feedback.bounce_on_ses_suppression_list");
+      expect(log?.method).toBe("info");
+      expect(log?.message).toContain(`Permanent/${subType}`);
+      expect(logger.calls.filter(c => c.method !== "info")).toEqual([]);
+    });
+
+    it("records our own suppression so the two lists converge", async () => {
+      await processor.processNotification(userSendBounce("Permanent", subType));
+
+      expect(processingDb.suppressAddress).toHaveBeenCalledTimes(1);
+    });
+
+    it("still surfaces the failed send to the user", async () => {
+      await processor.processNotification(userSendBounce("Permanent", subType));
+
+      expect(signalStore.saveSignal).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("Permanent/NoEmail", () => {
     it("logs an error with the subtype in the message", async () => {
       await processor.processNotification(userSendBounce("Permanent", "NoEmail"));

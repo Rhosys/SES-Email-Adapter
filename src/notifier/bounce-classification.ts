@@ -28,7 +28,18 @@ const MESSAGE_CONTENT_PROBLEM: BounceDisposition = {
   reasonFromSubType: true,
 };
 
+const BLOCKED_BY_OUR_SES_SUPPRESSION_LIST: BounceDisposition = {
+  code: "feedback.bounce_on_ses_suppression_list",
+  logLevel: "info",
+  explanation: "SES blocked the send because the address is on our SES suppression list, which SES fills from our own bounces and complaints. Recording it in our own suppression list so the two converge.",
+  actionable: true,
+  suppressRecipients: true,
+  reasonFromSubType: false,
+};
+
 const DISPOSITIONS: Record<string, BounceDisposition> = {
+  "Permanent/OnAccountSuppressionList": BLOCKED_BY_OUR_SES_SUPPRESSION_LIST,
+  "Permanent/OnTenantSuppressionList": BLOCKED_BY_OUR_SES_SUPPRESSION_LIST,
   "Transient/AutoReply": {
     code: "feedback.bounce_auto_reply",
     logLevel: "info",
