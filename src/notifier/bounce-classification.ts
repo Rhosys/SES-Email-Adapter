@@ -61,8 +61,8 @@ const DISPOSITIONS: Record<string, BounceDisposition> = {
   },
   "Permanent/Suppressed": {
     code: "feedback.bounce_sent_to_ses_suppressed_address",
-    logLevel: "reportToDevTeam",
-    explanation: "SES refused to send to an address on its own suppression list, which means our suppression check did not stop this send.",
+    logLevel: "warn",
+    explanation: "SES refused to send to an address on its global suppression list, which we cannot see or change. Recording it in our own suppression list so future sends are blocked before SES.",
     actionable: true,
     suppressRecipients: true,
     reasonFromSubType: false,

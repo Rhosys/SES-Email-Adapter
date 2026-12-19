@@ -142,11 +142,11 @@ describe("SesFeedbackProcessor — bounce subtype handling", () => {
   });
 
   describe("Permanent/Suppressed", () => {
-    it("reports to the dev team because our own suppression check should have blocked the send", async () => {
+    it("logs a warn because the SES global list is outside our control", async () => {
       await processor.processNotification(userSendBounce("Permanent", "Suppressed"));
 
       const log = findLog("feedback.bounce_sent_to_ses_suppressed_address");
-      expect(log?.method).toBe("track");
+      expect(log?.method).toBe("warn");
       expect(log?.message).toContain("Permanent/Suppressed");
     });
 
