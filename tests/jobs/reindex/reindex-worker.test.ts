@@ -387,9 +387,11 @@ describe("ReindexWorker — pure-copy mode", () => {
 
 describe("ReindexWorker — regenerate-from-S3 mode", () => {
   let worker: ReindexWorker;
+  let mockLogger: ReturnType<typeof createMockLogger>;
 
   beforeEach(() => {
-    worker = new ReindexWorker(createMockLogger());
+    mockLogger = createMockLogger();
+    worker = new ReindexWorker(mockLogger);
     ddbMock.reset();
     s3Mock.reset();
     mockUpsertEmbedding.mockClear().mockResolvedValue(ok(undefined));
@@ -595,8 +597,9 @@ describe("ReindexWorker — regenerate-from-S3 mode", () => {
 
     const result = await worker.processSegmentMessage(message);
 
-    // The expired signal fails → segment returns err for retry
-    expect(result.isErr()).toBe(true);
+    // The expired signal is permanently gone — it is skipped (warned), so the segment succeeds
+    expect(result.isOk()).toBe(true);
+    expect(mockLogger.calls.some((c) => c.method === "warn" && c.context?.["code"] === "reindex.worker.raw_email_expired")).toBe(true);
 
     // Aurora upsert called twice: once for cache hit, once for regenerated
     expect(mockUpsertEmbedding).toHaveBeenCalledTimes(2);

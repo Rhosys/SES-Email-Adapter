@@ -37,9 +37,21 @@ export interface MimeMessageOptions {
    * `Content-Type` header outright (`Header <Content-Type> is not supported`), so
    * calendar sends must go out as raw MIME. `method` is the iCalendar METHOD
    * (REQUEST, CANCEL, REPLY, …) and is echoed into the Content-Type per RFC 6047.
-   * When set, `textBody` is the `.ics` content and `htmlBody` is ignored.
+   * When set without `ics`, `textBody` is the `.ics` content and `htmlBody` is ignored
+   * (a bare iMIP message — used for RSVP replies to organizers).
+   *
+   * With `ics`, the message carries a human-readable body as well, in the structure Google
+   * Calendar and Outlook send invites with:
+   *   multipart/mixed
+   *   ├─ multipart/alternative
+   *   │   ├─ text/plain   (textBody)
+   *   │   ├─ text/html    (htmlBody, when present)
+   *   │   └─ text/calendar; method=… (ics) — what calendar clients act on
+   *   └─ application/ics attachment (invite.ics) — for clients that only offer an import
+   * A body-less calendar message reads as an empty email with an attachment, which spam
+   * filters treat as suspicious.
    */
-  calendar?: { method: string };
+  calendar?: { method: string; ics?: string };
   /** Extra headers (In-Reply-To, References, …). Values are sanitized like every other header. */
   headers?: Array<{ Name: string; Value: string }>;
   /**
@@ -129,6 +141,10 @@ export function buildMimeMessage(options: MimeMessageOptions): Uint8Array {
     "MIME-Version: 1.0",
   ];
 
+  if (options.calendar?.ics !== undefined) {
+    return buildRichCalendarMessage(options, lines, options.calendar.method, options.calendar.ics);
+  }
+
   const boundary = `alt_${crypto.randomUUID()}`;
   // Attachments (only meaningful for non-calendar sends — an iMIP body is a single actionable part).
   const attachments = options.calendar ? [] : (options.attachments ?? []);
@@ -142,7 +158,7 @@ export function buildMimeMessage(options: MimeMessageOptions): Uint8Array {
     // us from parsed email content, so take only the leading run of letters — anything after
     // the first non-letter (a stray CRLF, `;`, or injected text) is dropped so it can never
     // split the Content-Type header. Defaults to REQUEST if nothing usable remains.
-    const method = (/^[A-Za-z]+/.exec(options.calendar.method.trim())?.[0] ?? "REQUEST").toUpperCase();
+    const method = sanitizeCalendarMethod(options.calendar.method);
     innerContentLines.push(`Content-Type: text/calendar; method=${method}; charset=UTF-8`, "Content-Transfer-Encoding: base64");
   } else if (options.htmlBody) {
     innerContentLines.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
@@ -164,13 +180,7 @@ export function buildMimeMessage(options: MimeMessageOptions): Uint8Array {
 
   // Extra headers (In-Reply-To, References, …) always sit on the top-level header block, whether
   // or not the message is wrapped in multipart/mixed.
-  const extraHeaderLines: string[] = [];
-  for (const header of options.headers ?? []) {
-    if (RESERVED_HEADERS.has(header.Name.toLowerCase())) continue;
-    const value = sanitizeHeaderValue(header.Value);
-    if (!value) continue;
-    extraHeaderLines.push(`${sanitizeHeaderValue(header.Name)}: ${ASCII_PRINTABLE.test(value) ? value : encodeWord(value)}`);
-  }
+  const extraHeaderLines = buildExtraHeaderLines(options.headers);
 
   if (!hasAttachments) {
     // No attachments — top-level carries the inner content headers directly. Byte-identical to
@@ -206,4 +216,51 @@ export function buildMimeMessage(options: MimeMessageOptions): Uint8Array {
   mixedBody += `--${mixedBoundary}--\r\n`;
 
   return new Uint8Array(Buffer.from(`${headerBlock}\r\n\r\n${mixedBody}`, "utf8"));
+}
+
+function buildExtraHeaderLines(headers: MimeMessageOptions["headers"]): string[] {
+  const out: string[] = [];
+  for (const header of headers ?? []) {
+    if (RESERVED_HEADERS.has(header.Name.toLowerCase())) continue;
+    const value = sanitizeHeaderValue(header.Value);
+    if (!value) continue;
+    out.push(`${sanitizeHeaderValue(header.Name)}: ${ASCII_PRINTABLE.test(value) ? value : encodeWord(value)}`);
+  }
+  return out;
+}
+
+/** METHOD is a single token per RFC 5545 §3.7.2. It reaches us from parsed email content, so only
+ *  the leading run of letters is kept — it can never split the Content-Type header. */
+function sanitizeCalendarMethod(method: string): string {
+  return (/^[A-Za-z]+/.exec(method.trim())?.[0] ?? "REQUEST").toUpperCase();
+}
+
+/** See `MimeMessageOptions.calendar` for the structure. */
+function buildRichCalendarMessage(options: MimeMessageOptions, lines: string[], rawMethod: string, ics: string): Uint8Array {
+  const method = sanitizeCalendarMethod(rawMethod);
+  const mixedBoundary = `mixed_${crypto.randomUUID()}`;
+  const altBoundary = `alt_${crypto.randomUUID()}`;
+
+  const part = (boundary: string, contentType: string, body: string, extra: string[] = []): string =>
+    `--${boundary}\r\n`
+    + [`Content-Type: ${contentType}`, "Content-Transfer-Encoding: base64", ...extra].join("\r\n")
+    + `\r\n\r\n${encodeBody(body)}\r\n\r\n`;
+
+  const alternative = part(altBoundary, "text/plain; charset=UTF-8", options.textBody)
+    + (options.htmlBody ? part(altBoundary, "text/html; charset=UTF-8", options.htmlBody) : "")
+    + part(altBoundary, `text/calendar; method=${method}; charset=UTF-8`, ics)
+    + `--${altBoundary}--\r\n`;
+
+  const body = `--${mixedBoundary}\r\n`
+    + `Content-Type: multipart/alternative; boundary="${altBoundary}"\r\n\r\n`
+    + `${alternative}\r\n`
+    + part(mixedBoundary, `application/ics; name="invite.ics"`, ics, [`Content-Disposition: attachment; filename="invite.ics"`])
+    + `--${mixedBoundary}--\r\n`;
+
+  const headerBlock = [
+    ...lines,
+    `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
+    ...buildExtraHeaderLines(options.headers),
+  ].join("\r\n");
+  return new Uint8Array(Buffer.from(`${headerBlock}\r\n\r\n${body}`, "utf8"));
 }

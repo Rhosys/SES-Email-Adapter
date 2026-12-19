@@ -4,6 +4,7 @@ import { DateTime } from "luxon";
 import { generateId } from "../utils/id.js";
 import { getDomain } from "tldts";
 import { isValidEmail } from "../email/validate-email.js";
+import { sendOneClickUnsubscribe } from "../email/one-click-unsubscribe.js";
 import { computeUndoWindowSeconds } from "./undo-window.js";
 import { zParse } from "./validate.js";
 import { toApiThread, SignalTransformer } from "./signal-transforms.js";
@@ -21,6 +22,7 @@ import type { UpdateThreadFields, ThreadDatabase } from "../database/thread-data
 import type { AccountDatabase } from "../database/account-database.js";
 import type { Logger } from "../logger.js";
 import type { DraftSendDispatcher } from "../processor/draft-send-dispatcher.js";
+import type { ThreadSavedStateService } from "../thread-saved-state-service.js";
 import type { EmailService } from "../email/email-service.js";
 import type { CalendarForwarder } from "../processor/calendar/calendar-forwarder.js";
 import type { SchedulerClient } from "../scheduler/scheduler-client.js";
@@ -75,10 +77,11 @@ export class ThreadsApi {
     private readonly embeddingGenerator: EmbeddingGenerator,
     private readonly threadMatcher: ThreadMatcher,
     private readonly signalQueue: SignalQueue,
+    private readonly threadSavedState: ThreadSavedStateService,
   ) {}
 
   register(app: OpenAPIHono<AppEnv>, { authz, err, route }: RouteHelpers): void {
-    const { threadDb, accountDb, logger, draftSendDispatcher, schedulerClient, emailService, calendarForwarder, signalReprocessor, emailContentStore, contentCdnBaseUrl, embeddingGenerator, threadMatcher, signalQueue } = this;
+    const { threadDb, accountDb, logger, draftSendDispatcher, schedulerClient, emailService, calendarForwarder, signalReprocessor, emailContentStore, contentCdnBaseUrl, embeddingGenerator, threadMatcher, signalQueue, threadSavedState } = this;
     const signalTransformer = new SignalTransformer(logger);
 
     // A single-signal endpoint cannot represent a signal whose type has no API transform, so it
@@ -294,9 +297,23 @@ export class ThreadsApi {
         return err(c, 500, "Internal Server Error");
       }
 
-      const changedFields = Object.keys(fields).concat(statusChanged ? ["status"] : []);
+      let updatedThread = updateResult.value;
+      if (body.saved !== undefined) {
+        // Runs inline, after every other field is written: attachments, then signals, then the thread's
+        // own `saved` last. A failure leaves the thread's flag unchanged, so the client's retry redoes it.
+        const savedResult = await threadSavedState.apply(thread, body.saved);
+        if (savedResult.isErr()) {
+          logger.error(`Failed to apply thread saved state: ${savedResult.error.message}`, { code: "api.thread.saved_state_failed", accountId, threadId, saved: body.saved, error: savedResult.error });
+          return err(c, 500, "Failed to update saved state");
+        }
+        // Respond with the real final state (saved, and the restored retention on an unsave).
+        const refreshed = await threadDb.getThread(accountId, thread.id);
+        if (refreshed.isOk() && refreshed.value) updatedThread = refreshed.value;
+      }
+
+      const changedFields = Object.keys(fields).concat(statusChanged ? ["status"] : [], body.saved !== undefined ? ["saved"] : []);
       logger.info("Thread updated", { code: "api.threads.patched", accountId, threadId, changedFields });
-      return c.json(toApiThread(updateResult.value), 200);
+      return c.json(toApiThread(updatedThread), 200);
     });
 
     // -------------------------------------------------------------------------
@@ -628,26 +645,16 @@ export class ThreadsApi {
       const unsubscribe = emailSignal.data.unsubscribe!;
 
       if (unsubscribe.type === "server") {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 10000);
-        try {
-          const response = await fetch(unsubscribe.url, {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: "List-Unsubscribe=One-Click",
-            signal: controller.signal,
-          });
-          clearTimeout(timeout);
-          if (!response.ok) {
+        const unsubscribeResult = await sendOneClickUnsubscribe(unsubscribe.url);
+        if (unsubscribeResult.isErr()) {
+          if (unsubscribeResult.error.kind === "http_error") {
             logger.warn("Unsubscribe POST returned non-2xx.", {
-              code: "unsubscribe.post_failed", signal: emailSignal, thread, url: unsubscribe.url, statusCode: response.status,
+              code: "unsubscribe.post_failed", signal: emailSignal, thread, url: unsubscribe.url, statusCode: unsubscribeResult.error.statusCode,
             });
             return err(c, 503, "Unsubscribe endpoint returned an error");
           }
-        } catch (e) {
-          clearTimeout(timeout);
           logger.warn("Unsubscribe POST failed — network error or timeout.", {
-            code: "unsubscribe.post_error", signal: emailSignal, thread, url: unsubscribe.url, error: e,
+            code: "unsubscribe.post_error", signal: emailSignal, thread, url: unsubscribe.url, error: unsubscribeResult.error.cause,
           });
           return err(c, 503, "Failed to reach unsubscribe endpoint");
         }
@@ -879,6 +886,7 @@ export class ThreadsApi {
       // the original — viewing never does.
       if (type === "original") {
         const url = await emailContentStore.getRawEmailUrl(signal);
+        if (!url) return err(c, 404, "Raw email not available", "SIGNAL_NOT_FOUND");
         return c.redirect(url, 307);
       }
 

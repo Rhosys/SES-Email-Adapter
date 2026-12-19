@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Thread, Signal, View, Label, Rule, Domain, DnsRecord, Account, Alias, ForwardingTarget, EmailTemplate, InboundEmailSignalData } from "../../src/types/index.js";
 import { createApp } from "../../src/api/app.js";
-import { makeAppDeps } from "../helpers/app-deps.js";
+import { makeAppDeps, rawEmailUrlStub } from "../helpers/app-deps.js";
 import type { AuthService, AccessService, AccountUser, IForwardingService } from "../../src/api/app.js";
 import type { ThreadDatabase } from "../../src/database/thread-database.js";
 import type { AccountDatabase } from "../../src/database/account-database.js";
@@ -127,7 +127,6 @@ function makeAccountDb() {
     saveForwardingTarget: vi.fn().mockResolvedValue(ok(undefined)),
     deleteForwardingTarget: vi.fn().mockResolvedValue(ok(undefined)),
     updateDomainHealth: vi.fn().mockResolvedValue(ok(undefined)),
-    renameAlias: vi.fn().mockResolvedValue(ok(makeAlias())),
     saveSender: vi.fn().mockResolvedValue(ok(undefined)),
     removeSender: vi.fn().mockResolvedValue(ok(undefined)),
     listSenders: vi.fn().mockResolvedValue(ok([])),
@@ -600,6 +599,18 @@ describe("API", () => {
       const res = await req(app, "GET", `${A}/threads/arc-001/signals/SES%23msg-001/raw?type=original`);
       expect(res.status).toBe(307);
       expect(res.headers.get("location")).toBe("https://signed.test/key");
+    });
+
+    it("type=original returns 404 'Raw email not available' once the original has expired from storage", async () => {
+      vi.mocked(threadDb.getSignalById).mockResolvedValueOnce(ok(makeSignal()));
+      rawEmailUrlStub.value = null;
+      try {
+        const res = await req(app, "GET", `${A}/threads/arc-001/signals/SES%23msg-001/raw?type=original`);
+        expect(res.status).toBe(404);
+        expect(await res.json()).toMatchObject({ title: "Raw email not available", errorCode: "SIGNAL_NOT_FOUND" });
+      } finally {
+        rawEmailUrlStub.value = "https://signed.test/key";
+      }
     });
 
     it("returns 404 for an unknown signal", async () => {
@@ -1664,26 +1675,6 @@ describe("API", () => {
       expect(accountDb.upsertAlias).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Support Team" }));
     });
 
-    it("renames alias when newAddress domain is registered", async () => {
-      vi.mocked(accountDb.getDomain).mockResolvedValueOnce(ok(makeDomain({ domain: "newdomain.com" })));
-      vi.mocked(accountDb.renameAlias).mockResolvedValueOnce(ok(makeAlias({ aliasAddress: "me@newdomain.com", domain: "newdomain.com", aliasName: "me" })));
-      const res = await req(app, "PATCH", `${A}/aliases/me%40mydomain.com`, {
-        body: { newAddress: "me@newdomain.com" },
-      });
-      expect(res.status).toBe(200);
-      expect(accountDb.getDomain).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "newdomain.com");
-      expect(accountDb.renameAlias).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "me@mydomain.com", "me@newdomain.com");
-    });
-
-    it("returns 422 when newAddress domain is not registered", async () => {
-      const res = await req(app, "PATCH", `${A}/aliases/me%40mydomain.com`, {
-        body: { newAddress: "me@unregistered.com" },
-      });
-      expect(res.status).toBe(422);
-      const body = await res.json() as { errorCode: string };
-      expect(body.errorCode).toBe("DOMAIN_NOT_REGISTERED");
-      expect(accountDb.renameAlias).not.toHaveBeenCalled();
-    });
   });
 
   describe("DELETE /accounts/:accountId/aliases/:address", () => {

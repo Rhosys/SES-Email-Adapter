@@ -4,7 +4,7 @@ import { ForwardingService } from "../../src/forwarding/forwarding-service.js";
 import type { IForwardingTargetStore } from "../../src/forwarding/forwarding-service.js";
 import type { IEmailSignalStore } from "../../src/database/email-signal-store.js";
 import type { EmailService } from "../../src/email/email-service.js";
-import type { ForwardingTarget } from "../../src/types/index.js";
+import type { ForwardingTarget, Signal, Thread } from "../../src/types/index.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 
 vi.mock("../../src/email/template-renderer.js", () => ({
@@ -59,5 +59,30 @@ describe("ForwardingService.sendVerification — permanent SES error", () => {
       expect(result.error.reason).toContain("MessageRejected");
     }
     expect(logger.calls.some(c => c.method === "error" && c.context?.code === "forwarding.verify_send_permanent")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// forward — original email expired from storage
+// ---------------------------------------------------------------------------
+
+describe("ForwardingService.forward — expired original email", () => {
+  it("skips the email forward, warns, and returns ok when the original is gone from storage", async () => {
+    const emailService = makeEmailService();
+    const logger = createMockLogger();
+    const target: ForwardingTarget = { ...makeTarget(), status: "verified" };
+    const targetStore = { getForwardingTarget: vi.fn().mockResolvedValue(ok(target)) } as unknown as IForwardingTargetStore;
+    const emailSignalStore = { getOriginalEmail: vi.fn().mockResolvedValue(ok(null)) } as IEmailSignalStore;
+    const service = new ForwardingService(emailService, targetStore, emailSignalStore, "mail.test.com", logger);
+
+    const signal = { id: "sig-1", createdAt: "2019-01-01T00:00:00Z", data: { s3Key: "emails/old.eml" } } as unknown as Signal;
+    const thread = { id: "thr-1", accountId: "acct-test" } as unknown as Thread;
+
+    const result = await service.forward(target.id, signal, thread);
+
+    expect(result.isOk()).toBe(true);
+    expect(emailSignalStore.getOriginalEmail).toHaveBeenCalledWith("emails/old.eml");
+    expect(emailService.sendRaw).not.toHaveBeenCalled();
+    expect(logger.calls.some(c => c.method === "warn" && c.context?.code === "forwarding.original_email_expired")).toBe(true);
   });
 });

@@ -53,48 +53,34 @@ describe("AccountDatabase", () => {
     });
   });
 
-  describe("renameAlias", () => {
-    it("returns err with kind not_found when the alias does not exist", async () => {
-      // getAlias returns null (no item)
-      ddbMock.on(GetCommand).resolves({ Item: undefined });
-
-      const result = await db.renameAlias("acct-1", "old@example.com", "new@example.com");
-
-      expect(result.isErr()).toBe(true);
-      const error = result._unsafeUnwrapErr();
-      expect(error.kind).toBe("not_found");
-      if (error.kind === "not_found") {
-        expect(error.resource).toBe("alias");
-        expect(error.id).toBe("old@example.com");
-      }
-    });
-
-    it("returns ok(Alias) when rename succeeds", async () => {
-      const existingAlias = { id: "alias-1", accountId: "acct-1", address: "old@example.com", updatedAt: "2024-01-01" };
-
-      // First GetCommand: getAlias returns the existing alias
-      // Second QueryCommand: listSenders returns empty
-      ddbMock.on(GetCommand).resolves({ Item: existingAlias });
-      ddbMock.on(QueryCommand).resolves({ Items: [] });
-      ddbMock.on(PutCommand).resolves({});
-      ddbMock.on(DeleteCommand).resolves({});
-
-      const result = await db.renameAlias("acct-1", "old@example.com", "new@example.com");
-
+  describe("saveSender", () => {
+    it("updates only its own attributes, so unsubscribe markers survive a policy change", async () => {
+      ddbMock.on(UpdateCommand).resolves({});
+      const result = await db.saveSender("acct-1", "me@example.com", "sender.org", "block_reject");
       expect(result.isOk()).toBe(true);
-      const renamed = result._unsafeUnwrap();
-      expect(renamed.domain).toBe("example.com");
-      expect(renamed.aliasName).toBe("new");
-      expect(renamed.accountId).toBe("acct-1");
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+      const input = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
+      expect(input.Key).toEqual({ pk: "ACCT#acct-1", sk: "SENDER#example.com#me@example.com#sender.org" });
+      expect(input.ExpressionAttributeValues).toMatchObject({ ":policy": "block_reject", ":gsi1pk": "SENDER#sender.org", ":gsi1sk": "ACCT#acct-1#ALIAS#me@example.com" });
+      expect(input.UpdateExpression).not.toContain("unsubscribe");
+    });
+  });
+
+  describe("markSenderUnsubscribe", () => {
+    it.each(["unsubscribeSeenAt", "unsubscribedAt"] as const)("sets only %s on the sender record", async (field) => {
+      ddbMock.on(UpdateCommand).resolves({});
+      const result = await db.markSenderUnsubscribe("acct-1", "me@example.com", "sender.org", field);
+      expect(result.isOk()).toBe(true);
+      const input = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
+      expect(input.Key).toEqual({ pk: "ACCT#acct-1", sk: "SENDER#example.com#me@example.com#sender.org" });
+      expect(input.UpdateExpression).toBe("SET #field = :now");
+      expect(input.ExpressionAttributeNames).toEqual({ "#field": field });
     });
 
-    it("returns err with kind db_error when SDK fails during rename", async () => {
-      const existingAlias = { id: "alias-1", accountId: "acct-1", address: "old@example.com", updatedAt: "2024-01-01" };
-      ddbMock.on(GetCommand).resolves({ Item: existingAlias });
-      ddbMock.on(QueryCommand).resolves({ Items: [] });
-      ddbMock.on(PutCommand).rejects(new Error("InternalServerError"));
-
-      const result = await db.renameAlias("acct-1", "old@example.com", "new@example.com");
+    it("returns db_error when the update fails", async () => {
+      ddbMock.on(UpdateCommand).rejects(new Error("boom"));
+      const result = await db.markSenderUnsubscribe("acct-1", "me@example.com", "sender.org", "unsubscribedAt");
+      expect(result._unsafeUnwrapErr().kind).toBe("db_error");
     });
   });
 

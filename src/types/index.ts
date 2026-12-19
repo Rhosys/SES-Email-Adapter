@@ -351,6 +351,9 @@ export interface AliasSender {
   senderDomain: string;   // eTLD+1 of sender (e.g. "github.com")
   policy: SenderPolicy;
   addedAt: string;
+  // Blocked-sender auto-unsubscribe: first qualifying blocked email seen, then one-click POST succeeded.
+  unsubscribeSeenAt?: string;
+  unsubscribedAt?: string;
 }
 
 // Email template for auto_draft rule actions
@@ -531,6 +534,8 @@ export interface InboundEmailSignalData extends EmailSignalDataBase {
   htmlBody?: string;
   /** Set to true when htmlBody was truncated before storage. Full content recoverable from S3 via s3Key. */
   htmlBodyTruncated?: boolean;
+  /** Estimated rendered height (px) of htmlBody from the content sanitizer. A layout-free heuristic; absent when truncated. */
+  htmlBodyHeight?: number;
   /** Inline CID images stored via S3 (not embedded as data URIs) — see InlineImageRef. */
   inlineImages?: InlineImageRef[];
 }
@@ -609,6 +614,9 @@ export interface SignalBase {
   // of the domain type. It also drives S3 lifecycle tagging.
   // userDisplayedRetention is NEVER stored — derived at API response time via getUserDisplayedRetention().
   retentionDuration?: import("../processor/retention.js").RetentionDuration;
+  // Mirrors the parent Thread's `saved` pin. When true the signal never expires: saveSignal omits
+  // the DynamoDB ttl regardless of retentionDuration. Absent = normal retention.
+  saved?: boolean;
 }
 
 export type Signal<T = EmailSignalData> = SignalBase & { data: T };
@@ -674,6 +682,10 @@ export interface Thread {
   // The DynamoDB TTL attribute is derived from this at write time (thread-factory/saveThread) and
   // is NEVER part of the domain type.
   retentionDuration?: import("../processor/retention.js").RetentionDuration;
+  // User-pinned: the thread and every signal under it are exempt from retention expiry (no ttl),
+  // independent of retentionDuration, which keeps reflecting the resolved retention policy.
+  // Absent = not saved.
+  saved?: boolean;
   // Message-IDs of emails the user sent on this thread
   sentMessageIds?: string[];
   urgency?: ThreadUrgency;
@@ -1066,15 +1078,44 @@ export interface SesFeedback {
   bounce?: {
     bounceType: "Permanent" | "Transient" | "Undetermined";
     bounceSubType: string;
-    bouncedRecipients: Array<{ emailAddress: string; status?: string; action?: string }>;
+    bouncedRecipients: Array<{ emailAddress: string; status?: string; action?: string; diagnosticCode?: string }>;
     timestamp: string;
+    feedbackId?: string;
+    reportingMTA?: string;
+    remoteMtaIp?: string;
   };
   complaint?: {
     complainedRecipients: Array<{ emailAddress: string }>;
     complaintFeedbackType?: string;
+    complaintSubType?: string | null;
     timestamp: string;
+    feedbackId?: string;
+    userAgent?: string;
+    arrivalDate?: string;
   };
-  mail: { messageId: string; source: string; tags?: Record<string, string> };
+  delivery?: {
+    timestamp: string;
+    processingTimeMillis?: number;
+    recipients: string[];
+    smtpResponse?: string;
+    reportingMTA?: string;
+    remoteMtaIp?: string;
+  };
+  mail: {
+    messageId: string;
+    source: string;
+    timestamp?: string;
+    sourceArn?: string;
+    sendingAccountId?: string;
+    tenant?: { tenantName: string; tenantId: string };
+    destination?: string[];
+    headersTruncated?: boolean;
+    headers?: Array<{ name: string; value: string }>;
+    commonHeaders?: { from?: string[]; to?: string[]; date?: string; messageId?: string; subject?: string };
+    // SES event publishing delivers every message tag as an ARRAY of values (e.g.
+    // `"X-Numaeel-SignalId": ["sgn-…"]`), never a bare string.
+    tags?: Record<string, string[]>;
+  };
 }
 
 export function resolveSesEventType(feedback: { eventType?: string; notificationType?: string }): string | undefined {

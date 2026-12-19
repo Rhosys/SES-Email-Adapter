@@ -6,7 +6,10 @@ import type { ProcessingDatabase } from "../src/database/processing-database.js"
 import type { AccountDatabase } from "../src/database/account-database.js";
 import type { SesFeedback, Signal } from "../src/types/index.js";
 import { createMockLogger } from "./helpers/mock-logger.js";
-import { TAG_ACCOUNT_ID, TAG_TYPE, TAG_SIGNAL_ID, TAG_THREAD_ID, TAG_HEALTHCHECK_ID } from "../src/email/ses-tags.js";
+import type { MessageTag } from "@aws-sdk/client-sesv2";
+import { sesBounceEvent, sesComplaintEvent, sesDeliveryEvent, sesEventOfType, asIdentityNotification } from "./fixtures/ses-feedback.js";
+import type { SesBounceOptions } from "./fixtures/ses-feedback.js";
+import { TAG_ACCOUNT_ID, TAG_TYPE, TAG_SIGNAL_ID, TAG_THREAD_ID, TAG_HEALTHCHECK_ID, TAG_PURPOSE } from "../src/email/ses-tags.js";
 
 function makeSentSignal(overrides: { data?: Partial<Signal["data"]> } & Partial<Omit<Signal, "data">> = {}): Signal {
   const { data: dataOverrides, ...baseOverrides } = overrides;
@@ -41,22 +44,11 @@ function makeSentSignal(overrides: { data?: Partial<Signal["data"]> } & Partial<
   } as Signal;
 }
 
-function makeBounceFeedback(overrides: Partial<SesFeedback> = {}): SesFeedback {
-  return {
-    notificationType: "Bounce",
-    bounce: {
-      bounceType: "Permanent",
-      bounceSubType: "General",
-      bouncedRecipients: [{ emailAddress: "recipient@example.com", status: "5.1.1" }],
-      timestamp: "2024-06-01T12:05:00.000Z",
-    },
-    mail: {
-      messageId: "ses-msg-abc",
-      source: "me@example.com",
-      tags: { [TAG_ACCOUNT_ID]: "acct-001", [TAG_SIGNAL_ID]: "sgn-signal001", [TAG_THREAD_ID]: "arc-001" },
-    },
-    ...overrides,
-  };
+const tag = (Name: string, Value: string): MessageTag => ({ Name, Value });
+const USER_SEND_TAGS = [tag(TAG_TYPE, "draft-send"), tag(TAG_ACCOUNT_ID, "acct-001"), tag(TAG_SIGNAL_ID, "sgn-signal001"), tag(TAG_THREAD_ID, "arc-001")];
+
+function makeBounceFeedback(opts: SesBounceOptions = {}): SesFeedback {
+  return sesBounceEvent({ source: "me@example.com", messageTags: USER_SEND_TAGS, ...opts });
 }
 
 function makeProcessingDb(): ProcessingDatabase {
@@ -99,7 +91,7 @@ describe("SesFeedbackProcessor — bounce handling for user-sent signals", () =>
     vi.mocked(signalStore.getSignalById).mockResolvedValueOnce(ok(makeSentSignal({ source: "email" })));
 
     const result = await processor.processNotification(makeBounceFeedback({
-      mail: { messageId: "ses-msg-abc", source: "me@example.com", tags: { [TAG_ACCOUNT_ID]: "acct-001", [TAG_SIGNAL_ID]: "sgn-signal001", [TAG_THREAD_ID]: "arc-001" } },
+      messageTags: [tag(TAG_ACCOUNT_ID, "acct-001"), tag(TAG_SIGNAL_ID, "sgn-signal001"), tag(TAG_THREAD_ID, "arc-001")],
     }));
 
     expect(result.isOk()).toBe(true);
@@ -111,7 +103,7 @@ describe("SesFeedbackProcessor — bounce handling for user-sent signals", () =>
     vi.mocked(signalStore.getSignalById).mockResolvedValueOnce(ok(null));
 
     const result = await processor.processNotification(makeBounceFeedback({
-      mail: { messageId: "ses-msg-abc", source: "me@example.com", tags: { [TAG_ACCOUNT_ID]: "acct-001", [TAG_SIGNAL_ID]: "sgn-signal001", [TAG_THREAD_ID]: "arc-001" } },
+      messageTags: [tag(TAG_ACCOUNT_ID, "acct-001"), tag(TAG_SIGNAL_ID, "sgn-signal001"), tag(TAG_THREAD_ID, "arc-001")],
     }));
 
     expect(result.isOk()).toBe(true);
@@ -165,12 +157,9 @@ describe("SesFeedbackProcessor — bounce handling for user-sent signals", () =>
 
   it("does not revert original signal on transient bounce — deliverability signal still created", async () => {
     const transientFeedback = makeBounceFeedback({
-      bounce: {
-        bounceType: "Transient",
-        bounceSubType: "MailboxFull",
-        bouncedRecipients: [{ emailAddress: "recipient@example.com", status: "4.2.2" }],
-        timestamp: "2024-06-01T12:05:00.000Z",
-      },
+      bounceType: "Transient",
+      bounceSubType: "MailboxFull",
+      bouncedRecipients: [{ emailAddress: "recipient@example.com", status: "4.2.2" }],
     });
 
     const result = await processor.processNotification(transientFeedback);
@@ -207,11 +196,7 @@ describe("SesFeedbackProcessor — prefixed tag reading", () => {
 
   it("disables forward rules when X-Numaeel-AccountId and X-Numaeel-Type=forward are present", async () => {
     const feedback = makeBounceFeedback({
-      mail: {
-        messageId: "ses-msg-abc",
-        source: "me@example.com",
-        tags: { [TAG_ACCOUNT_ID]: "acct-001", [TAG_TYPE]: "forward" },
-      },
+      messageTags: [tag(TAG_ACCOUNT_ID, "acct-001"), tag(TAG_TYPE, "forward")],
     });
 
     const result = await processor.processNotification(feedback);
@@ -227,11 +212,7 @@ describe("SesFeedbackProcessor — prefixed tag reading", () => {
 
   it("skips account-specific correlation when X-Numaeel-AccountId is absent — suppression only", async () => {
     const feedback = makeBounceFeedback({
-      mail: {
-        messageId: "ses-msg-abc",
-        source: "me@example.com",
-        tags: { [TAG_TYPE]: "forward" },
-      },
+      messageTags: [tag(TAG_TYPE, "forward")],
     });
 
     const result = await processor.processNotification(feedback);
@@ -249,11 +230,7 @@ describe("SesFeedbackProcessor — prefixed tag reading", () => {
     vi.mocked(signalStore.getSignalById).mockResolvedValueOnce(ok(makeSentSignal()));
 
     const feedback = makeBounceFeedback({
-      mail: {
-        messageId: "ses-msg-abc",
-        source: "me@example.com",
-        tags: { [TAG_ACCOUNT_ID]: "acct-001", [TAG_SIGNAL_ID]: "sgn-signal001", [TAG_THREAD_ID]: "thr-abc" },
-      },
+      messageTags: [tag(TAG_ACCOUNT_ID, "acct-001"), tag(TAG_SIGNAL_ID, "sgn-signal001"), tag(TAG_THREAD_ID, "thr-abc")],
     });
 
     const result = await processor.processNotification(feedback);
@@ -266,15 +243,7 @@ describe("SesFeedbackProcessor — prefixed tag reading", () => {
     vi.mocked(signalStore.getSignalById).mockResolvedValueOnce(ok(makeSentSignal({ threadId: "arc-original" })));
 
     const feedback = makeBounceFeedback({
-      mail: {
-        messageId: "ses-msg-abc",
-        source: "me@example.com",
-        tags: {
-          [TAG_ACCOUNT_ID]: "acct-001",
-          [TAG_SIGNAL_ID]: "sgn-signal001",
-          [TAG_THREAD_ID]: "arc-from-tag",
-        },
-      },
+      messageTags: [tag(TAG_ACCOUNT_ID, "acct-001"), tag(TAG_SIGNAL_ID, "sgn-signal001"), tag(TAG_THREAD_ID, "arc-from-tag")],
     });
 
     const result = await processor.processNotification(feedback);
@@ -301,7 +270,7 @@ describe("SesFeedbackProcessor — origin/process logging", () => {
 
   it("logs a healthcheck bounce at error level with the healthcheck process + id", async () => {
     await processor.processNotification(makeBounceFeedback({
-      mail: { messageId: "ses-hc", source: "s", tags: { [TAG_HEALTHCHECK_ID]: "healthcheck-2026-07-08", purpose: "healthcheck" } },
+      messageTags: [tag(TAG_HEALTHCHECK_ID, "healthcheck-2026-07-08"), tag(TAG_PURPOSE, "healthcheck")],
     }));
 
     const log = logger.calls.find(c => (c.context as Record<string, unknown>)?.code === "feedback.system_bounce");
@@ -311,12 +280,12 @@ describe("SesFeedbackProcessor — origin/process logging", () => {
     const feedback = ctx.feedback as Record<string, unknown>;
     const mail = feedback.mail as Record<string, unknown>;
     const tags = mail.tags as Record<string, unknown>;
-    expect(tags[TAG_HEALTHCHECK_ID]).toBe("healthcheck-2026-07-08");
+    expect(tags[TAG_HEALTHCHECK_ID]).toEqual(["healthcheck-2026-07-08"]);
   });
 
   it("logs a non-system (forward) bounce at track level with the forward process", async () => {
     await processor.processNotification(makeBounceFeedback({
-      mail: { messageId: "ses-fwd", source: "s", tags: { [TAG_TYPE]: "forward", [TAG_ACCOUNT_ID]: "acct-001" } },
+      messageTags: [tag(TAG_TYPE, "forward"), tag(TAG_ACCOUNT_ID, "acct-001")],
     }));
 
     const log = logger.calls.find(c => (c.context as Record<string, unknown>)?.code === "feedback.bounce");
@@ -326,15 +295,14 @@ describe("SesFeedbackProcessor — origin/process logging", () => {
     const feedback = ctx.feedback as Record<string, unknown>;
     const mail = feedback.mail as Record<string, unknown>;
     const tags = mail.tags as Record<string, unknown>;
-    expect(tags[TAG_TYPE]).toBe("forward");
+    expect(tags[TAG_TYPE]).toEqual(["forward"]);
   });
 
   it("logs a healthcheck complaint at error level", async () => {
-    await processor.processNotification({
-      notificationType: "Complaint",
-      complaint: { complainedRecipients: [{ emailAddress: "x@y.com" }], timestamp: "2024-06-01T00:00:00.000Z" },
-      mail: { messageId: "ses-hc-c", source: "s", tags: { [TAG_HEALTHCHECK_ID]: "healthcheck-2026-07-08" } },
-    } as SesFeedback);
+    await processor.processNotification(sesComplaintEvent({
+      complainedRecipients: ["x@y.com"],
+      messageTags: [tag(TAG_TYPE, "healthcheck"), tag(TAG_HEALTHCHECK_ID, "healthcheck-2026-07-08")],
+    }));
 
     const log = logger.calls.find(c => (c.context as Record<string, unknown>)?.code === "feedback.system_complaint");
     expect(log).toBeDefined();
@@ -343,15 +311,14 @@ describe("SesFeedbackProcessor — origin/process logging", () => {
     const feedback = ctx.feedback as Record<string, unknown>;
     const mail = feedback.mail as Record<string, unknown>;
     const tags = mail.tags as Record<string, unknown>;
-    expect(tags[TAG_HEALTHCHECK_ID]).toBe("healthcheck-2026-07-08");
+    expect(tags[TAG_HEALTHCHECK_ID]).toEqual(["healthcheck-2026-07-08"]);
   });
 });
 
 describe("SesFeedbackProcessor — eventType vs notificationType resolution", () => {
   // deploy/email_routing.tf wires Bounce/Complaint via aws_sesv2_configuration_set_event_destination,
-  // AWS's "event publishing" API, which puts the discriminator in `eventType` rather than
-  // `notificationType`. These tests lock in that the real production shape is handled,
-  // not just the older `notificationType` shape used in the tests above.
+  // AWS's "event publishing" API, which puts the discriminator in `eventType`. The older
+  // identity-notification format puts it in `notificationType`; both must be handled.
   let logger: ReturnType<typeof createMockLogger>;
   let processor: SesFeedbackProcessor;
   let processingDb: ProcessingDatabase;
@@ -363,37 +330,28 @@ describe("SesFeedbackProcessor — eventType vs notificationType resolution", ()
   });
 
   it("suppresses the address for a Bounce carried in `eventType` (real config-set shape)", async () => {
-    const result = await processor.processNotification({
-      eventType: "Bounce",
-      bounce: {
-        bounceType: "Permanent",
-        bounceSubType: "General",
-        bouncedRecipients: [{ emailAddress: "recipient@example.com", status: "5.1.1" }],
-        timestamp: "2024-06-01T12:05:00.000Z",
-      },
-      mail: { messageId: "ses-msg-evt", source: "me@example.com", tags: {} },
-    } as unknown as SesFeedback);
+    const result = await processor.processNotification(sesBounceEvent());
+
+    expect(result.isOk()).toBe(true);
+    expect(processingDb.suppressAddress).toHaveBeenCalledTimes(1);
+  });
+
+  it("suppresses the address for a Bounce carried in `notificationType` (identity-notification shape)", async () => {
+    const result = await processor.processNotification(asIdentityNotification(sesBounceEvent()));
 
     expect(result.isOk()).toBe(true);
     expect(processingDb.suppressAddress).toHaveBeenCalledTimes(1);
   });
 
   it("suppresses the address for a Complaint carried in `eventType`", async () => {
-    const result = await processor.processNotification({
-      eventType: "Complaint",
-      complaint: { complainedRecipients: [{ emailAddress: "x@y.com" }], timestamp: "2024-06-01T00:00:00.000Z" },
-      mail: { messageId: "ses-msg-evt-c", source: "s", tags: {} },
-    } as unknown as SesFeedback);
+    const result = await processor.processNotification(sesComplaintEvent({ complainedRecipients: ["x@y.com"] }));
 
     expect(result.isOk()).toBe(true);
     expect(processingDb.suppressAddress).toHaveBeenCalledTimes(1);
   });
 
   it("TRACK-logs (does not silently drop) a known-but-unactioned event type, e.g. Delivery", async () => {
-    const result = await processor.processNotification({
-      eventType: "Delivery",
-      mail: { messageId: "ses-msg-delivery", source: "s", tags: {} },
-    } as unknown as SesFeedback);
+    const result = await processor.processNotification(sesDeliveryEvent());
 
     expect(result.isOk()).toBe(true);
     const log = logger.calls.find(c => (c.context as Record<string, unknown>)?.code === "feedback.unactioned_event_type");
@@ -404,14 +362,34 @@ describe("SesFeedbackProcessor — eventType vs notificationType resolution", ()
   });
 
   it("ERROR-logs a genuinely unrecognised eventType/notificationType instead of silently dropping it", async () => {
-    const result = await processor.processNotification({
-      eventType: "SomeFutureSesEventType",
-      mail: { messageId: "ses-msg-unknown", source: "s", tags: {} },
-    } as unknown as SesFeedback);
+    const result = await processor.processNotification(sesEventOfType("SomeFutureSesEventType"));
 
     expect(result.isOk()).toBe(true);
     const log = logger.calls.find(c => (c.context as Record<string, unknown>)?.code === "feedback.unknown_type");
     expect(log).toBeDefined();
     expect(log!.method).toBe("error");
+  });
+});
+
+describe("SesFeedbackProcessor — SES delivers tag values as arrays", () => {
+  it("passes scalar ids (not arrays) to getSignalById for a real calendar-rsvp bounce payload", async () => {
+    const signalStore = makeSignalStore();
+    vi.mocked(signalStore.getSignalById).mockResolvedValueOnce(ok(null));
+    const processingDb = makeProcessingDb();
+    const processor = new SesFeedbackProcessor(processingDb, makeAccountDb(), createMockLogger(), signalStore);
+
+    const feedback = sesBounceEvent({
+      source: "meetup@example.net",
+      bounceSubType: "OnTenantSuppressionList",
+      bouncedRecipients: [{ emailAddress: "info@example.com", status: "5.1.1" }],
+      messageTags: [tag(TAG_TYPE, "calendar-rsvp"), tag(TAG_THREAD_ID, "thr-1Chv8LdCxe33RH6ogUhRiw3c4"), tag(TAG_SIGNAL_ID, "sgn-1ChvK2VhHqPvRdLqqBCPoucf6"), tag(TAG_ACCOUNT_ID, "acc-t8cmlkkck3vtm")],
+    });
+    expect(feedback.mail.tags?.[TAG_SIGNAL_ID]).toEqual(["sgn-1ChvK2VhHqPvRdLqqBCPoucf6"]);
+
+    const result = await processor.processNotification(feedback);
+
+    expect(result.isOk()).toBe(true);
+    expect(signalStore.getSignalById).toHaveBeenCalledWith("acc-t8cmlkkck3vtm", "sgn-1ChvK2VhHqPvRdLqqBCPoucf6", "thr-1Chv8LdCxe33RH6ogUhRiw3c4");
+    expect(processingDb.suppressAddress).toHaveBeenCalledTimes(1);
   });
 });

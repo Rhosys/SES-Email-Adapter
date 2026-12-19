@@ -1,5 +1,4 @@
 import { describe, it, expect } from "vitest";
-import { DateTime } from "luxon";
 import {
   getRetentionForPlan,
   getUserDisplayedRetention,
@@ -8,125 +7,19 @@ import {
   isWithinPlanLimit,
   BillingPlan,
   RetentionDuration,
-  RETENTION_TAGS,
-  S3_PREFIXES,
-  toSavedKey,
-  effectiveEmailKey,
-  LIFECYCLE_EXPIRY_DAYS,
 } from "../../src/embedding/retention-tier.js";
-
-// ---------------------------------------------------------------------------
-// Tests for S3 key derivation (saved/ copy + age-based read resolution)
-// ---------------------------------------------------------------------------
-
-describe("toSavedKey", () => {
-  it("strips the emails/ prefix and nests under saved/", () => {
-    expect(toSavedKey(`${S3_PREFIXES.EMAILS}2025/01/abc.eml`)).toBe(`${S3_PREFIXES.SAVED}2025/01/abc.eml`);
-  });
-
-  it("maps keys without the emails/ prefix under saved/ as-is", () => {
-    expect(toSavedKey("other/abc.eml")).toBe(`${S3_PREFIXES.SAVED}other/abc.eml`);
-  });
-});
-
-describe("effectiveEmailKey", () => {
-  const now = DateTime.utc(2030, 1, 1);
-  const s3Key = "emails/2025/01/abc.eml";
-
-  it("returns the emails/ key for signals within the lifecycle horizon", () => {
-    const createdAt = now.minus({ days: LIFECYCLE_EXPIRY_DAYS - 1 }).toISO()!;
-    expect(effectiveEmailKey(s3Key, createdAt, now)).toBe(s3Key);
-  });
-
-  it("resolves to the saved/ copy for signals past the lifecycle horizon", () => {
-    const createdAt = now.minus({ days: LIFECYCLE_EXPIRY_DAYS + 1 }).toISO()!;
-    expect(effectiveEmailKey(s3Key, createdAt, now)).toBe("saved/2025/01/abc.eml");
-  });
-});
 
 // ---------------------------------------------------------------------------
 // Tests for getRetentionForPlan
 // ---------------------------------------------------------------------------
 
 describe("getRetentionForPlan", () => {
-  describe("Free tier", () => {
-    it("returns P1Y tag, P1Y duration, no copy", () => {
-      const result = getRetentionForPlan('Free');
-      expect(result).toEqual({
-        s3Tag: RETENTION_TAGS.P1Y,
-        retentionDuration: 'P1Y',
-        copyToSaved: false,
-      });
-    });
-  });
-
-  describe("Beta tier", () => {
-    it("returns P1Y tag, P1Y duration, no copy", () => {
-      const result = getRetentionForPlan('Beta');
-      expect(result).toEqual({
-        s3Tag: RETENTION_TAGS.P1Y,
-        retentionDuration: 'P1Y',
-        copyToSaved: false,
-      });
-    });
-  });
-
-  describe("Paid tier", () => {
-    it("returns no tag, P5Y duration, no copy", () => {
-      const result = getRetentionForPlan('Paid');
-      expect(result).toEqual({
-        s3Tag: null,
-        retentionDuration: 'P5Y',
-        copyToSaved: false,
-      });
-    });
-  });
-
-  describe("Lifetime tier", () => {
-    it("returns no tag, P5Y duration, no copy", () => {
-      const result = getRetentionForPlan('Lifetime');
-      expect(result).toEqual({
-        s3Tag: null,
-        retentionDuration: 'P5Y',
-        copyToSaved: false,
-      });
-    });
-  });
-
-  describe("Premium tier", () => {
-    it("returns no tag, P1000Y duration, copy to saved", () => {
-      const result = getRetentionForPlan('Premium');
-      expect(result).toEqual({
-        s3Tag: null,
-        retentionDuration: 'P1000Y',
-        copyToSaved: true,
-      });
-    });
-  });
-
-  describe("Internal tier", () => {
-    it("returns no tag, P1000Y duration, copy to saved", () => {
-      const result = getRetentionForPlan('Internal');
-      expect(result).toEqual({
-        s3Tag: null,
-        retentionDuration: 'P1000Y',
-        copyToSaved: true,
-      });
-    });
-  });
-
-  it("handles all plan combinations correctly", () => {
-    expect(getRetentionForPlan('Free').s3Tag).toBe(RETENTION_TAGS.P1Y);
-    expect(getRetentionForPlan('Beta').s3Tag).toBe(RETENTION_TAGS.P1Y);
-    expect(getRetentionForPlan('Paid').s3Tag).toBeNull();
-    expect(getRetentionForPlan('Lifetime').s3Tag).toBeNull();
-    expect(getRetentionForPlan('Premium').s3Tag).toBeNull();
-    expect(getRetentionForPlan('Internal').s3Tag).toBeNull();
-
-    expect(getRetentionForPlan('Free').copyToSaved).toBe(false);
-    expect(getRetentionForPlan('Paid').copyToSaved).toBe(false);
-    expect(getRetentionForPlan('Premium').copyToSaved).toBe(true);
-    expect(getRetentionForPlan('Internal').copyToSaved).toBe(true);
+  it.each([
+    ["Free", "P1Y"], ["Beta", "P1Y"],
+    ["Paid", "P5Y"], ["Lifetime", "P5Y"],
+    ["Premium", "P1000Y"], ["Internal", "P1000Y"],
+  ] as const)("%s plan returns only retentionDuration %s", (plan, duration) => {
+    expect(getRetentionForPlan(plan)).toEqual({ retentionDuration: duration });
   });
 });
 

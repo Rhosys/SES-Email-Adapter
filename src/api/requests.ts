@@ -53,6 +53,8 @@ export const UpdateThreadRequest = z.object({
   labels: z.array(z.string()).optional(),
   lastSignalAt: z.string().optional(),
   followupAt: z.iso.datetime().optional(),
+  // Pin (true) or unpin (false) the thread. Pinned threads and all their signals are exempt from retention expiry.
+  saved: z.boolean().optional(),
 });
 export type UpdateThreadRequest = z.infer<typeof UpdateThreadRequest>;
 
@@ -191,7 +193,6 @@ export const CreateAliasRequest = z.object({
 export type CreateAliasRequest = z.infer<typeof CreateAliasRequest>;
 
 export const UpdateAliasRequest = z.object({
-  newAddress: lowerEmail.optional(),
   name: displayName.optional(),
   unknownSenderPolicy: UnknownSenderPolicy.optional(),
   createdForOrigin: z.string().optional(),

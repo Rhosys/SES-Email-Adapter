@@ -90,6 +90,7 @@ export interface ContentSanitizeResponse {
     subject: string;
     textBody?: string;
     htmlBody?: string;
+    htmlBodyHeight?: number;
     attachments: AttachmentRef[];
     headers: Record<string, string>;
     sentAt?: string;

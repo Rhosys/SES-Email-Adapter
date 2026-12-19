@@ -33,7 +33,6 @@ resource "aws_iam_role_policy" "lambda_permissions" {
         Action   = ["s3:GetObject", "s3:ListBucket"]
         Resource = [
           "${aws_s3_bucket.emails.arn}/emails/*",
-          "${aws_s3_bucket.emails.arn}/saved/*",
           aws_s3_bucket.emails.arn,
         ]
       },
@@ -46,17 +45,6 @@ resource "aws_iam_role_policy" "lambda_permissions" {
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
         Resource = "${aws_s3_bucket.extracted_content.arn}/content/*"
-      },
-      {
-        # Plan-driven retention: free/beta tag the inbox object; premium/internal
-        # CopyObject emails/{key} → saved/{key} (needs PutObject on the destination).
-        Sid      = "S3RetentionEmails"
-        Effect   = "Allow"
-        Action   = ["s3:PutObject", "s3:PutObjectTagging"]
-        Resource = [
-          "${aws_s3_bucket.emails.arn}/emails/*",
-          "${aws_s3_bucket.emails.arn}/saved/*",
-        ]
       },
       {
         Sid    = "DynamoDB"

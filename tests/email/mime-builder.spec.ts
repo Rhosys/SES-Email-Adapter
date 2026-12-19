@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { buildMimeMessage } from "../../src/email/mime-builder.js";
+import { mimeLeafParts, mimeTopHeaders } from "../helpers/mime.js";
 
 function build(overrides: Partial<Parameters<typeof buildMimeMessage>[0]> = {}): string {
   return Buffer.from(buildMimeMessage({
@@ -245,5 +246,38 @@ describe("buildMimeMessage — attachments (multipart/mixed)", () => {
   it("defaults a blank mime type to application/octet-stream", () => {
     const message = build({ attachments: [{ filename: "x", mimeType: "", content: new Uint8Array([1]) }] });
     expect(message).toContain("Content-Type: application/octet-stream; name=\"x\"\r\n");
+  });
+});
+
+describe("buildMimeMessage — calendar with a human-readable body", () => {
+  const ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n";
+
+  it("nests text, html and the calendar part in multipart/alternative, plus an invite.ics attachment", () => {
+    const raw = buildMimeMessage({
+      from: "a@example.com", to: "b@example.com", subject: "Invitation: X",
+      textBody: "plain", htmlBody: "<p>html</p>", calendar: { method: "REQUEST", ics },
+    });
+    const top = mimeTopHeaders(raw);
+    expect(top).toMatch(/^Content-Type: multipart\/mixed; boundary="/m);
+    const parts = mimeLeafParts(raw);
+    expect(parts.map((p) => /Content-Type: ([^;\r\n]+)/.exec(p.headers)![1])).toEqual(["text/plain", "text/html", "text/calendar", "application/ics"]);
+    expect(parts[0]!.body).toBe("plain");
+    expect(parts[1]!.body).toBe("<p>html</p>");
+    expect(parts[2]!.headers).toContain("text/calendar; method=REQUEST; charset=UTF-8");
+    expect(parts[2]!.body).toBe(ics);
+    expect(parts[3]!.headers).toContain('Content-Disposition: attachment; filename="invite.ics"');
+    expect(parts[3]!.body).toBe(ics);
+  });
+
+  it("omits the html alternative when no htmlBody is given", () => {
+    const raw = buildMimeMessage({ from: "a@example.com", to: "b@example.com", subject: "s", textBody: "plain", calendar: { method: "CANCEL", ics } });
+    expect(mimeLeafParts(raw).map((p) => /Content-Type: ([^;\r\n]+)/.exec(p.headers)![1])).toEqual(["text/plain", "text/calendar", "application/ics"]);
+  });
+
+  it("sanitizes the METHOD so it cannot break the Content-Type header", () => {
+    const raw = buildMimeMessage({ from: "a@example.com", to: "b@example.com", subject: "s", textBody: "t", calendar: { method: "REQUEST\r\nBcc: evil@x.com", ics } });
+    const text = Buffer.from(raw).toString("utf8");
+    expect(text).not.toContain("Bcc: evil@x.com");
+    expect(text).toContain("text/calendar; method=REQUEST; charset=UTF-8");
   });
 });

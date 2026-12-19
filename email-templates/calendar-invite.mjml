@@ -1,0 +1,58 @@
+<mjml>
+  <mj-head>
+    <mj-attributes>
+      <mj-all font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" />
+      <mj-text font-size="15px" color="{{theme.text}}" line-height="1.6" />
+    </mj-attributes>
+  </mj-head>
+  <mj-body background-color="{{theme.base}}">
+    <!-- Logo mark -->
+    <mj-section padding="32px 20px 0">
+      <mj-column>
+        <mj-image width="36px" height="36px" src="https://{{domain}}/favicon.svg" alt="Numaeel" align="left" />
+      </mj-column>
+    </mj-section>
+
+    <!-- Event card -->
+    <mj-section background-color="{{theme.mantle}}" border-radius="12px" padding="28px 28px 20px">
+      <mj-column>
+        <mj-text font-size="13px" color="{{theme.subtext}}" padding-bottom="4px">
+          {{#cancelled}}Cancelled event{{/cancelled}}{{^cancelled}}Calendar invitation{{/cancelled}}
+        </mj-text>
+        <mj-text font-size="22px" font-weight="600" color="{{theme.text}}" padding-bottom="16px" letter-spacing="-0.02em">
+          {{#cancelled}}<s>{{title}}</s>{{/cancelled}}{{^cancelled}}{{title}}{{/cancelled}}
+        </mj-text>
+        <mj-text padding-bottom="4px">
+          <strong>When:</strong> {{when}}
+        </mj-text>
+        {{#location}}
+        <mj-text padding-bottom="4px">
+          <strong>Where:</strong> {{location}}
+        </mj-text>
+        {{/location}}
+        {{#organizer}}
+        <mj-text padding-bottom="4px">
+          <strong>Organizer:</strong> {{organizer}}
+        </mj-text>
+        {{/organizer}}
+        {{#url}}
+        <mj-text padding-bottom="4px">
+          <a href="{{url}}" style="color: {{theme.link}}; text-decoration: none;">Event page</a>
+        </mj-text>
+        {{/url}}
+        {{#description}}
+        <mj-divider border-color="{{theme.divider}}" border-width="1px" padding="16px 0" />
+        <mj-text font-size="14px" color="{{theme.subtext}}">
+          <div style="white-space: pre-wrap;">{{description}}</div>
+        </mj-text>
+        {{/description}}
+        <mj-divider border-color="{{theme.divider}}" border-width="1px" padding="16px 0 12px" />
+        <mj-text font-size="13px" color="{{theme.subtext}}">
+          Numaeel forwarded this invitation, sent to your alias <strong style="color: {{theme.text}};">{{aliasAddress}}</strong>, to your calendar.{{#rsvpRequested}} Use your calendar's RSVP controls to respond.{{/rsvpRequested}}
+        </mj-text>
+      </mj-column>
+    </mj-section>
+
+    <mj-include path="./_footer.mjml" />
+  </mj-body>
+</mjml>

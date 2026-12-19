@@ -15,7 +15,6 @@ import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
 import type { Notifier } from "../../src/notifier/types.js";
 import type { IForwardingService } from "../../src/forwarding/forwarding-service.js";
-import type { S3RetentionService } from "../../src/embedding/s3-retention-service.js";
 import type { DraftSendDispatch } from "../../src/processor/draft-send-dispatcher.js";
 import { BillingHandler } from "../../src/billing/billing-handler.js";
 import type { HandlerRegistry } from "../../src/workflow/registry.js";
@@ -30,6 +29,9 @@ import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
 import { originalCalendar } from "../helpers/original-calendar.js";
 
 const PRIMARY_MODEL = "amazon.titan-embed-text-v2:0";
+
+vi.mock("../../src/email/one-click-unsubscribe.js", () => ({ sendOneClickUnsubscribe: vi.fn() }));
+import { sendOneClickUnsubscribe } from "../../src/email/one-click-unsubscribe.js";
 
 vi.mock("../../src/embedding/cluster-registry.js", () => {
   const cluster = Object.freeze({
@@ -259,7 +261,6 @@ interface Harness {
   threadMatcher: MockProxy<ThreadMatcherPort>;
   ruleEvaluator: MockProxy<RuleEvaluator>;
   notifier: MockProxy<Notifier>;
-  retentionService: MockProxy<S3RetentionService>;
   sqsDispatcher: MockProxy<SqsDispatcher>;
   schedulerClient: MockProxy<SchedulerClient>;
   emailContentStore: MockProxy<EmailContentStore>;
@@ -282,7 +283,6 @@ function makeHarness(): Harness {
   const threadMatcher = mock<ThreadMatcherPort>();
   const ruleEvaluator = mock<RuleEvaluator>();
   const notifier = mock<Notifier>();
-  const retentionService = mock<S3RetentionService>();
   const sqsDispatcher = mock<SqsDispatcher>();
   const schedulerClient = mock<SchedulerClient>();
   const emailContentStore = mock<EmailContentStore>();
@@ -334,7 +334,6 @@ function makeHarness(): Harness {
   notifier.notifySignal.mockResolvedValue(ok(undefined));
   handlerRegistry.dispatch.mockResolvedValue(ok(undefined));
   accessService.listUsers.mockResolvedValue(ok([]));
-  retentionService.applyPlanRetention.mockResolvedValue({ s3Key: S3_KEY });
   sqsDispatcher.sendMessage.mockResolvedValue(ok(undefined));
   schedulerClient.createFollowupSchedule.mockResolvedValue(ok(undefined));
   schedulerClient.createCalendarReminderSchedule.mockResolvedValue(ok(undefined));
@@ -354,7 +353,6 @@ function makeHarness(): Harness {
     logger,
     notifier,
     forwardingService: mock<IForwardingService>(),
-    retentionService,
     replySender: mock<ReplySender>(),
     sqsDispatcher,
     draftSendDispatcher: mock<DraftSendDispatch>(),
@@ -368,7 +366,7 @@ function makeHarness(): Harness {
     platformTenantName: "test-platform",
   });
 
-  return { processor, logger, threadDb, accountDb, processingDb, resourceDb, contentSanitizer, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, retentionService, sqsDispatcher, schedulerClient, emailContentStore, contentStore, calendarForwarder, handlerRegistry, accessService };
+  return { processor, logger, threadDb, accountDb, processingDb, resourceDb, contentSanitizer, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, sqsDispatcher, schedulerClient, emailContentStore, contentStore, calendarForwarder, handlerRegistry, accessService };
 }
 
 function run(h: Harness, msg: InboundSignalMessage = makeMessage(), receiveCount = 1, opts?: ProcessInboundOptions) {
@@ -407,7 +405,6 @@ function expectNoIngestBeyondSave(h: Harness): void {
   expect(h.threadDb.updateThread).not.toHaveBeenCalled();
   expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
   expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
-  expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
 }
 
 // ===========================================================================
@@ -526,7 +523,7 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
   });
 
-  it.each([2, 31])("on redelivery %i of a saved active signal, resumes retention, Aurora, and dispatch without re-ingesting", async (receiveCount) => {
+  it.each([2, 31])("on redelivery %i of a saved active signal, resumes Aurora and dispatch without re-ingesting", async (receiveCount) => {
     const h = makeHarness();
     const saved = makeSavedSignal();
     const thread = makeThread({ id: "thr-saved" });
@@ -536,7 +533,6 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(result.isOk()).toBe(true);
     expect(logCodes(h, "info")).toContain("processor.retry_signal_found");
     expect(h.threadDb.getThread).toHaveBeenCalledWith(ACCOUNT_ID, "thr-saved");
-    expect(h.retentionService.applyPlanRetention).toHaveBeenCalledWith(S3_KEY, expect.anything());
     expect(h.auroraWriter.upsertEmbedding).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thr-saved", signalId: "sgn-saved", embedding: [0.5, 0.5] }));
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledWith({ signal: saved, thread });
     expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
@@ -595,16 +591,6 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(result.isErr() && result.error.kind === "db_error" && result.error.message).toBe("thread not found on retry");
   });
 
-  it("on redelivery, returns the account lookup error", async () => {
-    const h = makeHarness();
-    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
-    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
-    h.accountDb.getAccount.mockResolvedValue(err(dbError("account down")));
-    const result = await run(h, makeMessage(), 2);
-    expect(result.isErr() && result.error.kind).toBe("db_error");
-    expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
-  });
-
   it("on redelivery, fails and does not dispatch when the Aurora upsert fails", async () => {
     const h = makeHarness();
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
@@ -647,15 +633,6 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(logCodes(h, "error")).toContain("processor.side_effect_dispatch_failed");
   });
 
-  it("on redelivery with a null account, still applies retention using the default plan", async () => {
-    const h = makeHarness();
-    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
-    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
-    h.accountDb.getAccount.mockResolvedValue(ok(null));
-    const result = await run(h, makeMessage(), 2);
-    expect(result.isOk()).toBe(true);
-    expect(h.retentionService.applyPlanRetention).toHaveBeenCalledTimes(1);
-  });
 });
 
 // ===========================================================================
@@ -680,7 +657,7 @@ describe("processInbound — DKIM/DMARC spoof block", () => {
       data: { s3Key: S3_KEY, recipientAddress: RECIPIENT, receivedAt: TIMESTAMP, from: { address: "" }, subject: "", headers: {} },
     });
     expect(signal.threadId).toBeNull();
-    expect(logCodes(h, "track")).toContain("processor.dkim_dmarc_block");
+    expect(logCodes(h, "warn")).toContain("processor.dkim_dmarc_block");
     expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "blocked", 1, IDEMPOTENCY_KEY);
     expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
     expect(h.accountDb.getAccount).not.toHaveBeenCalled();
@@ -981,7 +958,7 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
       data: { from: { address: SENDER, name: "Sender" }, subject: "Characterization subject", s3Key: S3_KEY, recipientAddress: RECIPIENT },
     });
     expect(signal.threadId).toBeNull();
-    expect(logCodes(h, "track")).toContain("processor.sender_block_early");
+    expect(logCodes(h, "warn")).toContain("processor.sender_block_early");
     expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, policy);
     expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, metric, 1, IDEMPOTENCY_KEY);
     expect(h.classifier.classify).not.toHaveBeenCalled();
@@ -1066,6 +1043,96 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     expect(logCodes(h, "warn")).toContain("processor.stats_increment_failed");
+  });
+});
+
+// ===========================================================================
+// 2c. Auto-unsubscribe from user-blocked senders (sender fast path only)
+// ===========================================================================
+
+describe("processInbound — blocked-sender auto-unsubscribe", () => {
+  const UNSUB_URL = "https://list.sender.org/unsub?u=1";
+  const ONE_CLICK_HEADERS = { "message-id": "<origin-001@sender.org>", "list-unsubscribe": `<${UNSUB_URL}>`, "list-unsubscribe-post": "List-Unsubscribe=One-Click" };
+
+  function setup(sender: Partial<AliasSender> & { policy: SenderPolicy }, headers: Record<string, string> = ONE_CLICK_HEADERS): Harness {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers }) }));
+    h.accountDb.getSender.mockResolvedValue(ok({ ...makeSender(sender.policy), ...sender }));
+    h.accountDb.markSenderUnsubscribe.mockResolvedValue(ok(undefined));
+    vi.mocked(sendOneClickUnsubscribe).mockReset().mockResolvedValue(ok(undefined));
+    return h;
+  }
+
+  it.each(["block_hidden", "block_reject", "report_violation"] as const)("first qualifying %s email only records unsubscribeSeenAt", async (policy) => {
+    const h = setup({ policy });
+    expect((await run(h)).isOk()).toBe(true);
+    expect(h.accountDb.markSenderUnsubscribe).toHaveBeenCalledOnce();
+    expect(h.accountDb.markSenderUnsubscribe).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "unsubscribeSeenAt");
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("a later qualifying email unsubscribes and records unsubscribedAt", async () => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP });
+    expect((await run(h)).isOk()).toBe(true);
+    expect(sendOneClickUnsubscribe).toHaveBeenCalledOnce();
+    expect(sendOneClickUnsubscribe).toHaveBeenCalledWith(UNSUB_URL);
+    expect(h.accountDb.markSenderUnsubscribe).toHaveBeenCalledOnce();
+    expect(h.accountDb.markSenderUnsubscribe).toHaveBeenCalledWith(ACCOUNT_ID, RECIPIENT, SENDER_ETLD1, "unsubscribedAt");
+    expect(logCodes(h, "track")).toContain("processor.sender_unsubscribed");
+  });
+
+  it("a failed unsubscribe writes nothing, warns, and still blocks the email", async () => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP });
+    vi.mocked(sendOneClickUnsubscribe).mockResolvedValue(err({ kind: "http_error", statusCode: 500 }));
+    expect((await run(h)).isOk()).toBe(true);
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+    expect(logCodes(h, "warn")).toContain("processor.sender_unsubscribe_failed");
+    expect(onlySavedEmailSignal(h).status).toBe("block_reject");
+  });
+
+  it("does nothing once the sender is already unsubscribed", async () => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP, unsubscribedAt: TIMESTAMP });
+    await run(h);
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "website List-Unsubscribe (no List-Unsubscribe-Post)", headers: { "list-unsubscribe": `<${UNSUB_URL}>` } },
+    { label: "mailto List-Unsubscribe", headers: { "list-unsubscribe": "<mailto:unsub@sender.org>", "list-unsubscribe-post": "List-Unsubscribe=One-Click" } },
+    { label: "no List-Unsubscribe header", headers: {} },
+  ])("ignores $label", async ({ headers }) => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP }, headers);
+    await run(h);
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+  });
+
+  it.each(["GRAY", "PROCESSING_FAILED", "DISABLED"] as const)("ignores emails whose DMARC verdict is %s", async (dmarcVerdict) => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP });
+    await run(h, makeMessage({ dmarcVerdict }));
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "force", opts: { force: true } },
+    { label: "forceSignalId", opts: { forceSignalId: "sgn-existing" } },
+  ])("never counts or unsubscribes on a reprocess ($label)", async ({ opts }) => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP });
+    await run(h, makeMessage(), 1, opts);
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("never fires for a rule block (no sender record)", async () => {
+    const h = setup({ policy: "block_reject" });
+    h.accountDb.getSender.mockResolvedValue(ok(null));
+    useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("block_reject");
+    expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
+    expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
   });
 });
 
@@ -1211,7 +1278,6 @@ describe("processInbound — embeddings", () => {
     const signal = onlySavedEmailSignal(h);
     expect(signal.data.workflow).toBe("healthcheck");
     expect(signal.data.workflowData).toEqual({ workflow: "healthcheck" });
-    expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
   });
 });
 
@@ -1339,19 +1405,46 @@ describe("processInbound — thread matching", () => {
     expect(h.threadDb.createThread).toHaveBeenCalledTimes(1);
   });
 
+  // Product decision: an In-Reply-To match names the exact message being answered, so it is
+  // authoritative and beats the derived grouping key and the similarity guess. The grouping key in
+  // turn beats similarity. The lowest-numbered tier that matched wins.
   it.each([
-    { label: "grouping key beats In-Reply-To and similarity", gk: "thr-a", irt: "thr-b", sim: "thr-c", expected: "thr-a" },
+    { label: "In-Reply-To beats grouping key and similarity", gk: "thr-a", irt: "thr-b", sim: "thr-c", expected: "thr-b" },
+    { label: "In-Reply-To beats grouping key", gk: "thr-a", irt: "thr-b", sim: null, expected: "thr-b" },
     { label: "In-Reply-To beats similarity", gk: null, irt: "thr-b", sim: "thr-c", expected: "thr-b" },
-  ])("selects by tier priority: $label, and tracks the discrepancy", async ({ gk, irt, sim, expected }) => {
+    { label: "grouping key beats similarity", gk: "thr-a", irt: null, sim: "thr-c", expected: "thr-a" },
+  ])("selects by tier priority: $label", async ({ gk, irt, sim, expected }) => {
     const h = makeHarness();
     h.classifier.classify.mockResolvedValue(ok(notice()));
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-4@remote.org>" } }) }));
     h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(gk ? makeThread({ id: gk }) : null));
-    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-p", signalLookupId: "ses-p", threadId: irt, accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" }));
-    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: irt })));
-    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: sim })));
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok(irt ? { id: "sgn-p", signalLookupId: "ses-p", threadId: irt, accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" } : null));
+    if (irt) h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: irt })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(sim ? makeThread({ id: sim }) : null));
     await run(h);
     expect(onlySavedEmailSignal(h).threadId).toBe(expected);
+  });
+
+  it("does not track a discrepancy when In-Reply-To wins, even if the other tiers disagree with it", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(notice()));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-5@remote.org>" } }) }));
+    h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(makeThread({ id: "thr-a" })));
+    h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-p", signalLookupId: "ses-p", threadId: "thr-b", accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" }));
+    h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-b" })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-c" })));
+    await run(h);
+    expect(onlySavedEmailSignal(h).threadId).toBe("thr-b");
+    expect(logCodes(h)).not.toContain("processor.thread_match_discrepancy");
+  });
+
+  it("tracks a discrepancy when In-Reply-To misses and grouping key and similarity disagree", async () => {
+    const h = makeHarness();
+    h.classifier.classify.mockResolvedValue(ok(notice()));
+    h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(makeThread({ id: "thr-a" })));
+    h.threadMatcher.findMatch.mockResolvedValue(ok(makeThread({ id: "thr-c" })));
+    await run(h);
+    expect(onlySavedEmailSignal(h).threadId).toBe("thr-a");
     expect(logCodes(h, "track")).toContain("processor.thread_match_discrepancy");
   });
 
@@ -1691,19 +1784,19 @@ describe("processInbound — rules and outcome", () => {
 
 describe("processInbound — unknown-sender fallback", () => {
   it.each([
-    { policy: "block_hidden" as const, status: "block_hidden", sr00Action: "block_hidden" },
-    { policy: "block_reject" as const, status: "block_reject", sr00Action: "block_reject" },
-    { policy: "report_violation" as const, status: "report_violation", sr00Action: "block_reject" },
-    { policy: "quarantine_visible" as const, status: "quarantine_visible", sr00Action: "quarantine_visible" },
-    { policy: "quarantine_hidden" as const, status: "quarantine_hidden", sr00Action: "quarantine_hidden" },
-  ])("alias policy $policy dispositions an untrusted sender as $status with SR-00 action $sr00Action", async ({ policy, status, sr00Action }) => {
+    { policy: "block_hidden" as const, status: "block_hidden", sr00Actions: [{ type: "block_hidden" }] },
+    { policy: "block_reject" as const, status: "block_reject", sr00Actions: [{ type: "block_reject" }] },
+    { policy: "report_violation" as const, status: "report_violation", sr00Actions: [] },
+    { policy: "quarantine_visible" as const, status: "quarantine_visible", sr00Actions: [{ type: "quarantine_visible" }] },
+    { policy: "quarantine_hidden" as const, status: "quarantine_hidden", sr00Actions: [{ type: "quarantine_hidden" }] },
+  ])("alias policy $policy dispositions an untrusted sender as $status with SR-00 actions $sr00Actions", async ({ policy, status, sr00Actions }) => {
     const h = makeHarness();
     h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: policy })));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     const signal = onlySavedEmailSignal(h);
     expect(signal.status).toBe(status);
-    expect(signal.data.matchedRules).toEqual([expect.objectContaining({ ruleId: "SR-00", actions: [{ type: sr00Action }], statusChange: status })]);
+    expect(signal.data.matchedRules).toEqual([expect.objectContaining({ ruleId: "SR-00", actions: sr00Actions, statusChange: status })]);
     expect(signal.data.matchedRules?.[0]?.text).toContain(`alias ${RECIPIENT} policy: ${policy}`);
     expect(h.threadDb.createThread).not.toHaveBeenCalled();
     // The policy fallback is not a matched rule — the rule-block log must not fire for it.
@@ -2022,7 +2115,6 @@ describe("processInbound — active thread and signal persistence", () => {
     const result = await run(h);
     expect(result.isErr()).toBe(true);
     expect(h.accountDb.incrementStatMetric).not.toHaveBeenCalledWith(ACCOUNT_ID, "allowed", 1, IDEMPOTENCY_KEY);
-    expect(h.retentionService.applyPlanRetention).not.toHaveBeenCalled();
     expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
   });
@@ -2130,37 +2222,6 @@ describe("processInbound — active post-save steps", () => {
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
-  it("applies S3 retention for the account's billing plan", async () => {
-    const h = makeHarness();
-    await run(h);
-    expect(h.retentionService.applyPlanRetention).toHaveBeenCalledWith(S3_KEY, expect.objectContaining({ copyToSaved: expect.any(Boolean) }));
-  });
-
-  it("warns and continues when S3 retention throws", async () => {
-    const h = makeHarness();
-    h.retentionService.applyPlanRetention.mockRejectedValue(new Error("s3 down"));
-    const result = await run(h);
-    expect(result.isOk()).toBe(true);
-    expect(logCodes(h, "warn")).toContain("processor.s3_retention_failed");
-    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
-    { plan: "Free" as const, label: "a retention-tier tag plan (a miss only over-retains)", level: "warn", expectsCopy: false },
-    { plan: "Paid" as const, label: "a plan with no retention action", level: "warn", expectsCopy: false },
-    { plan: "Premium" as const, label: "a copy-to-saved plan (a miss can lose the email at year 5)", level: "error", expectsCopy: true },
-  ])("logs a failed S3 retention at $level for $label, with the plan and retention config, and continues", async ({ plan, level, expectsCopy }) => {
-    const h = makeHarness();
-    h.accountDb.getAccount.mockResolvedValue(ok(makeAccount({ billingPlan: plan })));
-    h.retentionService.applyPlanRetention.mockRejectedValue(new Error("s3 down"));
-    const result = await run(h);
-    expect(result.isOk()).toBe(true);
-    const failure = h.logger.calls.find(c => c.context?.["code"] === "processor.s3_retention_failed");
-    expect(failure?.method).toBe(level);
-    expect(failure?.context).toMatchObject({ billingPlan: plan, retention: { copyToSaved: expectsCopy } });
-    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
-  });
-
   it("upserts the embedding to Aurora for the saved signal and its thread", async () => {
     const h = makeHarness();
     await run(h);
@@ -2226,15 +2287,14 @@ describe("processInbound — active post-save steps", () => {
     expect(logCodes(h, "error")).toContain("processor.side_effect_dispatch_failed");
   });
 
-  it("runs the post-save steps in order: stats, retention, Aurora, dispatch", async () => {
+  it("runs the post-save steps in order: stats, Aurora, dispatch", async () => {
     const h = makeHarness();
     const order: string[] = [];
     h.accountDb.incrementStatMetric.mockImplementation(async () => { order.push("stats"); return ok(undefined); });
-    h.retentionService.applyPlanRetention.mockImplementation(async () => { order.push("retention"); return { s3Key: S3_KEY }; });
     h.auroraWriter.upsertEmbedding.mockImplementation(async () => { order.push("aurora"); return ok(undefined); });
     h.sqsDispatcher.sendMessage.mockImplementation(async () => { order.push("dispatch"); return ok(undefined); });
     await run(h);
-    expect(order).toEqual(["stats", "retention", "aurora", "dispatch"]);
+    expect(order).toEqual(["stats", "aurora", "dispatch"]);
   });
 });
 

@@ -11,7 +11,7 @@ import type { AuroraQueryError, DbError, InvalidResponseError, NotFoundError, Pr
 import type { AccessService } from "../api/accountsApi.js";
 import type { EmailServiceError } from "../email/email-service.js";
 import type { ProviderSendError } from "../external-exchanges/provider-adapter.js";
-import type { Signal, Thread, Rule, Workflow, WorkflowData, Alias, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
+import type { Signal, Thread, Rule, Workflow, WorkflowData, Alias, AliasSender, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
 import { deriveGroupingKey } from "../grouping-key.js";
 import { DEFAULT_UNKNOWN_SENDER_POLICY, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData, THREAD_URGENCIES } from "../types/index.js";
 import type { SuppressionReason } from "../types/index.js";
@@ -29,9 +29,6 @@ import type { AccountDatabase } from "../database/account-database.js";
 import type { ProcessingDatabase } from "../database/processing-database.js";
 import type { ResourceDatabase } from "../resource/resource-database.js";
 import { deriveResourceInfo } from "../resource/resource-info.js";
-import type { S3RetentionService } from "../embedding/s3-retention-service.js";
-import { getRetentionForPlan, LIFECYCLE_EXPIRY_DAYS } from "../embedding/retention-tier.js";
-import type { BillingPlan } from "../embedding/retention-tier.js";
 import { resolveRetention, retentionToS3Tag } from "./retention.js";
 import type { RetentionDuration } from "./retention.js";
 import { buildActiveThread } from "./thread-factory.js";
@@ -39,6 +36,7 @@ import { getPrimaryThreadMatcherRegistry, getActiveClusters } from "../embedding
 import { getETLD1, assignSystemLabels } from "./filter.js";
 import { isSystemAccount } from "../database/system-account-db.js";
 import { parseHopCount, type EmailSendType } from "../email/ses-tags.js";
+import { sendOneClickUnsubscribe } from "../email/one-click-unsubscribe.js";
 import { toRuleSignalContext, toRuleThreadContext } from "./rule-context.js";
 import { BounceHandler } from "../notifier/bounce-handler.js";
 import type { Notifier } from "../notifier/types.js";
@@ -154,6 +152,7 @@ export interface ReplySender {
 }
 
 import type { SESReceiptStatus } from "aws-lambda";
+import { isRsvpRequested } from "./calendar/rsvp-request.js";
 
 /** Re-exported for external consumers that need the verdict status type. */
 export type SesVerdictStatus = SESReceiptStatus["status"];
@@ -187,6 +186,8 @@ export interface InboundSignalMessage {
   compositeMailMessageId: string;
   idempotencyKey: string;
   timestamp: string;
+  /** Claimed sender (header From, falling back to envelope MAIL FROM). Unverified — for logging only. */
+  sender?: string;
   /**
    * The single owning recipient — resolved once at the inbound boundary from the SES
    * envelope recipients SES matched for us (receipt.recipients[0]), never the sender's
@@ -428,7 +429,6 @@ interface IncomingEmailProcessorOptions {
   logger: Logger;
   notifier: Notifier;
   forwardingService: IForwardingService;
-  retentionService: S3RetentionService;
   replySender: ReplySender;
   sqsDispatcher: SqsDispatcher;
   draftSendDispatcher: DraftSendDispatch;
@@ -458,7 +458,6 @@ export class IncomingEmailProcessor {
   private readonly notifier: Notifier;
   private readonly forwardingService: IForwardingService;
   private readonly replySender: ReplySender;
-  private readonly retentionService: S3RetentionService;
   private readonly sqsDispatcher: SqsDispatcher;
   private readonly draftSendDispatcher: DraftSendDispatch;
   private readonly billingHandler: BillingHandler;
@@ -487,7 +486,6 @@ export class IncomingEmailProcessor {
     this.notifier = opts.notifier;
     this.forwardingService = opts.forwardingService;
     this.replySender = opts.replySender;
-    this.retentionService = opts.retentionService;
     this.sqsDispatcher = opts.sqsDispatcher;
     this.draftSendDispatcher = opts.draftSendDispatcher;
     this.billingHandler = opts.billingHandler;
@@ -499,6 +497,35 @@ export class IncomingEmailProcessor {
     this.accessService = opts.accessService;
     this.platformTenantName = opts.platformTenantName;
     this.bounceHandler = new BounceHandler(opts.threadDb, opts.processingDb, opts.accountDb, opts.logger);
+  }
+
+  /**
+   * Blocked-sender auto-unsubscribe. Only reached from the explicit per-sender block path, so the block
+   * is a user action (rule and unknown-sender-policy blocks never get here). The first qualifying email
+   * only records unsubscribeSeenAt — a single probe (e.g. validating a bought address) never gets an
+   * unsubscribe back; a later one fires the RFC 8058 one-click POST and records unsubscribedAt on success.
+   * Best-effort: failures are logged and never fail the email, and an unrecorded failure retries next email.
+   */
+  private async autoUnsubscribeBlockedSender(sender: AliasSender, headers: Record<string, string>, signal: Signal<InboundEmailSignalData>): Promise<void> {
+    if (sender.unsubscribedAt) return;
+    const unsubscribe = parseUnsubscribeHeaders(headers);
+    if (unsubscribe?.type !== "server") return;
+    const { accountId, aliasAddress, senderDomain } = sender;
+
+    if (!sender.unsubscribeSeenAt) {
+      const seenResult = await this.accountDb.markSenderUnsubscribe(accountId, aliasAddress, senderDomain, "unsubscribeSeenAt");
+      if (seenResult.isErr()) this.logger.warn("Failed to record first blocked email for sender auto-unsubscribe.", { code: "processor.sender_unsubscribe_seen_failed", signal, senderDomain, error: seenResult.error });
+      return;
+    }
+
+    const unsubscribeResult = await sendOneClickUnsubscribe(unsubscribe.url);
+    if (unsubscribeResult.isErr()) {
+      this.logger.warn("Auto-unsubscribe from blocked sender failed — will retry on the next blocked email.", { code: "processor.sender_unsubscribe_failed", signal, senderDomain, url: unsubscribe.url, error: unsubscribeResult.error });
+      return;
+    }
+    const doneResult = await this.accountDb.markSenderUnsubscribe(accountId, aliasAddress, senderDomain, "unsubscribedAt");
+    if (doneResult.isErr()) this.logger.warn("Auto-unsubscribed from blocked sender but failed to record it.", { code: "processor.sender_unsubscribe_record_failed", signal, senderDomain, error: doneResult.error });
+    this.logger.track("Auto-unsubscribed from user-blocked sender.", { code: "processor.sender_unsubscribed", signal, senderDomain, url: unsubscribe.url });
   }
 
   /**
@@ -1007,6 +1034,7 @@ export class IncomingEmailProcessor {
         // Resolve calendarForwardingAddress from account config
         const accountResult = await this.accountDb.getAccount(accountId);
         const calendarForwardingAddress = accountResult.isOk() ? accountResult.value?.defaultCalendarInviteForwardingTargetId ?? "" : "";
+        const accountTimezone = accountResult.isOk() ? accountResult.value?.timezone : undefined;
 
         // Every calendar event signal this email created gets its own forward
         const calendarSignalsResult = await this.threadDb.listLinkedCalendarSignals(accountId, thread.id, signal.id);
@@ -1024,6 +1052,7 @@ export class IncomingEmailProcessor {
                 accountId,
                 threadId: thread.id,
                 aliasAddress: signal.data.recipientAddress,
+                ...(accountTimezone ? { timezone: accountTimezone } : {}),
               },
               this.logger,
             );
@@ -1097,12 +1126,6 @@ export class IncomingEmailProcessor {
           const thread = threadResult.value;
           if (!thread) return err(dbError("thread not found on retry"));
 
-          const accountResult = await this.accountDb.getAccount(accountId);
-          if (accountResult.isErr()) return err(accountResult.error);
-          const billingPlan = accountResult.value?.billingPlan ?? "Paid";
-
-          await this.attemptS3Retention(existing, billingPlan, thread);
-
           if (isEmailSignal(existing) && isInboundEmailSignalData(existing.data)) {
             const retryCalendarExtraction = await new CalendarExtractor(this.contentStore, this.logger).extract(existing.data.attachments ?? [], existing.data.recipientAddress);
             if (retryCalendarExtraction.isErr()) {
@@ -1173,7 +1196,7 @@ export class IncomingEmailProcessor {
       };
       const saveResult = await this.threadDb.saveSignal(signal);
       if (saveResult.isErr()) return err(saveResult.error);
-      this.logger.track("Blocked email — DKIM or DMARC verification failed.", { code: "processor.dkim_dmarc_block", signal, dkimVerdict: msg.dkimVerdict, dmarcVerdict: msg.dmarcVerdict, msg, receiveCount, opts });
+      this.logger.warn(`Blocked email from ${msg.sender ?? "unknown sender"} — DKIM or DMARC verification failed.`, { code: "processor.dkim_dmarc_block", signal, dkimVerdict: msg.dkimVerdict, dmarcVerdict: msg.dmarcVerdict, msg, receiveCount, opts });
       const dkimCat = statusToMetric(signal.status);
       if (dkimCat) {
         const statsResult = await this.accountDb.incrementStatMetric(accountId, dkimCat, 1, idempotencyKey);
@@ -1192,7 +1215,6 @@ export class IncomingEmailProcessor {
     const account = accountResult.value;
     const configuredRetentionDuration = account?.retentionDuration ?? "P3M";
     const filtering = account?.filtering ?? null;
-    const billingPlan: BillingPlan = account?.billingPlan ?? "Paid";
 
     // Alias invariant: any accepted inbound email is addressed to a real address on a registered
     // domain, so its alias record must exist regardless of the disposition (active / quarantine /
@@ -1272,6 +1294,7 @@ export class IncomingEmailProcessor {
       ...(sanitizedParsed.replyTo ? { replyTo: sanitizedParsed.replyTo } : {}),
       ...(sanitizedParsed.textBody !== undefined ? { textBody: sanitizedParsed.textBody } : {}),
       ...(sanitizedParsed.htmlBody !== undefined ? { htmlBody: sanitizedParsed.htmlBody } : {}),
+      ...(sanitizedParsed.htmlBodyHeight !== undefined ? { htmlBodyHeight: sanitizedParsed.htmlBodyHeight } : {}),
       ...(sanitizedParsed.sentAt !== undefined ? { sentAt: sanitizedParsed.sentAt } : {}),
       ...(sanitizedParsed.inlineImages ? { inlineImages: sanitizedParsed.inlineImages } : {}),
     };
@@ -1311,7 +1334,10 @@ export class IncomingEmailProcessor {
       }, this.logger);
       const saveResult = await this.threadDb.saveSignal(signal);
       if (saveResult.isErr()) return err(saveResult.error);
-      this.logger.track(`Blocked email — sender explicitly blocked for this alias (pre-classify fast path). ${recipientAddress}`, { code: "processor.sender_block_early", signal, alias: recipientAddress, sender: parsed.from.address, senderETLD1, policy: blockStatus, msg, receiveCount, opts });
+      if (!opts?.force && !opts?.forceSignalId && !isSystemAccount(accountId) && msg.dmarcVerdict === "PASS") {
+        await this.autoUnsubscribeBlockedSender(effectiveAliasSenderConfig, parsed.headers, signal);
+      }
+      this.logger.warn(`Blocked email — sender explicitly blocked for this alias (pre-classify fast path). ${recipientAddress}`, { code: "processor.sender_block_early", signal, alias: recipientAddress, sender: parsed.from.address, senderETLD1, policy: blockStatus, msg, receiveCount, opts });
       const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, blockStatus);
       if (repResult.isErr()) {
         this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal, error: repResult.error, msg, receiveCount, opts });
@@ -1419,21 +1445,16 @@ export class IncomingEmailProcessor {
     this.logger.trackPoint("thread_matcher_values_generated");
     this.logger.trackPoint("thread_match_search");
 
-    // Tier 1: Grouping key lookup
-    const tier1Promise = (async (): Promise<Thread | null> => {
-      if (!groupingKey) return null;
-      this.logger.trackPoint("thread_matcher_grouping_key_lookup");
-      const gkResult = await this.threadDb.findThreadByGroupingKey(accountId, groupingKey);
-      if (gkResult.isErr()) return null;
-      return gkResult.value;
-    })();
-
-    // Tier 1.5: In-Reply-To GSI3 lookup
-    const tier15Promise = (async (): Promise<Thread | null> => {
+    // Tier 1: In-Reply-To GSI3 lookup — the email names the exact message it answers, so when that
+    // message is already on one of this account's threads, that thread wins over any derived guess.
+    // Held in an object so the closure's write is visible to the discrepancy log below.
+    const inReplyToLookup: { messageId: string | null } = { messageId: null };
+    const inReplyToPromise = (async (): Promise<Thread | null> => {
       const inReplyToHeader = parsed.headers["in-reply-to"];
       if (!inReplyToHeader) return null;
       const firstMsgId = extractFirstInReplyTo(inReplyToHeader);
       if (!firstMsgId) return null;
+      inReplyToLookup.messageId = firstMsgId;
       const lookupKey = buildSignalGsi3pk(accountId, firstMsgId);
       const signalResult = await this.threadDb.findSignalByEmailMessageId(lookupKey);
       if (signalResult.isErr()) {
@@ -1450,8 +1471,17 @@ export class IncomingEmailProcessor {
       return threadResult.value;
     })();
 
-    // Tier 2: Similarity search
-    const tier2Promise = (async (): Promise<Thread | null> => {
+    // Tier 2: Grouping key lookup — a coarse bucket (recipient + workflow + sender domain / order / ticket)
+    const groupingKeyPromise = (async (): Promise<Thread | null> => {
+      if (!groupingKey) return null;
+      this.logger.trackPoint("thread_matcher_grouping_key_lookup");
+      const gkResult = await this.threadDb.findThreadByGroupingKey(accountId, groupingKey);
+      if (gkResult.isErr()) return null;
+      return gkResult.value;
+    })();
+
+    // Tier 3: Similarity search
+    const similarityPromise = (async (): Promise<Thread | null> => {
       this.logger.trackPoint("thread_matcher_similarity_search");
       const matchResult = await this.threadMatcher.findMatch(accountId, recipientAddress, embedding, classificationOutput.senderOrganizationName);
       if (matchResult.isErr()) {
@@ -1461,42 +1491,38 @@ export class IncomingEmailProcessor {
       return matchResult.value;
     })();
 
-    const [tier1Thread, tier15Thread, tier2Thread] = await Promise.all([tier1Promise, tier15Promise, tier2Promise]);
-
-    // Discrepancy detection — log when multiple tiers produce different results
-    const matchedThreads = [
-      ...(tier1Thread ? [{ tier: "groupingKey" as const, threadId: tier1Thread.id }] : []),
-      ...(tier15Thread ? [{ tier: "inReplyTo" as const, threadId: tier15Thread.id }] : []),
-      ...(tier2Thread ? [{ tier: "similarity" as const, threadId: tier2Thread.id }] : []),
-    ];
-    const uniqueThreadIds = new Set(matchedThreads.map(m => m.threadId));
-    if (uniqueThreadIds.size > 1) {
-      this.logger.track("Thread match discrepancy — multiple tiers returned different threads.", {
-        code: "processor.thread_match_discrepancy",
-        accountId,
-        compositeMailMessageId: msg.compositeMailMessageId,
-        tier1ThreadId: tier1Thread?.id ?? null,
-        tier15ThreadId: tier15Thread?.id ?? null,
-        tier2ThreadId: tier2Thread?.id ?? null,
-        selectedTier: tier1Thread ? "groupingKey" : tier15Thread ? "inReplyTo" : "similarity",
-        msg,
-        receiveCount,
-        opts,
-      });
-    }
-
-    // Select by priority: Tier 1 > Tier 1.5 > Tier 2
-    const matchedThread = tier1Thread ?? tier15Thread ?? tier2Thread;
-    const matchMethod: "groupingKey" | "inReplyTo" | "similarity" | "none" =
-      tier1Thread ? "groupingKey" : tier15Thread ? "inReplyTo" : tier2Thread ? "similarity" : "none";
-
-    const isMatchedThread = matchedThread !== null;
+    const [inReplyToThread, groupingKeyThread, similarityThread] = await Promise.all([inReplyToPromise, groupingKeyPromise, similarityPromise]);
 
     // The inbound signal's id is resolved before the thread shell so a brand-new thread can derive
     // its id from it (see deriveThreadIdFromSignalId) — making thread creation idempotent across
     // reprocess retries. On reprocess forceSignalId carries the original id; otherwise mint one now
     // and reuse it for buildSignal below so the thread id and signal id stay in lockstep.
     const inboundSignalId = opts?.forceSignalId ?? generateId("sgn-");
+
+    // Select by priority: Tier 1 inReplyTo > Tier 2 groupingKey > Tier 3 similarity
+    const matchedThread = inReplyToThread ?? groupingKeyThread ?? similarityThread;
+    const matchMethod: "inReplyTo" | "groupingKey" | "similarity" | "none" =
+      inReplyToThread ? "inReplyTo" : groupingKeyThread ? "groupingKey" : similarityThread ? "similarity" : "none";
+
+    // Discrepancy detection — only when the heuristic tiers (groupingKey, similarity) decided and
+    // disagree. An In-Reply-To match is authoritative, so other tiers disagreeing with it is expected.
+    if (!inReplyToThread && groupingKeyThread && similarityThread && groupingKeyThread.id !== similarityThread.id) {
+      this.logger.track(`Thread match discrepancy — the grouping key and similarity tiers picked different threads for signal ${inboundSignalId} (${classificationOutput.workflow} email "${parsed.subject}" from ${parsed.from.address}). Tier 1 inReplyTo -> no match (${inReplyToLookup.messageId ? `In-Reply-To "${inReplyToLookup.messageId}" is not a message on any thread` : "no In-Reply-To header"}); Tier 2 groupingKey (key derived from recipient + workflow + sender domain / order / ticket) -> thread ${groupingKeyThread.id} "${groupingKeyThread.subject}" (grouping key "${groupingKey}"); Tier 3 similarity (nearest embedding for this recipient above the threshold with a compatible sender organization) -> thread ${similarityThread.id} "${similarityThread.subject}". The lowest-numbered tier that matched wins, so the email was placed on the groupingKey thread. Action: compare the two thread subjects and decide which is correct. If the groupingKey thread is wrong, the grouping key for the "${classificationOutput.workflow}" workflow is too broad for this sender. If it is right, similarity is matching loosely and can be ignored.`, {
+        code: "processor.thread_match_discrepancy",
+        accountId,
+        compositeMailMessageId: msg.compositeMailMessageId,
+        signalId: inboundSignalId,
+        groupingKey,
+        groupingKeyThreadId: groupingKeyThread.id,
+        similarityThreadId: similarityThread.id,
+        selectedTier: matchMethod,
+        msg,
+        receiveCount,
+        opts,
+      });
+    }
+
+    const isMatchedThread = matchedThread !== null;
 
     // 7. Build thread shell (lastSignalAt applied after rules — archive outcome suppresses it on existing threads)
     let thread: Thread;
@@ -1619,11 +1645,13 @@ export class IncomingEmailProcessor {
       // SR-00: synthetic rule explaining why the unknown sender policy triggered
       if (effectiveFilterMode !== "allow_all") {
         const policySource = aliasConfig ? `alias ${recipientAddress}` : "account default";
-        const ACTION_MAP = { quarantine_visible: "quarantine_visible", quarantine_hidden: "quarantine_hidden", block_hidden: "block_hidden", block_reject: "block_reject", report_violation: "block_reject" } as const;
+        // report_violation has no rule action type — omit the action; statusChange and text carry it.
+        const ACTION_MAP = { quarantine_visible: "quarantine_visible", quarantine_hidden: "quarantine_hidden", block_hidden: "block_hidden", block_reject: "block_reject", report_violation: null } as const;
+        const sr00ActionType = ACTION_MAP[effectiveFilterMode as keyof typeof ACTION_MAP];
         const sr00StatusChange = outcome.quarantineHidden ? "quarantine_hidden" as const : outcome.quarantine ? "quarantine_visible" as const : outcome.blockDisposition;
         matchedRules.push({
           ruleId: "SR-00",
-          actions: [{ type: ACTION_MAP[effectiveFilterMode as keyof typeof ACTION_MAP] }],
+          actions: sr00ActionType ? [{ type: sr00ActionType }] : [],
           labelsAdded: [],
           ...(sr00StatusChange ? { statusChange: sr00StatusChange } : {}),
           text: `Sender ${senderETLD1} is not in approved senders (${policySource} policy: ${effectiveFilterMode})`,
@@ -1735,7 +1763,9 @@ export class IncomingEmailProcessor {
     // THREAD_URGENCIES is ordered most urgent first.
     if (matchedThread && outcome.urgency && THREAD_URGENCIES.indexOf(outcome.urgency) < THREAD_URGENCIES.indexOf(thread.urgency ?? "normal")) thread.urgency = outcome.urgency;
 
-    const signal: Signal<InboundEmailSignalData> = { ...signalShell, threadId: thread.id, data: { ...signalShell.data, matchedRules, urgency: signalUrgency } };
+    // A signal joining a saved thread is saved too: saveSignal then omits its ttl, so DynamoDB can't
+    // expire it out from under a thread the user pinned.
+    const signal: Signal<InboundEmailSignalData> = { ...signalShell, threadId: thread.id, ...(matchedThread?.saved ? { saved: true } : {}), data: { ...signalShell.data, matchedRules, urgency: signalUrgency } };
     this.logger.trackPoint("thread_updated", { threadId: thread.id });
 
     // 12. Pong — handled entirely in side-effect SQS handler (processSideEffect)
@@ -1853,9 +1883,6 @@ export class IncomingEmailProcessor {
     const calendarResult = await this.processCalendarAttachment(signal, thread, accountId, calendarExtraction, signal.retentionDuration);
     if (calendarResult.isErr()) return err(calendarResult.error);
 
-    // 13. S3 retention — best-effort (idempotent, failure means default lifecycle applies instead of plan-specific)
-    await this.attemptS3Retention(signal, billingPlan, thread);
-
     // 14. Aurora upserts — gates side-effect dispatch. All clusters must succeed.
     const auroraResult = await this.executeAuroraUpserts(signal, thread);
     if (auroraResult.isErr()) return err(dbError(new Error("Aurora upsert failed")));
@@ -1964,52 +1991,6 @@ export class IncomingEmailProcessor {
   }
 
   /**
-   * Applies the plan's retention to the raw email in S3. Idempotent, so it runs on every delivery.
-   *
-   * A failure is logged and deliberately not retried or propagated. For the retention-tier tag a
-   * miss only leaves the object on the default 5-year lifecycle instead of shortening it to the
-   * plan's term, so it can only over-retain and never loses data. Copy-to-saved is the exception:
-   * a missed copy leaves the email only under emails/, which expires at LIFECYCLE_EXPIRY_DAYS, so
-   * the log carries everything needed to repair it before then.
-   */
-  async attemptS3Retention(signal: Signal, billingPlan: BillingPlan, thread: Thread): Promise<void> {
-    // The SYSTEM account only ever holds throwaway healthcheck emails, expired by
-    // the P7D TTL and the default lifecycle rule. Never tag or copy-to-saved them —
-    // preserving daily healthcheck mail indefinitely is pure junk accumulation.
-    if (isSystemAccount(signal.accountId)) return;
-
-    this.logger.trackPoint("s3_retention_start");
-    try {
-      const retention = getRetentionForPlan(billingPlan);
-      let retentionApplyResult: Result<{ s3Key: string }, DbError>;
-      try {
-        const retentionValue = await this.retentionService.applyPlanRetention(signal.data.s3Key, {
-          s3Tag: retention.s3Tag,
-          copyToSaved: retention.copyToSaved,
-        });
-        retentionApplyResult = ok(retentionValue);
-      } catch (e) {
-        retentionApplyResult = err(dbError(e));
-      }
-      if (retentionApplyResult.isErr()) {
-        const failureContext = { code: "processor.s3_retention_failed", signal, thread, billingPlan, retention, error: retentionApplyResult.error };
-        if (retention.copyToSaved) {
-          this.logger.error(`[ACTION REQUIRED] Failed to copy ${signal.data.s3Key} to its durable saved/ location for a ${billingPlan} plan — the raw email exists only under emails/ and will be deleted at ${LIFECYCLE_EXPIRY_DAYS} days unless the copy is repaired: ${retentionApplyResult.error.message}`, failureContext);
-          return;
-        }
-        this.logger.warn("Failed to apply S3 retention policy to signal object. The S3 tagging or copy operation returned an error. The signal is saved but will use the default 5-year lifecycle rule instead of the plan-specific retention.", failureContext);
-        return;
-      }
-
-      // The stored s3Key always points at emails/{key}; copy-to-saved keeps a
-      // durable saved/ copy that readers resolve by age. No signal write needed.
-      this.logger.trackPoint("s3_retention_complete");
-    } catch (e) {
-      this.logger.warn("S3 retention threw an unexpected error. The signal will use the default lifecycle rule. Processing continues unaffected.", { code: "processor.s3_retention_unexpected", signal, thread, billingPlan, error: e });
-    }
-  }
-
-  /**
    * Detect and process calendar (.ics) attachments on an email signal.
    *
    * Takes the extraction the caller already ran (before the thread's single write, so the
@@ -2094,11 +2075,13 @@ export class IncomingEmailProcessor {
         status: "active",
         labels: [],
         createdAt: calendarTimestamp,
-        // Inherits the parent email's retention; saveSignal derives the ttl from it.
+        // Inherits the parent email's retention (and saved pin); saveSignal derives the ttl from them.
         ...(retentionDuration !== undefined ? { retentionDuration } : {}),
+        ...(signal.saved ? { saved: true } : {}),
         data: {
           ...calendarData,
           ...(organizerCn !== undefined ? { organizerCn } : {}),
+          rsvpRequested: isRsvpRequested(calendarData, signal.data.recipientAddress),
           linkedSignalId: signal.id,
         },
       };
@@ -2487,6 +2470,8 @@ function buildSignal(opts: {
       ...(parsed.replyTo !== undefined ? { replyTo: parsed.replyTo } : {}),
       ...(htmlBody !== undefined ? { htmlBody } : {}),
       ...(htmlBodyTruncated ? { htmlBodyTruncated: true } : {}),
+      // The estimate describes the full body; once truncated it no longer matches what is stored.
+      ...(parsed.htmlBodyHeight !== undefined && !htmlBodyTruncated ? { htmlBodyHeight: parsed.htmlBodyHeight } : {}),
       ...(parsed.sentAt !== undefined ? { sentAt: parsed.sentAt } : {}),
       ...(unsubscribe !== undefined ? { unsubscribe } : {}),
       ...(parsed.inlineImages && parsed.inlineImages.length > 0 ? { inlineImages: parsed.inlineImages } : {}),
@@ -2502,6 +2487,7 @@ function buildSignal(opts: {
 // TODO: task 6.1 — move to shared utility once processor body-resolution is refactored
 function stripHtmlForClassifier(html: string): string {
   return html
+    .replace(/<head[^>]*>[\s\S]*?<\/head>/gi, "")
     .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
     .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
     .replace(/<[^>]+>/g, " ")

@@ -12,7 +12,7 @@ import { dynamo, SIGNALS_TABLE } from "../../database/shared.js";
 import { createSearchDatabase } from "../../database/thread-matcher.js";
 import { getRegistryById } from "../../embedding/cluster-registry.js";
 import { generateEmbeddingFromS3 } from "../../embedding/generate-embedding-from-s3.js";
-import { effectiveEmailKey } from "../../embedding/retention-tier.js";
+import { isObjectMissingError } from "../../s3-object-storage.js";
 import { BedrockEmbeddingGenerator } from "../../embedding/embedding-generator.js";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { ThreadDatabase } from "../../database/thread-database.js";
@@ -180,15 +180,20 @@ export class ReindexWorker {
     }
 
     const result = await generateEmbeddingFromS3({
-      // Reindex touches historical signals; resolve the saved/ copy by age since
-      // the emails/ object may already have been expired by the lifecycle rule.
-      s3Key: effectiveEmailKey(signal.data.s3Key, signal.createdAt),
+      s3Key: signal.data.s3Key,
       accountId: signal.accountId,
       recipientAddress: signal.data.recipientAddress,
       modelId,
       embeddingGenerator: this.embeddingGenerator,
     });
     if (result.isErr()) {
+      // Reindex touches historical signals whose raw email may already have expired from the
+      // bucket (flat 5-year lifecycle). That is permanent — retrying the segment can never
+      // succeed — so skip the signal instead of failing the whole segment.
+      if (result.error.kind === "db_error" && isObjectMissingError(result.error.cause)) {
+        this.logger.warn("Reindex skipped a signal — its raw email has expired from storage.", { code: "reindex.worker.raw_email_expired", signalId: signal.id, accountId: signal.accountId, targetRegistryId });
+        return ok(undefined);
+      }
       return err({ signalId: signal.id, cause: result.error });
     }
 

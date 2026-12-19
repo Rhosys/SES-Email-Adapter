@@ -12,7 +12,7 @@ export interface CalendarAttendee {
   cn?: string;
   partstat?: string;
   role?: string;
-  /** Every other ATTENDEE parameter as the organizer sent it, so the forward reproduces the line. */
+  /** Every other ATTENDEE parameter (RSVP included) as the organizer sent it, so the forward reproduces the line. */
   otherParameters?: Record<string, IcalParameterValue>;
 }
 
@@ -47,6 +47,12 @@ export interface CalendarMeetingData {
   proxyUid?: string;
   originalVeventUid: string;
   linkedSignalId: string;
+  /**
+   * Whether the invite asked the receiving alias to respond (it lists the alias as an ATTENDEE with
+   * RSVP=TRUE). False means it is informational — no RSVP is offered or relayed to the organizer.
+   * Absent on records stored before this field existed; treated as requested (the old behaviour).
+   */
+  rsvpRequested?: boolean;
   /**
    * The organizer's own iCalendar values, kept so the forward reproduces the meeting exactly: a
    * recurring meeting expanded from UTC instead of its TZID drifts by an hour across daylight saving.

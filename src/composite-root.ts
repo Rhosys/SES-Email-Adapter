@@ -18,6 +18,7 @@ import { ThreadDatabase } from "./database/thread-database.js";
 import { ResourceDatabase } from "./resource/resource-database.js";
 import { ProcessingDatabase } from "./database/processing-database.js";
 import { AuditDatabase } from "./database/audit-database.js";
+import { attachDynamoValidationErrorLogging } from "./database/shared.js";
 import { SESv2Client } from "@aws-sdk/client-sesv2";
 import { ApiGatewayManagementApiClient } from "@aws-sdk/client-apigatewaymanagementapi";
 import { DeviceNotifier } from "./notifier/device-notifier.js";
@@ -37,7 +38,6 @@ import { createApp } from "./api/app.js";
 import { EmailContentStore, ContentStore } from "./content-store.js";
 import { BedrockEmbeddingGenerator } from "./embedding/embedding-generator.js";
 import { createSearchDatabase } from "./database/thread-matcher.js";
-import { S3RetentionServiceImpl } from "./embedding/s3-retention-service.js";
 import { ReindexWorker } from "./jobs/reindex/reindex-worker.js";
 import { AuthWorkflowHandler } from "./workflow/auth-handler.js";
 import { HandlerRegistry } from "./workflow/registry.js";
@@ -57,6 +57,7 @@ import { BillingHandler } from "./billing/billing-handler.js";
 import { ReindexDispatcher } from "./jobs/reindex/reindex-dispatcher.js";
 import { DraftSendDispatcher } from "./processor/draft-send-dispatcher.js";
 import { DraftSendWorker } from "./processor/draft-send-worker.js";
+import { ThreadSavedStateService } from "./thread-saved-state-service.js";
 import { CalendarForwarder } from "./processor/calendar/calendar-forwarder.js";
 import { IncomingCalendarRsvpProcessor } from "./processor/incoming-calendar-rsvp-processor.js";
 import { HmacSecretGenerator } from "./processor/calendar/hmac-secret-generator.js";
@@ -73,6 +74,7 @@ import type { ProviderAdapter } from "./external-exchanges/provider-adapter.js";
 import type { EmxPlatform } from "./types/index.js";
 import { EncryptionManager } from "./secrets/encryption-manager.js";
 import { RequestLogger } from "./logger.js";
+import { renderTemplate } from "./email/template-renderer.js";
 
 // ---------------------------------------------------------------------------
 // Composition root
@@ -135,6 +137,7 @@ export class CompositeRoot {
     // -----------------------------------------------------------------------
 
     const logger = new RequestLogger();
+    attachDynamoValidationErrorLogging(logger);
 
     const signalQueue = new SignalQueue(logger);
 
@@ -229,7 +232,7 @@ export class CompositeRoot {
     const unsubscribeTokenGenerator = new UnsubscribeTokenGenerator(kms, API_DOMAIN, AUTHRESS_KMS_KEY_ARN, AUTHRESS_KEY_ID);
 
     const hmacSecretGenerator = new HmacSecretGenerator(kms);
-    const calendarForwarder = new CalendarForwarder({ emailService, serviceDomain: MAIL_DOMAIN, hmac: hmacSecretGenerator });
+    const calendarForwarder = new CalendarForwarder({ emailService, serviceDomain: MAIL_DOMAIN, hmac: hmacSecretGenerator, accountDb, renderTemplate });
 
     const emailSignalStore = new EmailSignalStore(s3, S3_BUCKET);
     const forwardingService = new ForwardingService(emailService, accountDb, emailSignalStore, MAIL_DOMAIN, logger);
@@ -273,7 +276,6 @@ export class CompositeRoot {
         logger,
       }),
       forwardingService,
-      retentionService: new S3RetentionServiceImpl(s3),
       replySender: externalEmailHandler,
       sqsDispatcher: new SqsDispatcherImpl(signalQueue, logger),
       draftSendDispatcher,
@@ -309,13 +311,15 @@ export class CompositeRoot {
       logger,
     );
 
+    const threadSavedState = new ThreadSavedStateService({ threadDb, accountDb, contentStore: new ContentStore(s3), logger });
+
     const domainHealthJob = new DomainHealthJob(accountDb, threadDb, domainVerifier, logger);
 
     const healthcheckValidator = new HealthcheckValidator({
       threadDb,
       searchDatabase,
       domainIdentityService,
-      dnsChecker: { checkDomain },
+      checkDomain,
       mailDomain: MAIL_DOMAIN,
       emailBucket: S3_BUCKET,
       logGroupName: process.env["AWS_LAMBDA_LOG_GROUP_NAME"] ?? `/aws/lambda/${process.env["AWS_LAMBDA_FUNCTION_NAME"] ?? "unknown"}`,
@@ -438,6 +442,7 @@ export class CompositeRoot {
       healthCheckValidator: healthcheckValidator,
       signalReprocessor: processor,
       draftSendDispatcher,
+      threadSavedState,
       accountCreationStarter,
       contentCdnBaseUrl: CONTENT_CDN_BASE_URL,
       astValidator: new LambdaUserCodeExecutor(lambda, USER_CODE_EXECUTOR_ARN, logger),

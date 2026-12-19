@@ -150,19 +150,6 @@ export class AliasesApi {
       const address = decodeURIComponent(c.req.param("address")!).toLowerCase();
       logger.info("Updating alias", { code: "api.aliases.update", accountId, address });
       const body = await zParse(UpdateAliasRequest, c.req.raw);
-      if (body.newAddress) {
-        const newDomain = body.newAddress.split("@")[1]!;
-        const domainCheckResult = await accountDb.getDomain(accountId, newDomain);
-        if (domainCheckResult.isErr()) { logger.error("Failed to check domain for alias rename.", { code: "api.aliases.patch.check_domain_failed", accountId, error: domainCheckResult.error }); return err(c, 500, "Internal Server Error"); }
-        if (!domainCheckResult.value) return err(c, 422, "Domain not registered for this account", "DOMAIN_NOT_REGISTERED");
-        const renameResult = await accountDb.renameAlias(accountId, address, body.newAddress);
-        if (renameResult.isErr()) {
-          if (renameResult.error.kind === "not_found") return err(c, 404, "Alias not found", "ALIAS_NOT_FOUND");
-          logger.error("Failed to rename alias.", { code: "api.aliases.patch.rename_failed", accountId, error: renameResult.error });
-          return err(c, 500, "Internal Server Error");
-        }
-        return c.json(toApiAlias(renameResult.value), 200);
-      }
       const existingResult = await accountDb.getAlias(accountId, address);
       if (existingResult.isErr()) { logger.error("Failed to get existing alias for patch.", { code: "api.aliases.patch.get_existing_failed", accountId, error: existingResult.error }); return err(c, 500, "Internal Server Error"); }
       const existing = existingResult.value;

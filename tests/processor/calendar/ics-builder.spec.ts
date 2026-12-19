@@ -103,6 +103,7 @@ describe("buildForwardIcs — METHOD:CANCEL handling", () => {
   it("an invite keeps the user's line as the organizer sent it, RSVP=TRUE included", () => {
     const calendarData = makeCalendarData({ method: "REQUEST", attendees: [{ address: "alias@acme.example", partstat: "NEEDS-ACTION", otherParameters: { rsvp: "TRUE" } }] });
     const attendee = parseVevent(forward(calendarData)).getFirstProperty("attendee")!;
+    expect(attendee.getFirstValue()).toBe("mailto:user@gmail.com");
     expect(attendee.getParameter("partstat")).toBe("NEEDS-ACTION");
     expect(attendee.getParameter("rsvp")).toBe("TRUE");
   });
@@ -110,6 +111,13 @@ describe("buildForwardIcs — METHOD:CANCEL handling", () => {
   it("a user line the organizer did not send carries no PARTSTAT or RSVP", () => {
     const attendee = parseVevent(forward(makeCalendarData({ method: "REQUEST" }))).getFirstProperty("attendee")!;
     expect(attendee.toJSON()).toEqual(["attendee", {}, "cal-address", "mailto:user@gmail.com"]);
+  });
+
+  it("keeps the alias's existing PARTSTAT and RSVP=FALSE (e.g. already accepted elsewhere)", () => {
+    const calendarData = makeCalendarData({ method: "REQUEST", attendees: [{ address: "alias@acme.example", partstat: "ACCEPTED", otherParameters: { rsvp: "FALSE" } }] });
+    const attendee = parseVevent(forward(calendarData)).getFirstProperty("attendee")!;
+    expect(attendee.getParameter("partstat")).toBe("ACCEPTED");
+    expect(attendee.getParameter("rsvp")).toBe("FALSE");
   });
 });
 
