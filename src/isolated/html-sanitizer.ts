@@ -1,5 +1,6 @@
 import type { Window } from "happy-dom";
 import DOMPurify from "dompurify";
+import type { BodyHeightEstimate } from "../types/index.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -8,11 +9,11 @@ import DOMPurify from "dompurify";
 export interface SanitizeResult {
   html: string;
   /**
-   * Rough rendered height of `html` in CSS pixels at a typical email column width, or
-   * undefined when it could not be estimated. happy-dom has no layout engine, so this is a
-   * heuristic (see estimateBodyHeight) that clients must treat as a hint, never as truth.
+   * Rough rendered height of `html` in CSS pixels at each of ESTIMATE_WIDTHS_PX, or undefined
+   * when it could not be estimated. happy-dom has no layout engine, so this is a heuristic
+   * (see estimateBodyHeight) that clients must treat as a hint, never as truth.
    */
-  estimatedHeightPx?: number;
+  estimatedHeights?: BodyHeightEstimate[];
 }
 
 // ---------------------------------------------------------------------------
@@ -157,14 +158,14 @@ export function sanitizeHtml(rawHtml: string, window: Window): SanitizeResult {
 
   const html = `<!DOCTYPE html>${doc.documentElement.outerHTML as string}`;
 
-  const estimatedHeightPx = estimateBodyHeight(doc.body as unknown as LayoutNode | null);
-  return { html, ...(estimatedHeightPx !== undefined ? { estimatedHeightPx } : {}) };
+  const estimatedHeights = estimateBodyHeights(doc.body as unknown as LayoutNode | null);
+  return { html, ...(estimatedHeights !== undefined ? { estimatedHeights } : {}) };
 }
 
-/** Estimates the rendered height of an HTML fragment/document — see estimateBodyHeight. */
-export function estimateHtmlHeight(html: string, window: Window): number | undefined {
+/** Estimates the rendered height of an HTML fragment/document at each reference width. */
+export function estimateHtmlHeights(html: string, window: Window): BodyHeightEstimate[] | undefined {
   const doc = new window.DOMParser().parseFromString(html, "text/html");
-  return estimateBodyHeight(doc.body as unknown as LayoutNode | null);
+  return estimateBodyHeights(doc.body as unknown as LayoutNode | null);
 }
 
 // ---------------------------------------------------------------------------
@@ -195,7 +196,13 @@ interface TypeState {
 
 type Sides = { t: number; r: number; b: number; l: number };
 
-const EST_VIEWPORT_WIDTH_PX = 700;
+/**
+ * Frame widths the body is estimated at. They follow the UI's CSS breakpoints (Tailwind
+ * defaults: sm 640, md 768, lg 1024) plus a phone baseline, since the same email wraps to very
+ * different heights on a phone and on a desktop. The client picks the largest width that
+ * still fits its frame, so a mismatch errs toward extra space rather than a clipped email.
+ */
+export const ESTIMATE_WIDTHS_PX = [360, 640, 768, 1024] as const;
 const EST_BODY_PADDING_PX = 16; // wrapEmailHtml (UI) gives <body> 1rem padding
 const EST_BASE_FONT_PX = 16;
 const EST_LINE_HEIGHT_FACTOR = 1.2; // browsers resolve `line-height: normal` to ~1.15-1.2 for common fonts
@@ -445,15 +452,18 @@ function flowChildren(el: LayoutNode, width: number, t: TypeState, depth: number
 }
 
 /**
- * Estimates the rendered height (px) of a parsed document body. Returns undefined when
- * there is no body or the estimate is not a usable number.
+ * Estimates the rendered height (px) of a parsed document body at every ESTIMATE_WIDTHS_PX.
+ * Widths whose estimate is not a usable number are left out; returns undefined when none are.
  */
-function estimateBodyHeight(body: LayoutNode | null): number | undefined {
+function estimateBodyHeights(body: LayoutNode | null): BodyHeightEstimate[] | undefined {
   if (!body) return undefined;
   const base: TypeState = { font: EST_BASE_FONT_PX, lhPx: undefined, lhFactor: undefined };
-  const inner = EST_VIEWPORT_WIDTH_PX - 2 * EST_BODY_PADDING_PX;
-  const content = flowChildren(body, inner, nextType(body, styleMap(body), base), 0);
-  const total = Math.round(content + 2 * EST_BODY_PADDING_PX);
-  if (!Number.isFinite(total) || total <= 0) return undefined;
-  return Math.min(total, MAX_ESTIMATED_HEIGHT_PX);
+  const type = nextType(body, styleMap(body), base);
+  const estimates: BodyHeightEstimate[] = [];
+  for (const width of ESTIMATE_WIDTHS_PX) {
+    const content = flowChildren(body, width - 2 * EST_BODY_PADDING_PX, type, 0);
+    const total = Math.round(content + 2 * EST_BODY_PADDING_PX);
+    if (Number.isFinite(total) && total > 0) estimates.push({ width, height: Math.min(total, MAX_ESTIMATED_HEIGHT_PX) });
+  }
+  return estimates.length > 0 ? estimates : undefined;
 }
