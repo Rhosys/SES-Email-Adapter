@@ -6,10 +6,10 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
 
 ## Tasks
 
-- [ ] 1. Adapter model
-  - [ ] 1.1 Split `InboundExchangeAdapter` out of `ProviderAdapter`; add `BounceRequest`, `BounceResult`, `ProviderBounceError`
-  - [ ] 1.2 `bounceMessage` on Gmail/Outlook/IMAP/JMAP returns `provider_bounce_unsupported`
-  - [ ] 1.3 Tests: each connected-mailbox adapter returns unsupported
+- [x] 1. Adapter model
+  - [x] 1.1 Split `InboundExchangeAdapter` out of `ProviderAdapter`; add `BounceRequest`, `BounceResult`, `ProviderBounceError`
+  - [x] 1.2 `bounceMessage` on Gmail/Outlook/IMAP/JMAP returns `provider_bounce_unsupported`
+  - [x] 1.3 Tests: each connected-mailbox adapter returns unsupported
   - _Requirements: 1.1, 1.2, 1.4_
 
 - [ ] 2. Message plumbing and persistence
