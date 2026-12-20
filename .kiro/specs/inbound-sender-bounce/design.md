@@ -8,7 +8,7 @@ EMX inbound ─────────────► signals queue ─► main
                                                              │
                                                              ▼
                                                 Processor ── content sanitizer (+ verifiedDkimDomains)
-                                                             │ receipt-time block path → persistBlockedSignal
+                                                             │ receipt-time block path → completeSavedSignal  
                                                              │ shouldBounce(...)
                                                              ▼
                                                 bounce queue ─► main Lambda (own ESM) ─► Bounce_Worker
@@ -185,9 +185,9 @@ export function shouldBounce(input: {
 }
 ```
 
-### 6. `persistBlockedSignal` — shared by `:1270`, `:1530`, `:1647`
+### 6. Bounce request in `completeSavedSignal`
+`createSignal` stores `verifiedDkimDomains` on the signal. `completeSavedSignal` runs for a created signal and for one found on a redelivery: reputation → stats → (if `shouldBounce` with `signal.data.verifiedDkimDomains`) `signalQueue.sendToBounceQueue(payload)`. The Spoof block stores no sender and never bounces.
 
-Save → `updateGlobalReputation` → `incrementStatMetric` → (if `shouldBounce`) `signalQueue.sendToBounceQueue(payload)`. Each path keeps its own TRACK log at the call site. The Spoof block is not migrated.
 
 ```ts
 interface InboundBouncePayload {

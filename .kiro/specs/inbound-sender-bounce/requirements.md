@@ -34,7 +34,7 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 2. Every adapter SHALL implement `InboundExchangeAdapter.bounceMessage`. `ProviderAdapter` (connected-mailbox platforms) SHALL extend `InboundExchangeAdapter`.
 3. A new `SesExchange` SHALL implement `InboundExchangeAdapter` only.
 4. Connected-mailbox adapters SHALL return `{ kind: "provider_bounce_unsupported" }` from `bounceMessage`.
-5. `InboundSignalMessage` and `InboundEmailSignalData` SHALL both carry required `providerMessageId: string` and `envelopeSender: string`.
+5. `InboundSignalMessage` and `InboundEmailSignalData` SHALL both carry required `providerMessageId: string` and `envelopeSender: string`; `InboundEmailSignalData` SHALL also carry required `verifiedDkimDomains: string[]`, so the bounce decision runs the same on a redelivery.
 6. `create-handler.ts` SHALL set `providerMessageId: ses.mail.messageId` and `envelopeSender: ses.mail.source`.
 7. `emx-inbound-worker.ts` SHALL set `providerMessageId` from its payload and `envelopeSender` from the topmost `Return-Path` header of the fetched raw MIME (angle brackets stripped; empty string when absent).
 8. Every inbound-email signal persisted by the Processor SHALL store both fields from the message; `reprocessSignal` SHALL pass the stored values through unchanged. Existing signals are assumed to have both fields; there SHALL be no fallback or date-based special case.
@@ -74,7 +74,7 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 
 #### Acceptance Criteria
 
-1. The three Receipt-time block paths SHALL persist through one shared `persistBlockedSignal` helper, which requests the bounce.
+1. THE Processor SHALL request the bounce from `completeSavedSignal`, which runs for every saved signal, newly created or found on a redelivery.
 2. The bounce request SHALL be enqueued after the signal save succeeds.
 3. IF the enqueue fails, THEN THE Processor SHALL return the error so SQS redelivers the inbound message.
 

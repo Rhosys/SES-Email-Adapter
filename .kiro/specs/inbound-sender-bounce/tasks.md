@@ -32,14 +32,12 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
 
 - [ ] 5. Checkpoint — `npm test` passes
 
-- [ ] 6. Extract `persistBlockedSignal`
-  - [ ] 6.1 Move save → reputation → stats from `:1270`, `:1530`, `:1647`; keep each TRACK log at its call site
-  - [ ] 6.2 Existing blocked-path tests pass unchanged
+- [ ] 6. Store `verifiedDkimDomains` on the signal from `createSignal` (sender-block and rule/policy-block paths)
   - _Requirements: 4.1_
 
 - [ ] 7. Enqueue
   - [ ] 7.1 Add `"inbound_bounce"` to `SQS_MESSAGE_TYPES`; add `SignalQueue.sendToBounceQueue` (`BOUNCE_QUEUE_URL`)
-  - [ ] 7.2 Call from `persistBlockedSignal` when `shouldBounce`; return `err` on enqueue failure
+  - [ ] 7.2 Call from `completeSavedSignal` when `shouldBounce(signal.data.verifiedDkimDomains, ...)`; return `err` on enqueue failure
   - [ ] 7.3 Tests: each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue
   - _Requirements: 3.2, 3.3, 4.2, 4.3, 6.1_
 
