@@ -51,6 +51,7 @@
     "jsqr": "^1.4.0",
     "jszip": "^3.10.1",
     "luxon": "^3.7.2",
+    "mailauth": "8.2.1",
     "mailparser": "^3.7.0",
     "marked": "^18.0.11",
     "mustache": "^4.2.0",

@@ -12,17 +12,17 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - [x] 1.3 Tests: each connected-mailbox adapter returns unsupported
   - _Requirements: 1.1, 1.2, 1.4_
 
-- [ ] 2. Message plumbing and persistence
-  - [ ] 2.1 Add required `providerMessageId`, `envelopeSender` to `InboundSignalMessage` and `InboundEmailSignalData`
-  - [ ] 2.2 Populate in `create-handler.ts` and `emx-inbound-worker.ts`; implement `topmostReturnPath(rawMime)` for the EMX `envelopeSender`
-  - [ ] 2.3 Persist both fields on every inbound-email signal (`buildSignal`/`buildArgs`, pre-classify block literal, Spoof block literal); `reprocessSignal` reads them back from `existing.data`
-  - [ ] 2.4 Tests: both producers set both fields; every signal path persists them; reprocess passes them through; `topmostReturnPath` — single header, provider header above a sender-supplied one (topmost wins), angle brackets, absent (`""`), `Return-Path` in the body ignored
+- [x] 2. Message plumbing and persistence
+  - [x] 2.1 Add required `providerMessageId`, `envelopeSender` to `InboundSignalMessage` and `InboundEmailSignalData`
+  - [x] 2.2 Populate in `create-handler.ts` and `emx-inbound-worker.ts`; implement `topmostReturnPath(rawMime)` for the EMX `envelopeSender`
+  - [x] 2.3 Persist both fields on every inbound-email signal (`buildSignal`/`buildArgs`, pre-classify block literal, Spoof block literal); `reprocessSignal` reads them back from `existing.data`
+  - [x] 2.4 Tests: both producers set both fields; every signal path persists them; reprocess passes them through; `topmostReturnPath` — single header, provider header above a sender-supplied one (topmost wins), angle brackets, absent (`""`), `Return-Path` in the body ignored
   - _Requirements: 1.5–1.8, 1.10_
 
-- [ ] 3. DKIM verification
-  - [ ] 3.1 Add pinned `mailauth`; implement `verifyDkimDomains(rawMime)` in the content sanitizer
-  - [ ] 3.2 Return `verifiedDkimDomains` through `content-sanitizer-client.ts`
-  - [ ] 3.3 Fixture tests per design §Testing
+- [x] 3. DKIM verification
+  - [x] 3.1 Add pinned `mailauth`; implement `verifyDkimDomains(rawMime)` in the content sanitizer
+  - [x] 3.2 Return `verifiedDkimDomains` through `content-sanitizer-client.ts`
+  - [x] 3.3 Fixture tests per design §Testing
   - _Requirements: 2.1–2.4_
 
 - [ ] 4. Eligibility

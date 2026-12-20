@@ -1737,6 +1737,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Your message wasn't delivered.",
           attachments: [],
           headers: {},
+          verifiedDkimDomains: [],
           bounce: {
             action: "failed",
             status: "5.1.1",
@@ -1786,6 +1787,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Hi there",
           attachments: [],
           headers: {},
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -1808,6 +1810,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Your message wasn't delivered.",
           attachments: [],
           headers: {},
+          verifiedDkimDomains: [],
           bounce,
         },
         urlMapping: {},
@@ -1858,6 +1861,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Your message wasn't delivered.",
           attachments: [],
           headers: { "in-reply-to": `<${referencedMsgId}>` },
+          verifiedDkimDomains: [],
           bounce: { action: "failed", status: "4.2.2", originalRecipient: "organizer@organizer.com" },
         },
         urlMapping: {},
@@ -2027,6 +2031,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Hello",
           attachments: [],
           headers: { "x-forwarded-to": "john@gmail.com" },
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -2048,6 +2053,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Hello",
           attachments: [],
           headers: { "x-original-to": "<alice@example.com>" },
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -2069,6 +2075,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Hello",
           attachments: [],
           headers: { "resent-to": "Bob Smith <bob@example.com>" },
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -2093,6 +2100,7 @@ describe("IncomingEmailProcessor", () => {
             "x-forwarded-to": "primary@gmail.com",
             "x-original-to": "secondary@gmail.com",
           },
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -2115,6 +2123,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Hello",
           attachments: [],
           headers: { "authentication-results": "spf=pass" },
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));

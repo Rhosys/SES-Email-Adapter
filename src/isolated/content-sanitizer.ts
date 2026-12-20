@@ -8,6 +8,7 @@ import type { Logger } from "../logger.js";
 import { S3ObjectStorage, type PresignedPost, type UploadField, type S3UploadError } from "../s3-object-storage.js";
 import { type Result } from "neverthrow";
 import { resolveContentType, ensureFilenameExtension, buildContentDisposition } from "./mime.js";
+import { verifyDkimDomains } from "./dkim-verifier.js";
 
 // Lambda timeout is 60s (see deploy/compute.tf). Emitting a TRACK log past this
 // threshold surfaces invocations that are close to timing out, before they start
@@ -175,6 +176,8 @@ interface ContentSanitizeResponse {
     droppedAttachments?: DroppedAttachment[];
     inlineImages?: InlineImageRef[];
     bounce?: BounceInfo;
+    /** Lowercased d= of every DKIM-Signature that verified against DNS — see verifyDkimDomains. */
+    verifiedDkimDomains: string[];
   };
 }
 
@@ -766,6 +769,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
       subject,
       attachments: attachmentRefs,
       headers,
+      verifiedDkimDomains: await verifyDkimDomains(rawMime, undefined, logger),
     },
   };
 

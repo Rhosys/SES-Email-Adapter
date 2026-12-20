@@ -99,6 +99,8 @@ export interface ContentSanitizeResponse {
     droppedAttachments?: DroppedAttachment[];
     inlineImages?: InlineImageRef[];
     bounce?: BounceInfo;
+    /** Lowercased d= of every DKIM-Signature the sanitizer verified against DNS. */
+    verifiedDkimDomains: string[];
   };
 }
 

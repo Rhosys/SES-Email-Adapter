@@ -200,6 +200,7 @@ function makeParsed(overrides: Partial<SanitizedParsed> = {}): SanitizedParsed {
     htmlBody: "<p>Hello world</p>",
     attachments: [],
     headers: { "message-id": "<origin-001@sender.org>" },
+    verifiedDkimDomains: [],
     ...overrides,
   };
 }
