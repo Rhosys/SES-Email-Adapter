@@ -171,17 +171,17 @@ export function isEnvelopeAuthenticated(envelopeSender: string, verifiedDkimDoma
 
 export function shouldBounce(input: {
   status: SignalStatus;
-  msg: InboundSignalMessage;
   accountId: string;
   headers: Record<string, string>;
-  verifiedDkimDomains: string[];
+  envelopeSender: string;          // signal.data.envelopeSender, so a redelivery decides the same
+  verifiedDkimDomains: string[];   // signal.data.verifiedDkimDomains
   opts?: ProcessInboundOptions;
 }): boolean {
   return (input.status === "block_reject" || input.status === "report_violation")
     && !isSystemAccount(input.accountId)
     && !isAutomatedMessage(input.headers)
     && !input.opts?.force
-    && isEnvelopeAuthenticated(input.msg.envelopeSender, input.verifiedDkimDomains);
+    && isEnvelopeAuthenticated(input.envelopeSender, input.verifiedDkimDomains);
 }
 ```
 

@@ -11,7 +11,7 @@ import type { AuroraQueryError, DbError, InvalidResponseError, ProcessorError, N
 import type { AccessService } from "../api/accountsApi.js";
 import type { EmailServiceError } from "../email/email-service.js";
 import type { ProviderSendError } from "../external-exchanges/provider-adapter.js";
-import type { Signal, Thread, Rule, Workflow, WorkflowData, Alias, AliasSender, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
+import type { Signal, SignalStatus, Thread, Rule, Workflow, WorkflowData, Alias, AliasSender, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
 import { deriveGroupingKey } from "../grouping-key.js";
 import { DEFAULT_UNKNOWN_SENDER_POLICY, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData, THREAD_URGENCIES } from "../types/index.js";
 import type { SuppressionReason } from "../types/index.js";
@@ -239,6 +239,32 @@ function isAutomatedMessage(headers: Record<string, string>): boolean {
   const autoSubmitted = headers["auto-submitted"]?.trim().toLowerCase();
   if (autoSubmitted && autoSubmitted !== "no") return true;
   return headers["return-path"]?.trim() === "<>";
+}
+
+/**
+ * Whether a signature we verified proves the envelope sender's organizational domain. A DSN goes
+ * to the envelope sender, so without this proof the envelope may be a forged victim address.
+ */
+export function isEnvelopeAuthenticated(envelopeSender: string, verifiedDkimDomains: string[]): boolean {
+  if (!envelopeSender || envelopeSender === "<>") return false;
+  const envelopeOrg = getETLD1(envelopeSender.split("@")[1] ?? "");
+  return !!envelopeOrg && verifiedDkimDomains.some((d) => getETLD1(d) === envelopeOrg);
+}
+
+/** Whether a saved inbound email is refused with a DSN to its sender — see inbound-sender-bounce Requirement 3. */
+export function shouldBounce(input: {
+  status: SignalStatus;
+  accountId: string;
+  headers: Record<string, string>;
+  envelopeSender: string;
+  verifiedDkimDomains: string[];
+  opts?: ProcessInboundOptions;
+}): boolean {
+  return (input.status === "block_reject" || input.status === "report_violation")
+    && !isSystemAccount(input.accountId)
+    && !isAutomatedMessage(input.headers)
+    && !input.opts?.force
+    && isEnvelopeAuthenticated(input.envelopeSender, input.verifiedDkimDomains);
 }
 
 /**

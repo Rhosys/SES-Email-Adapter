@@ -25,9 +25,9 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - [x] 3.3 Fixture tests per design §Testing
   - _Requirements: 2.1–2.4_
 
-- [ ] 4. Eligibility
-  - [ ] 4.1 Implement `isEnvelopeAuthenticated` and `shouldBounce`
-  - [ ] 4.2 `it.each` tests covering every gate
+- [x] 4. Eligibility
+  - [x] 4.1 Implement `isEnvelopeAuthenticated` and `shouldBounce`
+  - [x] 4.2 `it.each` tests covering every gate
   - _Requirements: 3.1–3.6_
 
 - [ ] 5. Checkpoint — `npm test` passes
