@@ -15,8 +15,20 @@ export type { Workflow } from "./workflow-registry.js";
 // SQS message types — discriminator for routing in the Lambda handler
 // ---------------------------------------------------------------------------
 
-export const SQS_MESSAGE_TYPES = ["reindex", "side_effect", "draft_send", "signal_followup", "rsvp_reminder", "digest_dispatch", "digest_send", "emx_inbound", "emx_dispatch", "emx_idle", "calendar_day_of_reminder"] as const;
+export const SQS_MESSAGE_TYPES = ["reindex", "side_effect", "draft_send", "signal_followup", "rsvp_reminder", "digest_dispatch", "digest_send", "emx_inbound", "emx_dispatch", "emx_idle", "calendar_day_of_reminder", "report_dsn_failure_to_envelope_sender"] as const;
 export type SqsMessageType = (typeof SQS_MESSAGE_TYPES)[number];
+
+/** A refused inbound email whose authenticated envelope sender is to be told, by DSN, that it was not delivered. */
+export interface ReportDSNFailureToEnvelopeSenderPayload {
+  accountId: string;
+  providerMessageId: string;
+  recipient: string;
+  /** Header From organisational domain: the 24h cap key, the same key sender policies use. */
+  senderETLD1: string;
+  status: "block_reject" | "report_violation";
+  /** Only used to classify an SES rejection as the bounce window having expired. */
+  receivedAt: string;
+}
 
 export type WorkflowData =
   | AuthData

@@ -30,15 +30,15 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - [x] 4.2 `it.each` tests covering every gate
   - _Requirements: 3.1–3.6_
 
-- [ ] 5. Checkpoint — `npm test` passes
+- [x] 5. Checkpoint — `npm test` passes
 
 - [x] 6. Store `verifiedDkimDomains` on the signal from `createSignal` (every sanitized path; the Spoof block stores `[]`)
   - _Requirements: 4.1_
 
-- [ ] 7. Enqueue
-  - [ ] 7.1 Add `"report_dsn_failure_to_envelope_sender"` to `SQS_MESSAGE_TYPES`; add `SignalQueue.sendToReportDSNFailureQueue` (`REPORT_DSN_FAILURE_QUEUE_URL`)
-  - [ ] 7.2 Call from `continueProcessingInboundSignal` when `shouldBounceDSNFailureBeSentToEnvelopeSender(signal.data.verifiedDkimDomains, ...)`; return `err` on enqueue failure
-  - [ ] 7.3 Tests: each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue
+- [x] 7. Enqueue
+  - [x] 7.1 Add `"report_dsn_failure_to_envelope_sender"` to `SQS_MESSAGE_TYPES`; add `SignalQueue.sendToReportDSNFailureQueue` (`REPORT_DSN_FAILURE_QUEUE_URL`) and `SqsDispatcher.sendReportDSNFailure`
+  - [x] 7.2 Call `sqsDispatcher.sendReportDSNFailure` from `continueProcessingInboundSignal` when `shouldBounceDSNFailureBeSentToEnvelopeSender(...)` with the stored signal's fields; return `err` on enqueue failure
+  - [x] 7.3 Tests: each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue
   - _Requirements: 3.2, 3.3, 4.2, 4.3, 6.1_
 
 - [ ] 8. SES exchange

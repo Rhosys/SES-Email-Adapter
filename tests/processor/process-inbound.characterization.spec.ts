@@ -347,6 +347,7 @@ function makeHarness(): Harness {
   handlerRegistry.dispatch.mockResolvedValue(ok(undefined));
   accessService.listUsers.mockResolvedValue(ok([]));
   vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
+  vi.spyOn(sqsDispatcher, "sendReportDSNFailure").mockResolvedValue(ok(undefined));
   schedulerClient.createFollowupSchedule.mockResolvedValue(ok(undefined));
   schedulerClient.createCalendarReminderSchedule.mockResolvedValue(ok(undefined));
 
@@ -1199,6 +1200,78 @@ describe("processInbound — every inbound email signal stores providerMessageId
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok({ ...saved, status: "active", threadId: "thr-landed" }));
     await h.processor.reprocessSignal(saved, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
     expect(stored(h)).toMatchObject({ providerMessageId: "orig-id", envelopeSender: "orig@em.sender.org" });
+  });
+});
+
+describe("processInbound — reports the DSN failure to an authenticated envelope sender", () => {
+  const ALIGNED_DKIM_DOMAINS = ["sender.org"];
+
+  function expectedPayload(status: "block_reject" | "report_violation") {
+    return { accountId: ACCOUNT_ID, providerMessageId: PROVIDER_MESSAGE_ID, recipient: RECIPIENT, senderETLD1: SENDER_ETLD1, status, receivedAt: TIMESTAMP };
+  }
+
+  function withAlignedDkim(h: Harness): void {
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ verifiedDkimDomains: ALIGNED_DKIM_DOMAINS }) }));
+  }
+
+  it.each([
+    { label: "a block_reject rule", status: "block_reject" as const, setup: (h: Harness) => useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]) },
+    { label: "the sender's block_reject policy", status: "block_reject" as const, setup: (h: Harness) => h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_reject"))) },
+    { label: "the sender's report_violation policy", status: "report_violation" as const, setup: (h: Harness) => h.accountDb.getSender.mockResolvedValue(ok(makeSender("report_violation"))) },
+    { label: "the alias's block_reject unknown-sender policy", status: "block_reject" as const, setup: (h: Harness) => h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "block_reject" }))) },
+    { label: "the alias's report_violation unknown-sender policy", status: "report_violation" as const, setup: (h: Harness) => h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "report_violation" }))) },
+  ])("an email refused by $label enqueues one report", async ({ status, setup }) => {
+    const h = makeHarness();
+    withAlignedDkim(h);
+    setup(h);
+    const result = await run(h);
+    expect(result.isOk()).toBe(true);
+    expect(onlySavedEmailSignal(h).status).toBe(status);
+    expect(h.sqsDispatcher.sendReportDSNFailure).toHaveBeenCalledTimes(1);
+    expect(h.sqsDispatcher.sendReportDSNFailure).toHaveBeenCalledWith(expectedPayload(status));
+  });
+
+  it("a redelivery of a refused email found already saved enqueues the report from the stored signal", async () => {
+    const h = makeHarness();
+    const saved = makeSavedSignal({ status: "block_reject", threadId: null, data: { ...makeSavedSignal().data, verifiedDkimDomains: ALIGNED_DKIM_DOMAINS } });
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(saved));
+    const result = await run(h, makeMessage(), 2);
+    expect(result.isOk()).toBe(true);
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+    expect(h.sqsDispatcher.sendReportDSNFailure).toHaveBeenCalledWith(expectedPayload("block_reject"));
+  });
+
+  it("an email hidden by a block_hidden rule enqueues nothing", async () => {
+    const h = makeHarness();
+    withAlignedDkim(h);
+    useRules(h, [{ rule: makeRule("r-hide", [{ type: "block_hidden" }]), matched: true }]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("block_hidden");
+    expect(h.sqsDispatcher.sendReportDSNFailure).not.toHaveBeenCalled();
+  });
+
+  it("a DKIM/DMARC spoof block enqueues nothing", async () => {
+    const h = makeHarness();
+    await run(h, makeMessage({ dkimVerdict: "FAIL" }));
+    expect(onlySavedEmailSignal(h).status).toBe("block_reject");
+    expect(h.sqsDispatcher.sendReportDSNFailure).not.toHaveBeenCalled();
+  });
+
+  it("a refused email whose envelope sender no verified DKIM signature covers enqueues nothing", async () => {
+    const h = makeHarness();
+    useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("block_reject");
+    expect(h.sqsDispatcher.sendReportDSNFailure).not.toHaveBeenCalled();
+  });
+
+  it("returns the enqueue failure so SQS redelivers the inbound email", async () => {
+    const h = makeHarness();
+    withAlignedDkim(h);
+    useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]);
+    vi.mocked(h.sqsDispatcher.sendReportDSNFailure).mockResolvedValue(err(dbError("sqs down")));
+    const result = await run(h);
+    expect(result.isErr()).toBe(true);
   });
 });
 

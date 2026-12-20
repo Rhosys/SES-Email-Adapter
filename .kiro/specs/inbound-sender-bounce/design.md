@@ -186,10 +186,11 @@ export function shouldBounceDSNFailureBeSentToEnvelopeSender(input: {
 ```
 
 ### 6. Bounce request in `continueProcessingInboundSignal`
-`createSignal` stores `verifiedDkimDomains` on the signal. `continueProcessingInboundSignal` runs for a created signal and for one found on a redelivery: reputation → stats → (if `shouldBounceDSNFailureBeSentToEnvelopeSender` with `signal.data.verifiedDkimDomains`) `signalQueue.sendToReportDSNFailureQueue(payload)`. The Spoof block stores no sender and never bounces.
+`createSignal` stores `verifiedDkimDomains` on the signal. `continueProcessingInboundSignal` runs for a created signal and for one found on a redelivery: reputation → stats → (if `shouldBounceDSNFailureBeSentToEnvelopeSender` with `signal.data.verifiedDkimDomains`) `sqsDispatcher.sendReportDSNFailure(payload)`. The Spoof block stores no sender and never bounces.
 
 
 ```ts
+// src/types/index.ts
 interface ReportDSNFailureToEnvelopeSenderPayload {
   accountId: string;
   providerMessageId: string;

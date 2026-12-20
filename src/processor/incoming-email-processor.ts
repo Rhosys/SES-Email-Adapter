@@ -1867,6 +1867,14 @@ export class IncomingEmailProcessor {
       }
     }
 
+    if (inbound && (inbound.status === "block_reject" || inbound.status === "report_violation") && shouldBounceDSNFailureBeSentToEnvelopeSender({ status: inbound.status, accountId, headers: inbound.data.headers, envelopeSender: inbound.data.envelopeSender, verifiedDkimDomains: inbound.data.verifiedDkimDomains, ...(opts ? { opts } : {}) })) {
+      const reportResult = await this.sqsDispatcher.sendReportDSNFailure({ accountId, providerMessageId: inbound.data.providerMessageId, recipient: inbound.data.recipientAddress, senderETLD1, status: inbound.status, receivedAt: inbound.data.receivedAt });
+      if (reportResult.isErr()) {
+        this.logger.warn("Failed to enqueue the DSN failure report to the envelope sender — the inbound email will be redelivered.", { code: "processor.report_dsn_failure_enqueue_failed", signal, error: reportResult.error, msg, receiveCount, opts });
+        return err(reportResult.error);
+      }
+    }
+
     if (!thread) return ok(undefined);
 
     // 12b. Calendar attachment processing — detect .ics, parse, create calendar signal
