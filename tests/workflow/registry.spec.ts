@@ -30,6 +30,7 @@ const stubSignal: Signal = {
     recipientAddress: "me@mydomain.com",
     providerMessageId: "test-provider-msg",
     envelopeSender: "sender@example.com",
+    verifiedDkimDomains: [],
     workflow: "auth",
     workflowData: { workflow: "auth", authType: "verification", code: "123456", service: "Example" },
     tags: [],

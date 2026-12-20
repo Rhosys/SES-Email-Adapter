@@ -180,6 +180,7 @@ function makeSavedSignal(overrides: Partial<Signal<InboundEmailSignalData>> = {}
       s3Key: S3_KEY,
       providerMessageId: PROVIDER_MESSAGE_ID,
       envelopeSender: ENVELOPE_SENDER,
+      verifiedDkimDomains: [],
       workflow: "conversation",
       workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false },
       embeddings: { [PRIMARY_MODEL]: [0.5, 0.5] },
@@ -1167,6 +1168,27 @@ describe("processInbound — every inbound email signal stores providerMessageId
     const h = makeHarness();
     await run(h, makeMessage({ dkimVerdict: "FAIL" }));
     expect(stored(h)).toMatchObject({ providerMessageId: PROVIDER_MESSAGE_ID, envelopeSender: ENVELOPE_SENDER });
+  });
+
+  // The bounce decision may run on a redelivery that never re-runs the sanitizer, so the domains
+  // the sanitizer verified on the original email are stored with the signal.
+  it.each([
+    { label: "an active email", setup: (_h: Harness) => undefined },
+    { label: "an email quarantined by the alias policy", setup: (h: Harness) => h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" }))) },
+    { label: "an email blocked by a rule", setup: (h: Harness) => useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]) },
+    { label: "an email blocked by the sender's own policy", setup: (h: Harness) => h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_reject"))) },
+  ])("$label stores the sanitizer's verifiedDkimDomains", async ({ setup }) => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ verifiedDkimDomains: ["sender.org"] }) }));
+    setup(h);
+    await run(h);
+    expect(stored(h).verifiedDkimDomains).toEqual(["sender.org"]);
+  });
+
+  it("a DKIM/DMARC spoof block, which never reaches the sanitizer, stores no verified domains", async () => {
+    const h = makeHarness();
+    await run(h, makeMessage({ dkimVerdict: "FAIL" }));
+    expect(stored(h).verifiedDkimDomains).toEqual([]);
   });
 
   it("a reprocess passes the stored values through unchanged", async () => {

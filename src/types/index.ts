@@ -542,6 +542,11 @@ export interface InboundEmailSignalData extends EmailSignalDataBase {
   providerMessageId: string;
   /** The SMTP MAIL FROM the message was delivered with — where a bounce goes. Empty when unknown. */
   envelopeSender: string;
+  /**
+   * Domains whose DKIM signatures the sanitizer verified on the original email. Stored because
+   * the sanitizer runs only on the original email, and the bounce decision may run on a redelivery.
+   */
+  verifiedDkimDomains: string[];
 }
 
 // ---------------------------------------------------------------------------

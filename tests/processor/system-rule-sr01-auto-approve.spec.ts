@@ -29,6 +29,7 @@ function inboundEmail(opts: { workflow: Workflow; labels: string[] }): Signal {
       recipientAddress: "user@acme.example",
       providerMessageId: "test-provider-msg",
       envelopeSender: "sender@example.com",
+      verifiedDkimDomains: [],
       workflow: opts.workflow,
       workflowData: opts.workflow === "conversation"
         ? { workflow: "conversation", isReply: true, sentiment: "neutral", requiresReply: true }

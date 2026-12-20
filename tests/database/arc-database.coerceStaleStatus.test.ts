@@ -15,6 +15,7 @@ const baseData: EmailSignalData = {
   recipientAddress: "c@d.com",
   providerMessageId: "test-provider-msg",
   envelopeSender: "sender@example.com",
+  verifiedDkimDomains: [],
   workflow: "unspecified",
   workflowData: { workflow: "unspecified" },
   tags: [],

@@ -90,6 +90,7 @@ function makeSignal(): Signal {
       recipientAddress: "user@example.com",
       providerMessageId: "test-provider-msg",
       envelopeSender: "sender@example.com",
+      verifiedDkimDomains: [],
       workflow: "conversation",
       workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false },
       tags: [],

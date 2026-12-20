@@ -24,6 +24,7 @@ function makeSignal(overrides: { data?: Partial<Pick<Signal["data"], "from" | "r
       recipientAddress: "me@myalias.com",
       providerMessageId: "test-provider-msg",
       envelopeSender: "sender@example.com",
+      verifiedDkimDomains: [],
       workflow: "conversation",
       workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false },
       tags: [],

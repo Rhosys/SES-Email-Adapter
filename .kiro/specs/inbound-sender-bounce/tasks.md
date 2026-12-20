@@ -32,7 +32,7 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
 
 - [ ] 5. Checkpoint — `npm test` passes
 
-- [ ] 6. Store `verifiedDkimDomains` on the signal from `createSignal` (sender-block and rule/policy-block paths)
+- [x] 6. Store `verifiedDkimDomains` on the signal from `createSignal` (every sanitized path; the Spoof block stores `[]`)
   - _Requirements: 4.1_
 
 - [ ] 7. Enqueue

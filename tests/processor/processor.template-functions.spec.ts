@@ -61,6 +61,7 @@ function makeSignal(overrides: Partial<Signal> = {}): Signal {
       recipientAddress: "user@example.com",
       providerMessageId: "test-provider-msg",
       envelopeSender: "sender@example.com",
+      verifiedDkimDomains: [],
       workflow: "conversation",
       workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false },
       tags: [],

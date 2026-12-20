@@ -14,7 +14,7 @@ function inboundEmail(): Signal {
     data: {
       receivedAt: "2024-01-15T10:00:00Z", summary: "", actions: [], from: { address: "a@sender.org" }, to: [], cc: [], subject: "Hi", attachments: [], headers: {},
       recipientAddress: "user@example.com", tags: [], s3Key: "emails/msg-1", workflow: "conversation",
-      workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false }, providerMessageId: "msg-1", envelopeSender: "a@sender.org",
+      workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false }, providerMessageId: "msg-1", envelopeSender: "a@sender.org", verifiedDkimDomains: [],
     },
   };
 }

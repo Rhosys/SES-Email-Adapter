@@ -55,7 +55,7 @@ const REPROCESS_DATA: InboundEmailSignalData = {
   s3Key: "emails/msg-reprocess", recipientAddress: "user@example.com", receivedAt: "2024-01-15T10:00:00Z",
   summary: "", actions: [], from: { address: "sender@example.com" }, to: [], cc: [], subject: "", attachments: [], headers: {}, tags: [],
   workflow: "conversation", workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false },
-  providerMessageId: "msg-reprocess", envelopeSender: "sender@example.com",
+  providerMessageId: "msg-reprocess", envelopeSender: "sender@example.com", verifiedDkimDomains: [],
 };
 
 // Default context: sender example.com is pre-approved so most tests exercise the happy path without triggering the filter-mode fallback.

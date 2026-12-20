@@ -1221,6 +1221,7 @@ export class IncomingEmailProcessor {
           s3Key,
           providerMessageId: msg.providerMessageId,
           envelopeSender: msg.envelopeSender,
+          verifiedDkimDomains: [],
           recipientAddress,
           receivedAt: timestamp,
           from: { address: "" },
@@ -1360,6 +1361,7 @@ export class IncomingEmailProcessor {
         compositeMailMessageId: msg.compositeMailMessageId,
         providerMessageId: msg.providerMessageId,
         envelopeSender: msg.envelopeSender,
+        verifiedDkimDomains: sanitizedParsed.verifiedDkimDomains,
         recipientAddress,
         parsed,
         classification: UNCLASSIFIED_BLOCKED_SENDER,
@@ -1615,6 +1617,7 @@ export class IncomingEmailProcessor {
       compositeMailMessageId: msg.compositeMailMessageId,
       providerMessageId: msg.providerMessageId,
       envelopeSender: msg.envelopeSender,
+      verifiedDkimDomains: sanitizedParsed.verifiedDkimDomains,
       recipientAddress,
       parsed,
       classification: classificationOutput,
@@ -1684,7 +1687,7 @@ export class IncomingEmailProcessor {
       }
     }
 
-    const buildArgs = { accountId, compositeMailMessageId: msg.compositeMailMessageId, providerMessageId: msg.providerMessageId, envelopeSender: msg.envelopeSender, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: effectiveRetentionForTtl, labels: senderTrustLabels, ...(gsi3pk !== undefined ? { gsi3pk } : {}), ...(opts?.forceSignalId !== undefined ? { forceSignalId: opts.forceSignalId } : {}) };
+    const buildArgs = { accountId, compositeMailMessageId: msg.compositeMailMessageId, providerMessageId: msg.providerMessageId, envelopeSender: msg.envelopeSender, verifiedDkimDomains: sanitizedParsed.verifiedDkimDomains, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: effectiveRetentionForTtl, labels: senderTrustLabels, ...(gsi3pk !== undefined ? { gsi3pk } : {}), ...(opts?.forceSignalId !== undefined ? { forceSignalId: opts.forceSignalId } : {}) };
 
     // Blocked/quarantined mail is never subject to the account's (possibly infinite) retention —
     // the user did not choose to keep it, so it is held only long enough for review/appeal. Spread
@@ -2417,6 +2420,7 @@ function buildSignal(opts: {
   compositeMailMessageId: string;
   providerMessageId: string;
   envelopeSender: string;
+  verifiedDkimDomains: string[];
   recipientAddress: string;
   parsed: ParsedMime;
   classification: ClassificationOutput;
@@ -2428,7 +2432,7 @@ function buildSignal(opts: {
   forceSignalId?: string;
   labels?: string[];
 }, logger?: Logger): Signal<InboundEmailSignalData> {
-  const { threadId, status, accountId, compositeMailMessageId, providerMessageId, envelopeSender, recipientAddress, parsed, classification, s3Key, receivedAt, now, retentionDuration, gsi3pk, forceSignalId, labels } = opts;
+  const { threadId, status, accountId, compositeMailMessageId, providerMessageId, envelopeSender, verifiedDkimDomains, recipientAddress, parsed, classification, s3Key, receivedAt, now, retentionDuration, gsi3pk, forceSignalId, labels } = opts;
   const signalId = forceSignalId ?? generateId("sgn-");
 
   // Extract unsubscribe info from List-Unsubscribe / List-Unsubscribe-Post headers,
@@ -2532,6 +2536,7 @@ function buildSignal(opts: {
       s3Key,
       providerMessageId,
       envelopeSender,
+      verifiedDkimDomains,
       ...(classification.senderOrganizationName !== undefined ? { senderOrganizationName: classification.senderOrganizationName } : {}),
       ...(parsed.replyTo !== undefined ? { replyTo: parsed.replyTo } : {}),
       ...(htmlBody !== undefined ? { htmlBody } : {}),
