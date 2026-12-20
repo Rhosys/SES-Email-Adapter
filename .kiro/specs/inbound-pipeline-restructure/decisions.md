@@ -38,7 +38,7 @@ Safety net: `tests/processor/process-inbound.characterization.spec.ts` (commit `
 - **Decided (user)** — An email is counted once. The stats key is `${compositeMailMessageId}#incoming` for every delivery and reprocess, so a quarantine approval does not add an `allowed` count to the `quarantined` one (within the same day's stats item; dedup is per day). Done.
 - **Decided** — Duplicate global-reputation increments and duplicate quarantine notifications on redelivery are acceptable (rare); no dedupe.
 - **Decided** — Quarantine approval (`reprocessSignal`, `force: true`) never reaches the resume path; unchanged.
-- **Decided** — `verifiedDkimDomains` is persisted on `InboundEmailSignalData` so the bounce decision can run on redelivery (it cannot be recomputed from stored headers: DKIM needs the raw body and exact header bytes).
+- **Decided (user)** — `verifiedDkimDomains` is stored on the signal (`InboundEmailSignalData.verifiedDkimDomains`) so the bounce decision in `completeSavedSignal` runs the same on a redelivery as on the first delivery (it cannot be recomputed from stored headers: DKIM needs the raw body and exact header bytes, and the sanitizer runs only on the original email). Built as part of `inbound-sender-bounce`.
 
 ## 2. Calendar event storage
 
