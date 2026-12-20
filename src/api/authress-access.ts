@@ -57,6 +57,21 @@ function isNotFound(e: unknown): boolean {
   return status === 404;
 }
 
+/**
+ * The accounts named by the resources `getUserResources` listed. A result can be a pattern or a
+ * parent (`*`, `accounts/*`), which names no account to show, so it never becomes an id
+ * (docs/authorization.md).
+ */
+export function accountIdsOf(grantedResourceUris: readonly string[]): string[] {
+  const accountIds = new Set<string>();
+  for (const granted of grantedResourceUris) {
+    const [accounts, accountId] = granted.replace(/^\/+|\/+$/g, "").split("/");
+    if (accounts !== "accounts" || accountId == null || accountId === "" || accountId.includes("*")) continue;
+    accountIds.add(accountId);
+  }
+  return [...accountIds];
+}
+
 export class AuthressAccessService implements AccessService {
   private get client() {
     return getClient();
@@ -64,11 +79,14 @@ export class AuthressAccessService implements AccessService {
 
   async listAccountsForUser(userId: string): Promise<Result<string[], AuthressServiceError>> {
     try {
-      const response = await this.client.userPermissions.getUserResources(userId, "accounts", undefined, undefined, "accounts:read");
-      const accountIds = (response.data.resources ?? [])
-        .map((r) => r.resourceUri.replace(/^accounts\//, ""))
-        .filter((id) => id.length > 0);
-      return ok(accountIds);
+      const resourceUris: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const response = await this.client.userPermissions.getUserResources(userId, "accounts", undefined, cursor, "accounts:read");
+        resourceUris.push(...(response.data.resources ?? []).map(resource => resource.resourceUri));
+        cursor = response.data.pagination?.next?.cursor ?? undefined;
+      } while (cursor != null);
+      return ok(accountIdsOf(resourceUris));
     } catch (e) {
       if (isNotFound(e)) return ok([]);
       return err(authressServiceError(e));
