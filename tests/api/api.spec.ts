@@ -1693,6 +1693,12 @@ describe("API", () => {
       expect(accountDb.deleteAlias).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "me@mydomain.com");
     });
 
+    it("deleting the same alias twice decrements totalAliases twice, because each request has its own invocation id and nothing checks the alias still existed", async () => {
+      await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
+      await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
+      expect(vi.mocked(accountDb.incrementStatMetric).mock.calls.filter(c => c[1] === "totalAliases" && c[2] === -1)).toHaveLength(2);
+    });
+
     it("counts totalAliases -1 keyed on the request's invocation id", async () => {
       await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
       expect(accountDb.incrementStatMetric).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "totalAliases", -1, "test-invocation-id");
