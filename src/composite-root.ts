@@ -9,7 +9,7 @@ import { SfnAccountCreationStarter } from "./onboarding/account-creation-starter
 import type { AccountCreationStarter } from "./onboarding/account-creation-starter.js";
 import { SignalClassifier } from "./classifier/classifier.js";
 import { IncomingEmailProcessor } from "./processor/incoming-email-processor.js";
-import { SqsDispatcherImpl } from "./processor/sqs-dispatcher.js";
+import { SqsDispatcher } from "./processor/sqs-dispatcher.js";
 import { LambdaContentSanitizer } from "./processor/content-sanitizer-client.js";
 import { JsonLogicRuleEvaluator } from "./processor/rule-evaluator.js";
 import { LambdaUserCodeExecutor } from "./processor/user-code-client.js";
@@ -277,7 +277,7 @@ export class CompositeRoot {
       }),
       forwardingService,
       replySender: externalEmailHandler,
-      sqsDispatcher: new SqsDispatcherImpl(signalQueue, logger),
+      sqsDispatcher: new SqsDispatcher(signalQueue, logger),
       draftSendDispatcher,
       billingHandler: new BillingHandler(),
       handlerRegistry,

@@ -42,6 +42,7 @@ import { BounceHandler } from "../notifier/bounce-handler.js";
 import type { Notifier } from "../notifier/types.js";
 import { statusToMetric } from "../database/stats-writer.js";
 import type { DraftSendDispatch } from "./draft-send-dispatcher.js";
+import type { SqsDispatcher } from "./sqs-dispatcher.js";
 import { isReplyTargetSafe } from "./reply-target-validator.js";
 import { BillingHandler } from "../billing/billing-handler.js";
 import type { HandlerRegistry } from "../workflow/registry.js";
@@ -73,10 +74,6 @@ export interface SideEffectPayload {
    * audit trail — it is a property of THIS dispatch, not a standing rule outcome on the signal.
    */
   skipNotify?: boolean;
-}
-
-export interface SqsDispatcher {
-  sendMessage(payload: SideEffectPayload): Promise<Result<void, DbError>>;
 }
 
 // ---------------------------------------------------------------------------

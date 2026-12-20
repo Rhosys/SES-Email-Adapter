@@ -3,7 +3,9 @@ import { mock } from "vitest-mock-extended";
 import type { Notifier } from "../../src/notifier/types.js";
 import { ok, err } from "neverthrow";
 import { IncomingEmailProcessor, SYSTEM_RULES } from "../../src/processor/incoming-email-processor.js";
-import type { ThreadMatcherPort, SqsDispatcher, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import type { ThreadMatcherPort, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import type { IForwardingService } from "../../src/forwarding/forwarding-service.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { makeSharedNewDeps, makeRuleEvaluator3 } from "./_shared-new-deps.js";
@@ -136,6 +138,8 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
 }
 
 function makeProcessor(opts: { store: ReturnType<typeof makeStore>; logger: MockLogger; forwardingService?: IForwardingService }): IncomingEmailProcessor {
+  const sqsDispatcher = new SqsDispatcher(new SignalQueue(opts.logger), opts.logger);
+  vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
   return new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
     ...opts.store,
     contentSanitizer: { invoke: vi.fn() } as unknown as ContentSanitizerClient,
@@ -145,7 +149,7 @@ function makeProcessor(opts: { store: ReturnType<typeof makeStore>; logger: Mock
     threadMatcher: { findMatch: vi.fn(), upsertEmbedding: vi.fn(), deleteEmbeddingsForThread: vi.fn() } as unknown as ThreadMatcherPort,
     ruleEvaluator: makeRuleEvaluator3(opts.logger),
     logger: opts.logger,
-    sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) } as unknown as SqsDispatcher,
+    sqsDispatcher,
     notifier: mock<Notifier>(),
     forwardingService: opts.forwardingService ?? { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) } as unknown as IForwardingService,
     replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "msg-001" })) } as unknown as ReplySender,
@@ -179,6 +183,8 @@ describe("processSideEffect — forward dispatches to ForwardingService", () => 
     const forwarder = { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) };
     const notifier = mock<Notifier>();
 
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       ...store,
       contentSanitizer: { invoke: vi.fn() } as unknown as ContentSanitizerClient,
@@ -188,7 +194,7 @@ describe("processSideEffect — forward dispatches to ForwardingService", () => 
       threadMatcher: { findMatch: vi.fn(), upsertEmbedding: vi.fn(), deleteEmbeddingsForThread: vi.fn() } as unknown as ThreadMatcherPort,
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
-      sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) } as unknown as SqsDispatcher,
+      sqsDispatcher,
       notifier: notifier,
       forwardingService: forwarder as unknown as IForwardingService,
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "msg-001" })) } as unknown as ReplySender,
@@ -305,6 +311,8 @@ describe("processSideEffect — pong eligibility (sender ownership)", () => {
     accessService: { listUsers: ReturnType<typeof vi.fn>; getUserProfile: ReturnType<typeof vi.fn> };
     logger: MockLogger;
   }): IncomingEmailProcessor {
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(opts.logger), opts.logger);
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     return new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       accessService: opts.accessService as never,
       ...opts.store,
@@ -315,7 +323,7 @@ describe("processSideEffect — pong eligibility (sender ownership)", () => {
       threadMatcher: { findMatch: vi.fn(), upsertEmbedding: vi.fn(), deleteEmbeddingsForThread: vi.fn() } as unknown as ThreadMatcherPort,
       ruleEvaluator: makeRuleEvaluator3(opts.logger),
       logger: opts.logger,
-      sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) } as unknown as SqsDispatcher,
+      sqsDispatcher,
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) } as unknown as IForwardingService,
       replySender: opts.replySender,

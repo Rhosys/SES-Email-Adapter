@@ -5,7 +5,9 @@ import { ok } from "neverthrow";
 import { IncomingEmailProcessor, SYSTEM_RULES } from "../../src/processor/incoming-email-processor.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { makeSharedNewDeps, makeRuleEvaluator3 } from "../processor/_shared-new-deps.js";
-import type { ThreadMatcherPort, SqsDispatcher, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import type { ThreadMatcherPort, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import type { Notifier } from "../../src/notifier/types.js";
 import { makeThreadDbMock, makeAccountDbMock, makeProcessingDbMock, applyCtx } from "../processor/_helpers.js";
 import type { ContentSanitizerClient } from "../../src/processor/content-sanitizer-client.js";
@@ -137,10 +139,6 @@ function makeArcMatcher(): ThreadMatcherPort {
   };
 }
 
-function makeSqsDispatcher(): SqsDispatcher {
-  return { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) };
-}
-
 function makeNotifier(): Notifier {
   return mock<Notifier>();
 }
@@ -220,6 +218,8 @@ describe("DeviceNotifier wiring: processor invokes notifier with urgency", () =>
     vi.clearAllMocks();
     mockLogger = createMockLogger();
     notifier = makeNotifier();
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never,
       ...makeSharedNewDeps(),
       ...makeStore(),
@@ -230,7 +230,7 @@ describe("DeviceNotifier wiring: processor invokes notifier with urgency", () =>
       threadMatcher: makeArcMatcher(),
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
-      sqsDispatcher: makeSqsDispatcher(),
+      sqsDispatcher,
       notifier,
       forwardingService: makeForwarder(),
       replySender: makeReplySender(),
@@ -343,6 +343,8 @@ describe("DeviceNotifier wiring: handler instantiates with correct dependencies"
     // At runtime, we verify the processor uses the notifier by checking
     // that processSideEffect calls it.
     const notifier = makeNotifier();
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never,
       ...makeSharedNewDeps(),
       ...makeStore(),
@@ -353,7 +355,7 @@ describe("DeviceNotifier wiring: handler instantiates with correct dependencies"
       threadMatcher: makeArcMatcher(),
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
-      sqsDispatcher: makeSqsDispatcher(),
+      sqsDispatcher,
       notifier,
       forwardingService: makeForwarder(),
       replySender: makeReplySender(),

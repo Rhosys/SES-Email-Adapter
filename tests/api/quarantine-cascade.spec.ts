@@ -9,6 +9,8 @@ import type { AccountDatabase } from "../../src/database/account-database.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 import type { MockLogger } from "../helpers/mock-logger.js";
 import { IncomingEmailProcessor, SYSTEM_RULES } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { CalendarForwarder } from "../../src/processor/calendar/calendar-forwarder.js";
 import { BillingHandler } from "../../src/billing/billing-handler.js";
@@ -169,7 +171,7 @@ describe("Quarantine response — handler + real processor", () => {
   let auroraWriter: { upsertEmbedding: ReturnType<typeof vi.fn>; findMatch: ReturnType<typeof vi.fn> };
   let threadMatcher: { findMatch: ReturnType<typeof vi.fn>; upsertEmbedding: ReturnType<typeof vi.fn>; deleteEmbeddingsForThread: ReturnType<typeof vi.fn> };
   let notifier: { notify: ReturnType<typeof vi.fn> };
-  let sqsDispatcher: { sendMessage: ReturnType<typeof vi.fn> };
+  let sqsDispatcher: SqsDispatcher;
   let contentStore: { getContent: ReturnType<typeof vi.fn>; saveRawEmail: ReturnType<typeof vi.fn>; createReadUrl: ReturnType<typeof vi.fn>; createContentUploadTicket: ReturnType<typeof vi.fn>; getRawEmailUrl: ReturnType<typeof vi.fn> };
   let processor: IncomingEmailProcessor;
   let app: ReturnType<typeof createApp>;
@@ -193,7 +195,8 @@ describe("Quarantine response — handler + real processor", () => {
     auroraWriter = { upsertEmbedding: vi.fn().mockResolvedValue(ok(undefined)), findMatch: vi.fn().mockResolvedValue(ok(null)) };
     threadMatcher = { findMatch: vi.fn().mockResolvedValue(ok(null)), upsertEmbedding: vi.fn().mockResolvedValue(ok(undefined)), deleteEmbeddingsForThread: vi.fn().mockResolvedValue(ok(undefined)) };
     notifier = { notify: vi.fn().mockResolvedValue(ok(undefined)) };
-    sqsDispatcher = { sendMessage: vi.fn().mockResolvedValue(ok(undefined)) };
+    sqsDispatcher = new SqsDispatcher(new SignalQueue(processorLogger), processorLogger);
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     contentStore = {
       getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined),
       createReadUrl: vi.fn().mockResolvedValue("https://signed"),
@@ -216,7 +219,7 @@ describe("Quarantine response — handler + real processor", () => {
       notifier: notifier as never,
       forwardingService: { forward: vi.fn().mockResolvedValue(ok(undefined)), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) } as never,
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply" })) } as never,
-      sqsDispatcher: sqsDispatcher as never,
+      sqsDispatcher,
       draftSendDispatcher: { dispatch: async () => ok(undefined) } as never,
       billingHandler: new BillingHandler(),
       handlerRegistry: { dispatch: vi.fn().mockResolvedValue(ok(undefined)) } as never,
@@ -354,7 +357,7 @@ describe("Quarantine response — handler + real processor", () => {
       expect(res.status).toBe(200);
       // The real processor dispatched side-effects for all three, each carrying skipNotify.
       expect(sqsDispatcher.sendMessage).toHaveBeenCalledTimes(3);
-      for (const call of sqsDispatcher.sendMessage.mock.calls) {
+      for (const call of vi.mocked(sqsDispatcher.sendMessage).mock.calls) {
         expect((call[0] as { skipNotify?: boolean }).skipNotify).toBe(true);
       }
       // Sender allow written exactly once (config keyed by alias+sender, not per signal).
@@ -377,7 +380,7 @@ describe("Quarantine response — handler + real processor", () => {
 
       expect(res.status).toBe(200);
       // primary + sibA (failed) + sibB (still attempted) → 3 reprocess attempts, sibB dispatched.
-      const dispatchedSignalIds = sqsDispatcher.sendMessage.mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
+      const dispatchedSignalIds = vi.mocked(sqsDispatcher.sendMessage).mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
       expect(dispatchedSignalIds).toContain("SES#msg-sib-b");
     });
 
@@ -397,7 +400,7 @@ describe("Quarantine response — handler + real processor", () => {
       const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "active" });
 
       expect(res.status).toBe(200);
-      const dispatchedIds = sqsDispatcher.sendMessage.mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
+      const dispatchedIds = vi.mocked(sqsDispatcher.sendMessage).mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
       expect(dispatchedIds.includes("SES#msg-candidate")).toBe(cascaded);
     });
 
@@ -445,7 +448,7 @@ describe("Quarantine response — handler + real processor", () => {
 
       expect(res.status).toBe(200);
       expect(accountDb.saveSender).toHaveBeenCalledWith(TEST_ACCOUNT_ID, ALIAS, SENDER_ETLD1, "allow");
-      const dispatchedIds = sqsDispatcher.sendMessage.mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
+      const dispatchedIds = vi.mocked(sqsDispatcher.sendMessage).mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
       expect(dispatchedIds).toEqual(["SES#msg-primary", "SES#msg-sib-a"]);
     });
 
@@ -462,7 +465,7 @@ describe("Quarantine response — handler + real processor", () => {
       expect(body.signal.status).toBe("active");
       expect(body.thread.threadId).toBe("arc-001");
       expect(accountDb.saveSender).not.toHaveBeenCalled();
-      const dispatchedIds = sqsDispatcher.sendMessage.mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
+      const dispatchedIds = vi.mocked(sqsDispatcher.sendMessage).mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
       expect(dispatchedIds).toEqual(["SES#msg-primary"]);
     });
   });

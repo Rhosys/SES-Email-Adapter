@@ -5,6 +5,8 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { ok } from "../../src/errors.js";
 import { IncomingEmailProcessor, SYSTEM_RULES } from "../../src/processor/incoming-email-processor.js";
 import type { ThreadMatcherPort, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { makeSharedNewDeps, makeRuleEvaluator3 } from "./_shared-new-deps.js";
 import { makeThreadDbMock, makeAccountDbMock, makeProcessingDbMock } from "./_helpers.js";
@@ -109,6 +111,8 @@ describe("processSideEffect — correlation context", () => {
 
   function makeProcessor(opts: { replySender: ReplySender; forwardingService: IForwardingService; store?: ReturnType<typeof makeStore> }) {
     mockLogger = createMockLogger();
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     return new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       ...(opts.store ?? makeStore()),
       contentSanitizer: { invoke: vi.fn() } as unknown as ContentSanitizerClient,
@@ -122,7 +126,7 @@ describe("processSideEffect — correlation context", () => {
       notifier: mock<Notifier>(),
       forwardingService: opts.forwardingService,
       replySender: opts.replySender,
-      sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) },
+      sqsDispatcher,
       logger: mockLogger,
       draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
       calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),

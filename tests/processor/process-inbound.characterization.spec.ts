@@ -2,7 +2,9 @@ import { describe, it, expect, vi } from "vitest";
 import { mock, type MockProxy } from "vitest-mock-extended";
 import { ok, err, dbError, bedrockError, auroraError, auroraSchemaMismatchError } from "../../src/errors.js";
 import { IncomingEmailProcessor } from "../../src/processor/incoming-email-processor.js";
-import type { InboundSignalMessage, ProcessInboundOptions, RuleEvaluator, ThreadMatcherPort, SqsDispatcher, ReplySender } from "../../src/processor/incoming-email-processor.js";
+import type { InboundSignalMessage, ProcessInboundOptions, RuleEvaluator, ThreadMatcherPort, ReplySender } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import type { ThreadDatabase } from "../../src/database/thread-database.js";
 import type { AccountDatabase } from "../../src/database/account-database.js";
 import type { ProcessingDatabase } from "../../src/database/processing-database.js";
@@ -271,7 +273,7 @@ interface Harness {
   threadMatcher: MockProxy<ThreadMatcherPort>;
   ruleEvaluator: MockProxy<RuleEvaluator>;
   notifier: MockProxy<Notifier>;
-  sqsDispatcher: MockProxy<SqsDispatcher>;
+  sqsDispatcher: SqsDispatcher;
   schedulerClient: MockProxy<SchedulerClient>;
   emailContentStore: MockProxy<EmailContentStore>;
   contentStore: MockProxy<ContentStore>;
@@ -293,7 +295,7 @@ function makeHarness(): Harness {
   const threadMatcher = mock<ThreadMatcherPort>();
   const ruleEvaluator = mock<RuleEvaluator>();
   const notifier = mock<Notifier>();
-  const sqsDispatcher = mock<SqsDispatcher>();
+  const sqsDispatcher = new SqsDispatcher(new SignalQueue(logger), logger);
   const schedulerClient = mock<SchedulerClient>();
   const emailContentStore = mock<EmailContentStore>();
   const contentStore = mock<ContentStore>();
@@ -344,7 +346,7 @@ function makeHarness(): Harness {
   notifier.notifySignal.mockResolvedValue(ok(undefined));
   handlerRegistry.dispatch.mockResolvedValue(ok(undefined));
   accessService.listUsers.mockResolvedValue(ok([]));
-  sqsDispatcher.sendMessage.mockResolvedValue(ok(undefined));
+  vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
   schedulerClient.createFollowupSchedule.mockResolvedValue(ok(undefined));
   schedulerClient.createCalendarReminderSchedule.mockResolvedValue(ok(undefined));
 
@@ -702,7 +704,7 @@ describe("processInbound — dedup and retry-resume", () => {
     const h = makeHarness();
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
     h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
-    h.sqsDispatcher.sendMessage.mockResolvedValue(err(dbError("sqs down")));
+    vi.mocked(h.sqsDispatcher.sendMessage).mockResolvedValue(err(dbError("sqs down")));
     const result = await run(h, makeMessage(), 2);
     expect(result.isErr()).toBe(true);
     expect(logCodes(h, "error")).toContain("processor.side_effect_dispatch_failed");
@@ -2443,12 +2445,12 @@ describe("processInbound — active post-save steps", () => {
   it("carries skipNotify onto the dispatched payload", async () => {
     const h = makeHarness();
     await run(h, makeMessage(), 1, { skipNotify: true });
-    expect(h.sqsDispatcher.sendMessage.mock.calls[0]![0].skipNotify).toBe(true);
+    expect(vi.mocked(h.sqsDispatcher.sendMessage).mock.calls[0]![0].skipNotify).toBe(true);
   });
 
   it("fails when the side-effect dispatch fails", async () => {
     const h = makeHarness();
-    h.sqsDispatcher.sendMessage.mockResolvedValue(err(dbError("sqs down")));
+    vi.mocked(h.sqsDispatcher.sendMessage).mockResolvedValue(err(dbError("sqs down")));
     const result = await run(h);
     expect(result.isErr()).toBe(true);
     expect(logCodes(h, "error")).toContain("processor.side_effect_dispatch_failed");
@@ -2459,7 +2461,7 @@ describe("processInbound — active post-save steps", () => {
     const order: string[] = [];
     h.accountDb.incrementStatMetric.mockImplementation(async () => { order.push("stats"); return ok(undefined); });
     h.auroraWriter.upsertEmbedding.mockImplementation(async () => { order.push("aurora"); return ok(undefined); });
-    h.sqsDispatcher.sendMessage.mockImplementation(async () => { order.push("dispatch"); return ok(undefined); });
+    vi.mocked(h.sqsDispatcher.sendMessage).mockImplementation(async () => { order.push("dispatch"); return ok(undefined); });
     await run(h);
     expect(order).toEqual(["stats", "aurora", "dispatch"]);
   });
@@ -2599,7 +2601,7 @@ describe("processInbound — calendar attachments", () => {
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     expect(h.threadDb.saveCalendarEventSignal).toHaveBeenCalledTimes(1);
-    const dispatched = h.sqsDispatcher.sendMessage.mock.calls[0]![0].signal as Signal<InboundEmailSignalData>;
+    const dispatched = vi.mocked(h.sqsDispatcher.sendMessage).mock.calls[0]![0].signal as Signal<InboundEmailSignalData>;
     expect(dispatched.data.matchedRules?.flatMap(r => r.actions.map(a => a.type)) ?? []).not.toContain("forwardCalendarInvite");
   });
 
@@ -2610,7 +2612,7 @@ describe("processInbound — calendar attachments", () => {
     useRules(h, [{ rule: makeRule("SR-16", [{ type: "forwardCalendarInvite" }]), matched: true }]);
     const result = await run(h);
     expect(result.isOk()).toBe(true);
-    const dispatched = h.sqsDispatcher.sendMessage.mock.calls[0]![0].signal as Signal<InboundEmailSignalData>;
+    const dispatched = vi.mocked(h.sqsDispatcher.sendMessage).mock.calls[0]![0].signal as Signal<InboundEmailSignalData>;
     const forwardingRules = (dispatched.data.matchedRules ?? []).filter(r => r.actions.some(a => a.type === "forwardCalendarInvite")).map(r => r.ruleId);
     expect(forwardingRules).toEqual(["SR-16"]);
   });
@@ -2690,7 +2692,7 @@ describe("processInbound — calendar attachments", () => {
 
     const calendarSignal = h.threadDb.saveCalendarEventSignal.mock.calls[0]![0];
     h.threadDb.listLinkedCalendarSignals.mockResolvedValue(ok([calendarSignal]));
-    const dispatched = h.sqsDispatcher.sendMessage.mock.calls[0]![0] as unknown as Parameters<typeof h.processor.processSideEffect>[0];
+    const dispatched = vi.mocked(h.sqsDispatcher.sendMessage).mock.calls[0]![0] as unknown as Parameters<typeof h.processor.processSideEffect>[0];
     const sideEffect = await h.processor.processSideEffect(dispatched);
 
     expect(sideEffect.isOk()).toBe(true);

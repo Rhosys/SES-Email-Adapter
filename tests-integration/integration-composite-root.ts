@@ -25,6 +25,8 @@ import { AuditDatabase } from '../src/database/audit-database.js';
 import { ProcessingDatabase } from '../src/database/processing-database.js';
 import { EmailContentStore, ContentStore } from '../src/content-store.js';
 import { IncomingEmailProcessor } from '../src/processor/incoming-email-processor.js';
+import { SqsDispatcher } from '../src/processor/sqs-dispatcher.js';
+import { SignalQueue } from '../src/messaging/signal-queue.js';
 import { JsonLogicRuleEvaluator } from '../src/processor/rule-evaluator.js';
 import { CalendarForwarder } from '../src/processor/calendar/calendar-forwarder.js';
 import { BillingHandler } from '../src/billing/billing-handler.js';
@@ -32,6 +34,7 @@ import { AuthressAuthService } from '../src/api/authress-auth.js';
 import { createApp } from '../src/api/app.js';
 import type { AccessService } from '../src/api/app.js';
 import { ok } from '../src/errors.js';
+import type { DbError, Result } from '../src/errors.js';
 import type { WorkflowData } from '../src/types/index.js';
 import type { EmailService } from '../src/email/email-service.js';
 import type { UserCodeExecutorClient } from '../src/processor/user-code-client.js';
@@ -58,6 +61,12 @@ function notWired<T>(name: string): T {
       throw new Error(`IntegrationCompositeRoot.${name}.${String(prop)} was used but is not wired — wire it in tests-integration/integration-composite-root.ts if the test needs it.`);
     },
   }) as T;
+}
+
+class AcknowledgingSqsDispatcher extends SqsDispatcher {
+  override async sendMessage(): Promise<Result<void, DbError>> {
+    return ok(undefined);
+  }
 }
 
 export class IntegrationCompositeRoot implements HandlerDependencies {
@@ -153,6 +162,7 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
     // Inbound email processor
     // -----------------------------------------------------------------------
 
+    const sqsDispatcher = new AcknowledgingSqsDispatcher(new SignalQueue(logger), logger);
     const processor = new IncomingEmailProcessor({
       threadDb,
       resourceDb: { saveResource: async () => ok(undefined) } as never,
@@ -174,7 +184,7 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
       notifier: { notifySignal: async () => ok(undefined), notifyThread: async () => ok(undefined), notifyBlocked: async () => ok(undefined) },
       forwardingService,
       replySender: { sendReply: async () => ok({ messageId: 'stub-reply' }) },
-      sqsDispatcher: { sendMessage: async () => ok(undefined) },
+      sqsDispatcher,
       draftSendDispatcher,
       billingHandler: new BillingHandler(),
       handlerRegistry: { dispatch: async () => ok(undefined) } as unknown as HandlerRegistry,

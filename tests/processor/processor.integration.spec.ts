@@ -6,7 +6,9 @@ import { CalendarForwarder } from "../../src/processor/calendar/calendar-forward
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ok, err } from "neverthrow";
 import { IncomingEmailProcessor, SYSTEM_RULES } from "../../src/processor/incoming-email-processor.js";
-import type { ThreadMatcherPort, InboundSignalMessage, SqsDispatcher, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import type { ThreadMatcherPort, InboundSignalMessage, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { makeSharedNewDeps, makeRuleEvaluator3 } from "./_shared-new-deps.js";
 import { makeThreadDbMock, makeAccountDbMock, makeProcessingDbMock, applyCtx } from "./_helpers.js";
@@ -137,11 +139,6 @@ function makeArcMatcher(): ThreadMatcherPort {
   };
 }
 
-function makeSqsDispatcher(): SqsDispatcher {
-  return {
-    sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))),
-  };
-}
 
 function makeNotifier(): Notifier {
   return mock<Notifier>();
@@ -274,7 +271,8 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
     embeddingGenerator = makeEmbeddingGenerator();
     auroraWriter = makeAuroraWriter();
     threadMatcher = makeArcMatcher();
-    sqsDispatcher = makeSqsDispatcher();
+    sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     notifier = makeNotifier();
     forwardingService = makeForwarder();
     replySender = makeReplySender();

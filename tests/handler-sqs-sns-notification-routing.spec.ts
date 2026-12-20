@@ -86,7 +86,7 @@ vi.mock("../src/processor/incoming-email-processor.js", () => ({
 }));
 
 vi.mock("../src/processor/sqs-dispatcher.js", () => ({
-  SqsDispatcherImpl: vi.fn().mockImplementation(() => ({})),
+  SqsDispatcher: vi.fn().mockImplementation(() => ({})),
 }));
 
 vi.mock("../src/processor/mime.js", () => ({
