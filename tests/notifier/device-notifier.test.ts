@@ -84,6 +84,8 @@ const signal: Signal = {
     attachments: [],
     headers: {},
     recipientAddress: "me@mydomain.com",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
     workflow: "package",
     workflowData: { workflow: "package", packageType: "shipping", retailer: "Amazon" },
     tags: [],

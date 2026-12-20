@@ -53,6 +53,8 @@ describe("ProcessError on database failure", () => {
       primaryRecipient: "u@x.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 

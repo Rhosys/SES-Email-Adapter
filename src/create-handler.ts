@@ -402,6 +402,8 @@ export function createHandler(root: HandlerDependencies) {
       dkimVerdict: ses.receipt.dkimVerdict.status,
       dmarcVerdict: ses.receipt.dmarcVerdict.status,
       sender: ses.mail.commonHeaders?.from?.[0] ?? ses.mail.source,
+      providerMessageId: ses.mail.messageId,
+      envelopeSender: ses.mail.source,
     };
 
     // A message to {aliasLocalPart}@{accountId}.{mailDomain} is a calendar RSVP coming back

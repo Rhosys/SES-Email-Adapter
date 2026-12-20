@@ -306,6 +306,25 @@ describe("Handler: SQS/SNS envelope routing", () => {
     expect(mockLogger.error).not.toHaveBeenCalled();
   });
 
+  // A bounce is a DSN to the envelope sender for the message SES received, so the SES message id
+  // and the SMTP MAIL FROM travel with the message from the receipt notification.
+  it("carries the SES message id and the envelope MAIL FROM onto the inbound message", async () => {
+    const event = makeSqsEvent({
+      notificationType: "Received",
+      mail: { messageId: "ses-msg-6", timestamp: "2026-07-11T00:00:00Z", destination: ["alias@customer.com"], source: "bounces+123@em.sender.org" },
+      receipt: {
+        recipients: ["alias@customer.com"],
+        dkimVerdict: { status: "PASS" },
+        dmarcVerdict: { status: "PASS" },
+        action: { objectKey: "inbound/ses-msg-6" },
+      },
+    });
+
+    await handler(event, dummyContext);
+
+    expect(mockProcessRecord.mock.calls[0]![0]).toMatchObject({ providerMessageId: "ses-msg-6", envelopeSender: "bounces+123@em.sender.org" });
+  });
+
   it("more than one matched recipient on one envelope → logs ERROR naming the ambiguity, still processes the first", async () => {
     const event = makeSqsEvent({
       notificationType: "Received",

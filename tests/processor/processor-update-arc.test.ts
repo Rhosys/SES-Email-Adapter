@@ -138,6 +138,8 @@ function makeMessage(opts: Partial<InboundSignalMessage> = {}): InboundSignalMes
     primaryRecipient: "user@example.com",
     dkimVerdict: "PASS",
     dmarcVerdict: "PASS",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
     ...opts,
   };
 }

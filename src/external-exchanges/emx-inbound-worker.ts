@@ -9,6 +9,19 @@ import type { EmailContentStore } from "../content-store.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import type { ExchangesDatabase } from "../database/exchanges-database.js";
 
+/**
+ * The envelope sender of a message a connected mailbox received: the address in the topmost
+ * Return-Path header, which the final delivering MTA prepends from MAIL FROM (RFC 5321 §4.4).
+ * A sender-supplied copy sits below it. Only the header block is read. "" when absent or null (<>).
+ */
+export function topmostReturnPath(rawMime: Uint8Array): string {
+  const text = new TextDecoder().decode(rawMime);
+  const headerEnd = text.search(/\r?\n\r?\n/);
+  const headerBlock = headerEnd === -1 ? text : text.slice(0, headerEnd);
+  const line = headerBlock.split(/\r?\n/).find(l => /^return-path:/i.test(l));
+  return line ? line.slice(line.indexOf(":") + 1).trim().replace(/^<|>$/g, "").trim() : "";
+}
+
 export interface EmxInboundPayload {
   source: "gmail" | "outlook" | "imap" | "jmap";
   providerMessageId: string;
@@ -95,6 +108,8 @@ export class EmxInboundWorker {
       primaryRecipient: emx.emailAddress,
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId,
+      envelopeSender: topmostReturnPath(fetchResult.value.rawMime),
     };
 
     const processResult = await this.processor.processInbound(message, receiveCount);

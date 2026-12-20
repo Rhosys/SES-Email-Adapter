@@ -127,6 +127,8 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
           attachments: [],
           headers: {},
           recipientAddress: "user@example.com",
+          providerMessageId: "test-provider-msg",
+          envelopeSender: "sender@example.com",
           workflow: "conversation" as Workflow,
           workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false } as const,
           tags: [],
@@ -160,6 +162,8 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
           attachments: [],
           headers: {},
           recipientAddress: "user@example.com",
+          providerMessageId: "test-provider-msg",
+          envelopeSender: "sender@example.com",
           workflow: "conversation" as Workflow,
           workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false } as const,
           tags: [],
@@ -192,6 +196,8 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
           attachments: [],
           headers: {},
           recipientAddress: "user@example.com",
+          providerMessageId: "test-provider-msg",
+          envelopeSender: "sender@example.com",
           workflow: "conversation" as Workflow,
           workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false } as const,
           tags: [],
@@ -240,6 +246,8 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -462,6 +470,8 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
         attachments: [],
         headers: {},
         recipientAddress: "user@example.com",
+        providerMessageId: "test-provider-msg",
+        envelopeSender: "sender@example.com",
         workflow: "conversation" as Workflow,
         workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false } as const,
         tags: [],
@@ -567,6 +577,8 @@ describe("Feature: signal-processor-retry-resilience, Property 3: DDB read failu
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -588,6 +600,8 @@ describe("Feature: signal-processor-retry-resilience, Property 3: DDB read failu
         attachments: [],
         headers: {},
         recipientAddress: "user@example.com",
+        providerMessageId: "test-provider-msg",
+        envelopeSender: "sender@example.com",
         subject: "Test email",
         workflow: "conversation",
         workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false },
@@ -843,6 +857,8 @@ describe("Feature: signal-processor-retry-resilience, Property 2: Missing signal
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -1070,6 +1086,8 @@ describe("Feature: signal-processor-retry-resilience, Property 8: Outcome re-der
         attachments: [],
         headers: {},
         recipientAddress: "user@example.com",
+        providerMessageId: "test-provider-msg",
+        envelopeSender: "sender@example.com",
         workflow: "conversation" as Workflow,
         workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false } as const,
         tags: [],
@@ -1108,6 +1126,8 @@ describe("Feature: signal-processor-retry-resilience, Property 8: Outcome re-der
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 

@@ -52,6 +52,8 @@ describe("Single createThread call with complete mutations", () => {
       primaryRecipient: recipientEmail,
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 

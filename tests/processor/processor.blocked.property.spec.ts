@@ -113,6 +113,8 @@ describe("Blocked/quarantined signals never trigger saveArc", () => {
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 

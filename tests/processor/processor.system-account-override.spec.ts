@@ -131,6 +131,8 @@ function makeMessage(): InboundSignalMessage {
     primaryRecipient: "healthcheck@platform.email.rhosys.cloud",
     dkimVerdict: "PASS",
     dmarcVerdict: "PASS",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
   };
 }
 

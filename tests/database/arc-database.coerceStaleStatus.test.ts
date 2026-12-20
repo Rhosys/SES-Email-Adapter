@@ -13,6 +13,8 @@ const baseData: EmailSignalData = {
   attachments: [],
   headers: {},
   recipientAddress: "c@d.com",
+  providerMessageId: "test-provider-msg",
+  envelopeSender: "sender@example.com",
   workflow: "unspecified",
   workflowData: { workflow: "unspecified" },
   tags: [],

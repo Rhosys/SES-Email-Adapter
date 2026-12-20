@@ -538,6 +538,10 @@ export interface InboundEmailSignalData extends EmailSignalDataBase {
   htmlBodyHeight?: number;
   /** Inline CID images stored via S3 (not embedded as data URIs) — see InlineImageRef. */
   inlineImages?: InlineImageRef[];
+  /** The delivering provider's id for this message, kept so a bounce can name it after the inbound message is gone. */
+  providerMessageId: string;
+  /** The SMTP MAIL FROM the message was delivered with — where a bounce goes. Empty when unknown. */
+  envelopeSender: string;
 }
 
 // ---------------------------------------------------------------------------

@@ -227,6 +227,8 @@ function makeMessage(): InboundSignalMessage {
     primaryRecipient: RECIPIENT,
     dkimVerdict: "PASS",
     dmarcVerdict: "PASS",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
   };
 }
 

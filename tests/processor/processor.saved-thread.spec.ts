@@ -163,6 +163,8 @@ describe("Saved threads: signals joining a pinned thread are pinned too", () => 
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 

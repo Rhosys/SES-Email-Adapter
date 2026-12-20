@@ -123,7 +123,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
   };
 }
 
-function makeQuarantinedSignal(overrides: Partial<Omit<Signal, "data">> & { data?: Partial<InboundEmailSignalData> } = {}): Signal {
+function makeQuarantinedSignal(overrides: Partial<Omit<Signal, "data">> & { data?: Partial<InboundEmailSignalData> } = {}): Signal<InboundEmailSignalData> {
   const { data: dataOverrides, ...base } = overrides;
   const id = base.id ?? "SES#msg-primary";
   return {
@@ -133,11 +133,11 @@ function makeQuarantinedSignal(overrides: Partial<Omit<Signal, "data">> & { data
       receivedAt: "2024-01-15T10:00:00Z", from: { address: SENDER, name: "Sender" }, to: [{ address: ALIAS }], cc: [],
       subject: "Test email", attachments: [], headers: {}, recipientAddress: ALIAS, workflow: "conversation",
       workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false },
-      tags: [], summary: "A test signal.", s3Key: `emails/${id}`,
+      tags: [], summary: "A test signal.", s3Key: `emails/${id}`, actions: [], providerMessageId: id, envelopeSender: SENDER,
       matchedRules: [{ ruleId: "SR-00", actions: [{ type: "quarantine_visible" }], labelsAdded: [], statusChange: "quarantine_visible", text: `Sender ${SENDER_ETLD1} is not in approved senders` }],
       ...dataOverrides,
     },
-  } as Signal;
+  } as Signal<InboundEmailSignalData>;
 }
 
 function makeParsedMime(overrides: Record<string, unknown> = {}) {
@@ -270,11 +270,8 @@ describe("Quarantine response — handler + real processor", () => {
     const quarantined = makeQuarantinedSignal();
     // The handler's initial load resolves the quarantined signal via getSignalById.
     vi.mocked(threadDb.getSignalById).mockResolvedValue(ok(quarantined));
-    // reprocess reads by message id twice: the entry load sees the still-quarantined signal (no
-    // thread), then the post-reprocess re-fetch returns it re-homed and active on a thread.
-    vi.mocked(threadDb.getSignalByMessageId)
-      .mockResolvedValueOnce(ok(quarantined))
-      .mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "arc-001" } as Signal));
+    // The post-reprocess re-fetch returns it re-homed and active on a thread.
+    vi.mocked(threadDb.getSignalByMessageId).mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "arc-001" } as Signal));
     // The handler fetches the landed thread for the response.
     vi.mocked(threadDb.getThread).mockResolvedValue(ok(makeThread({ id: "arc-001" })));
 
@@ -296,9 +293,7 @@ describe("Quarantine response — handler + real processor", () => {
     vi.mocked(accountDb.getAlias).mockResolvedValue(ok({ ...ALIAS_CONFIG, unknownSenderPolicy: "allow_all" }));
     const quarantined = makeQuarantinedSignal();
     vi.mocked(threadDb.getSignalById).mockResolvedValue(ok(quarantined));
-    vi.mocked(threadDb.getSignalByMessageId)
-      .mockResolvedValueOnce(ok(quarantined))
-      .mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "arc-001" } as Signal));
+    vi.mocked(threadDb.getSignalByMessageId).mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "arc-001" } as Signal));
     vi.mocked(threadDb.getThread).mockResolvedValue(ok(makeThread({ id: "arc-001" })));
 
     const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "active" });
@@ -703,8 +698,8 @@ describe("Quarantine response — handler + real processor", () => {
       const res = await req(stubApp, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "active" });
 
       expect(res.status).toBe(200);
-      expect(reprocessSignal).toHaveBeenNthCalledWith(1, TEST_ACCOUNT_ID, "SES#msg-primary", { skipNotify: true, skipAllMatchedRuleStatusActions: true });
-      expect(reprocessSignal).toHaveBeenNthCalledWith(2, TEST_ACCOUNT_ID, "SES#msg-sib-a", { skipNotify: true });
+      expect(reprocessSignal).toHaveBeenNthCalledWith(1, expect.objectContaining({ signalLookupId: "SES#msg-primary" }), { skipNotify: true, skipAllMatchedRuleStatusActions: true });
+      expect(reprocessSignal).toHaveBeenNthCalledWith(2, expect.objectContaining({ signalLookupId: "SES#msg-sib-a" }), { skipNotify: true });
     });
 
     it("approve → a sibling held by a content rule (SR-03 onboarding) stays quarantined while the primary lands", async () => {
@@ -863,7 +858,7 @@ describe("Quarantine response — handler + real processor", () => {
       vi.mocked(threadDb.getSignalByMessageId).mockImplementation((_a, id) => Promise.resolve(ok(store.get(id) ?? null)));
       classifier.classify.mockResolvedValue(ok({ workflow: "onboarding", workflowData: { workflow: "onboarding", onboardingType: "welcome", service: "acme" }, tags: [], summary: "", labels: [], actions: [] }));
 
-      const result = await processor.reprocessSignal(TEST_ACCOUNT_ID, q.signalLookupId);
+      const result = await processor.reprocessSignal(q);
 
       expect(result.isOk()).toBe(true);
       expect(result._unsafeUnwrap().status).toBe("quarantine_hidden");
@@ -875,7 +870,7 @@ describe("Quarantine response — handler + real processor", () => {
       vi.mocked(threadDb.listSignals).mockResolvedValue(err(new Error("ddb down")) as never);
       vi.mocked(threadDb.getSignalByMessageId).mockResolvedValue(ok({ ...makeQuarantinedSignal(), status: "active", threadId: "arc-001" } as Signal));
 
-      await processor.reprocessSignal(TEST_ACCOUNT_ID, "SES#msg-primary");
+      await processor.reprocessSignal(makeQuarantinedSignal({ status: "active", threadId: "arc-001" }));
 
       expect(codes(processorLogger, "warn")).toContain("processor.reprocess.pre_list_failed");
     });

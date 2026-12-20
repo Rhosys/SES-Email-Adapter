@@ -6,8 +6,8 @@ import { generateId } from "../utils/id.js";
 import type { Logger } from "../logger.js";
 import type { Result } from "neverthrow";
 import type { IForwardingService } from "../forwarding/forwarding-service.js";
-import { ok, err, dbError, processorError, noAccountError, notFoundError } from "../errors.js";
-import type { AuroraQueryError, DbError, InvalidResponseError, NotFoundError, ProcessorError, NoAccountError, AuthressServiceError, ThreadIdCollisionError } from "../errors.js";
+import { ok, err, dbError, processorError, noAccountError } from "../errors.js";
+import type { AuroraQueryError, DbError, InvalidResponseError, ProcessorError, NoAccountError, AuthressServiceError, ThreadIdCollisionError } from "../errors.js";
 import type { AccessService } from "../api/accountsApi.js";
 import type { EmailServiceError } from "../email/email-service.js";
 import type { ProviderSendError } from "../external-exchanges/provider-adapter.js";
@@ -197,6 +197,10 @@ export interface InboundSignalMessage {
   primaryRecipient: string;
   dkimVerdict: SESReceiptStatus["status"];
   dmarcVerdict: SESReceiptStatus["status"];
+  /** The delivering provider's id for this message (SES mail.messageId, or the connected mailbox's id). A bounce names it. */
+  providerMessageId: string;
+  /** The SMTP MAIL FROM the message was delivered with — where a bounce goes. Empty when unknown. */
+  envelopeSender: string;
 }
 
 export interface ProcessInboundOptions {
@@ -1189,6 +1193,8 @@ export class IncomingEmailProcessor {
         retentionDuration: SPAM_QUARANTINE_RETENTION,
         data: {
           s3Key,
+          providerMessageId: msg.providerMessageId,
+          envelopeSender: msg.envelopeSender,
           recipientAddress,
           receivedAt: timestamp,
           from: { address: "" },
@@ -1326,6 +1332,8 @@ export class IncomingEmailProcessor {
         status: blockStatus,
         accountId,
         compositeMailMessageId: msg.compositeMailMessageId,
+        providerMessageId: msg.providerMessageId,
+        envelopeSender: msg.envelopeSender,
         recipientAddress,
         parsed,
         classification: UNCLASSIFIED_BLOCKED_SENDER,
@@ -1579,6 +1587,8 @@ export class IncomingEmailProcessor {
       status: "active",
       accountId,
       compositeMailMessageId: msg.compositeMailMessageId,
+      providerMessageId: msg.providerMessageId,
+      envelopeSender: msg.envelopeSender,
       recipientAddress,
       parsed,
       classification: classificationOutput,
@@ -1648,7 +1658,7 @@ export class IncomingEmailProcessor {
       }
     }
 
-    const buildArgs = { accountId, compositeMailMessageId: msg.compositeMailMessageId, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: effectiveRetentionForTtl, labels: senderTrustLabels, ...(gsi3pk !== undefined ? { gsi3pk } : {}), ...(opts?.forceSignalId !== undefined ? { forceSignalId: opts.forceSignalId } : {}) };
+    const buildArgs = { accountId, compositeMailMessageId: msg.compositeMailMessageId, providerMessageId: msg.providerMessageId, envelopeSender: msg.envelopeSender, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: effectiveRetentionForTtl, labels: senderTrustLabels, ...(gsi3pk !== undefined ? { gsi3pk } : {}), ...(opts?.forceSignalId !== undefined ? { forceSignalId: opts.forceSignalId } : {}) };
 
     // Blocked/quarantined mail is never subject to the account's (possibly infinite) retention —
     // the user did not choose to keep it, so it is held only long enough for review/appeal. Spread
@@ -2135,12 +2145,10 @@ export class IncomingEmailProcessor {
   // Reprocess — thin wrapper that calls processMessage with force flags
   // ---------------------------------------------------------------------------
 
-  async reprocessSignal(accountId: string, signalLookupId: string, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | NotFoundError | ThreadIdCollisionError>> {
-    const existingResult = await this.threadDb.getSignalByMessageId(accountId, signalLookupId);
-    if (existingResult.isErr()) return err(processorError(existingResult.error));
-    const existing = existingResult.value;
-    if (!existing) return err(notFoundError("signal", signalLookupId));
-    if (existing.type !== "email") return err(processorError("Only email signals can be reprocessed"));
+  /** Runs an email we received through the inbound pipeline again, as its original signal. */
+  async reprocessSignal(existing: Signal<InboundEmailSignalData>, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | ThreadIdCollisionError>> {
+    const accountId = existing.accountId;
+    const inboundData = existing.data;
 
     const s3Key = existing.data.s3Key;
     if (!s3Key) return err(processorError("Signal has no s3Key — cannot reprocess"));
@@ -2193,6 +2201,8 @@ export class IncomingEmailProcessor {
       primaryRecipient: recipientAddress,
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: inboundData.providerMessageId,
+      envelopeSender: inboundData.envelopeSender,
     };
 
     const result = await this.processInbound(msg, 1, { force: true, unsafeSkipDmarc: true, forceSignalId: existing.id, ...(opts?.skipNotify ? { skipNotify: true } : {}), ...(opts?.skipAllMatchedRuleStatusActions ? { skipAllMatchedRuleStatusActions: true } : {}) });
@@ -2379,6 +2389,8 @@ function buildSignal(opts: {
   status: Signal["status"];
   accountId: string;
   compositeMailMessageId: string;
+  providerMessageId: string;
+  envelopeSender: string;
   recipientAddress: string;
   parsed: ParsedMime;
   classification: ClassificationOutput;
@@ -2390,7 +2402,7 @@ function buildSignal(opts: {
   forceSignalId?: string;
   labels?: string[];
 }, logger?: Logger): Signal<InboundEmailSignalData> {
-  const { threadId, status, accountId, compositeMailMessageId, recipientAddress, parsed, classification, s3Key, receivedAt, now, retentionDuration, gsi3pk, forceSignalId, labels } = opts;
+  const { threadId, status, accountId, compositeMailMessageId, providerMessageId, envelopeSender, recipientAddress, parsed, classification, s3Key, receivedAt, now, retentionDuration, gsi3pk, forceSignalId, labels } = opts;
   const signalId = forceSignalId ?? generateId("sgn-");
 
   // Extract unsubscribe info from List-Unsubscribe / List-Unsubscribe-Post headers,
@@ -2492,6 +2504,8 @@ function buildSignal(opts: {
       tags: classification.tags.slice(0, 50),
       summary: classification.summary,
       s3Key,
+      providerMessageId,
+      envelopeSender,
       ...(classification.senderOrganizationName !== undefined ? { senderOrganizationName: classification.senderOrganizationName } : {}),
       ...(parsed.replyTo !== undefined ? { replyTo: parsed.replyTo } : {}),
       ...(htmlBody !== undefined ? { htmlBody } : {}),

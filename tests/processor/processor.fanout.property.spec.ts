@@ -145,6 +145,8 @@ describe("Multi-cluster fanout writes vectors to every active target", () => {
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 

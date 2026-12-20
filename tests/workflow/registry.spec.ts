@@ -28,6 +28,8 @@ const stubSignal: Signal = {
     attachments: [],
     headers: {},
     recipientAddress: "me@mydomain.com",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
     workflow: "auth",
     workflowData: { workflow: "auth", authType: "verification", code: "123456", service: "Example" },
     tags: [],

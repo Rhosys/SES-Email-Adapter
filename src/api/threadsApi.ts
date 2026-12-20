@@ -13,7 +13,8 @@ import type * as Api from "./schemas.js";
 import { buildCalendarScheduleName } from "../scheduler/schedule-name.js";
 import { calendarEventSortKey, calendarMeetingKey } from "../processor/calendar/signal-lookup.js";
 import { durationToSeconds } from "../retention.js";
-import { isCalendarMeetingSignal, isCalendarRsvpSignal, isEmailSignal } from "../types/index.js";
+import { isCalendarMeetingSignal, isCalendarRsvpSignal, isEmailSignal, isInboundEmailSignalData } from "../types/index.js";
+import type { InboundEmailSignalData } from "../types/index.js";
 import type { AnySignal } from "../types/index.js";
 import type { EmailContentStore } from "./content-store.js";
 import type { Signal, PageParams, ThreadStatus, Workflow, OutboundEmailSignalData } from "../types/index.js";
@@ -30,7 +31,7 @@ import { getPrimaryThreadMatcherRegistry } from "../embedding/cluster-registry.j
 import type { EmbeddingGenerator } from "../embedding/embedding-generator.js";
 import type { ThreadMatcher } from "../database/thread-matcher.js";
 import type { SignalQueue } from "../messaging/signal-queue.js";
-import type { ProcessorError, NotFoundError, ThreadIdCollisionError } from "../errors.js";
+import type { ProcessorError, ThreadIdCollisionError } from "../errors.js";
 import type { Result } from "neverthrow";
 import { ok as okResult, err as errResult } from "neverthrow";
 import {
@@ -44,7 +45,7 @@ import {
 import type { AppEnv, RouteHelpers } from "./route-helpers.js";
 
 export interface SignalReprocessor {
-  reprocessSignal(accountId: string, signalLookupId: string, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | NotFoundError | ThreadIdCollisionError>>;
+  reprocessSignal(signal: Signal<InboundEmailSignalData>, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | ThreadIdCollisionError>>;
 }
 
 export interface ListThreadsParams extends PageParams {
@@ -1010,12 +1011,13 @@ export class ThreadsApi {
       const lookupResult = await threadDb.getSignalById(accountId, id, threadId);
       if (lookupResult.isErr()) { logger.error(`Failed to load signal for reprocess: ${lookupResult.error.message}`, { code: "api.reprocess.get_signal_failed", accountId, signalId: id, threadId, error: lookupResult.error }); return err(c, 500, "Internal Server Error"); }
       if (!lookupResult.value) return err(c, 404, "Signal not found", "SIGNAL_NOT_FOUND");
-      const result = await signalReprocessor.reprocessSignal(accountId, lookupResult.value.signalLookupId);
+      const signal = lookupResult.value;
+      if (!isEmailSignal(signal) || !isInboundEmailSignalData(signal.data)) return err(c, 400, "Only received email signals can be reprocessed");
+      const result = await signalReprocessor.reprocessSignal({ ...signal, data: signal.data });
       if (result.isErr()) {
         const { error } = result;
-        if (error.kind === "not_found") return err(c, 404, "Signal not found", "SIGNAL_NOT_FOUND");
         if (error.kind === "thread_id_collision") { logger.error("Thread-id collision while reprocessing signal.", { code: "api.reprocess.thread_id_collision", accountId, signalId: id, threadId, error }); return err(c, 409, "The thread for this signal conflicts with an existing conversation", "THREAD_ID_COLLISION"); }
-        if (error.message === "Only email signals can be reprocessed" || error.message === "Signal has no s3Key — cannot reprocess") {
+        if (error.message === "Signal has no s3Key — cannot reprocess") {
           return err(c, 400, error.message);
         }
         logger.error(`Signal reprocess failed with an unexpected processor error: ${error.message}`, { code: "api.reprocess.failed", accountId, signalId: id, threadId, error });

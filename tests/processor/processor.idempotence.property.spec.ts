@@ -123,6 +123,8 @@ describe("Cross-layer idempotence — live writes + cache + Aurora", () => {
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 

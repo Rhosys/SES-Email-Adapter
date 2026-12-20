@@ -5,20 +5,21 @@ import { getDomain } from "tldts";
 import { zParse } from "./validate.js";
 import { toApiThread, SignalTransformer } from "./signal-transforms.js";
 import { isEmailSignal, isInboundEmailSignalData, resolveEffectiveSenderPolicy } from "../types/index.js";
+import type { InboundEmailSignalData } from "../types/index.js";
 import type { Result } from "neverthrow";
 import type { Signal, MatchedRuleResult, PageParams } from "../types/index.js";
 import type { Pagination } from "../types/index.js";
 import type { ThreadDatabase } from "../database/thread-database.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import type { Logger } from "../logger.js";
-import type { NotFoundError, ProcessorError, ThreadIdCollisionError } from "../errors.js";
+import type { ProcessorError, ThreadIdCollisionError } from "../errors.js";
 import { QuarantineResponse } from "./requests.js";
 import { ListSignalsResponse } from "./schemas.js";
 import type * as Api from "./schemas.js";
 import type { AppEnv, RouteHelpers } from "./route-helpers.js";
 
 export interface SignalReprocessor {
-  reprocessSignal(accountId: string, signalLookupId: string, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | NotFoundError | ThreadIdCollisionError>>;
+  reprocessSignal(signal: Signal<InboundEmailSignalData>, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | ThreadIdCollisionError>>;
 }
 
 function page<K extends string, T>(key: K, items: T[], nextCursor?: string): Record<K, T[]> & { pagination: Pagination } {
@@ -148,7 +149,7 @@ export class SignalsApi {
       // One page (limit 100) of the account-wide quarantine partition only. More than one page is
       // tracked so we can see how often older siblings are left for a later action. Best-effort: a
       // failure to enumerate must not fail the primary decision, so on error we log and cascade to nothing.
-      const collectSiblings = async (): Promise<Signal[]> => {
+      const collectSiblings = async (): Promise<Signal<InboundEmailSignalData>[]> => {
         const listResult = await threadDb.listPreThreadSignals(accountId, "quarantined", { limit: 100 });
         if (listResult.isErr()) {
           logger.warn("Failed to enumerate sibling quarantined signals — cascading to primary only.", { code: "api.quarantine_response.sibling_list_failed", accountId, signalId, error: listResult.error });
@@ -157,13 +158,13 @@ export class SignalsApi {
         if (listResult.value.nextCursor) {
           logger.reportToDevTeam("Quarantine partition has more than one page — siblings beyond the first page were not cascaded.", { code: "api.quarantine_response.sibling_list_multiple_pages", accountId, signalId });
         }
-        return listResult.value.items.filter((s) => {
-          if (s.signalLookupId === signal.signalLookupId) return false;
-          if (s.status !== "quarantine_visible") return false;
-          if (!isInboundEmailSignalData(s.data)) return false;
-          if (s.data.recipientAddress !== recipientAddress) return false;
+        return listResult.value.items.flatMap((s): Signal<InboundEmailSignalData>[] => {
+          if (s.signalLookupId === signal.signalLookupId) return [];
+          if (s.status !== "quarantine_visible") return [];
+          if (!isEmailSignal(s) || !isInboundEmailSignalData(s.data)) return [];
+          if (s.data.recipientAddress !== recipientAddress) return [];
           const sSenderDomain = s.data.from.address.includes("@") ? s.data.from.address.split("@").pop()! : s.data.from.address;
-          return (getDomain(sSenderDomain) ?? sSenderDomain) === senderETLD1;
+          return (getDomain(sSenderDomain) ?? sSenderDomain) === senderETLD1 ? [{ ...s, data: s.data }] : [];
         });
       };
 
@@ -247,7 +248,7 @@ export class SignalsApi {
       //    re-quarantine it — the explicit approval is the instruction to surface this one. This guarantees
       //    a threaded, embedded active signal, so the threadId check below is a true invariant, not a symptom.
       //    skipNotify: the user is live in-app and does not want a notification for their own action.
-      const primaryResult = await signalReprocessor.reprocessSignal(accountId, signal.signalLookupId, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
+      const primaryResult = await signalReprocessor.reprocessSignal({ ...signal, data: signal.data }, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
       if (primaryResult.isErr() && primaryResult.error.kind === "thread_id_collision") { logger.error("Thread-id collision while activating quarantined signal.", { code: "api.quarantine_response.thread_id_collision", accountId, signalId, error: primaryResult.error }); return err(c, 409, "The thread for this signal conflicts with an existing conversation", "THREAD_ID_COLLISION"); }
       if (primaryResult.isErr()) { logger.error("Failed to reprocess primary signal on quarantine approval.", { code: "api.quarantine_response.reprocess_primary_failed", accountId, signalId, error: primaryResult.error }); return err(c, 500, "Internal Server Error"); }
       const activatedSignal = primaryResult.value;
@@ -259,7 +260,7 @@ export class SignalsApi {
       //    Aurora upsert must be visible to the next iteration's similarity search. Best-effort per sibling.
       if (senderApproved) {
         for (const sibling of await collectSiblings()) {
-          const siblingResult = await signalReprocessor.reprocessSignal(accountId, sibling.signalLookupId, { skipNotify: true });
+          const siblingResult = await signalReprocessor.reprocessSignal(sibling, { skipNotify: true });
           if (siblingResult.isErr()) logger.warn("Failed to reprocess sibling quarantined signal on approval — skipping.", { code: "api.quarantine_response.reprocess_sibling_failed", accountId, siblingSignalId: sibling.id, error: siblingResult.error });
         }
       }

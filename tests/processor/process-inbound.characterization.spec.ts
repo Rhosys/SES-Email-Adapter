@@ -64,6 +64,8 @@ const COMPOSITE_ID = "ses-msg-char-001";
 const S3_KEY = "emails/msg-char-001";
 const TIMESTAMP = "2024-01-15T10:00:00.000Z";
 const IDEMPOTENCY_KEY = "sqs-msg-char-001";
+const PROVIDER_MESSAGE_ID = "char-001";
+const ENVELOPE_SENDER = "bounces@em.sender.org";
 // An email is counted once, whichever delivery or reprocess counts it.
 const STATS_KEY = `${COMPOSITE_ID}#incoming`;
 
@@ -72,6 +74,8 @@ function makeMessage(overrides: Partial<InboundSignalMessage> = {}): InboundSign
     s3Key: S3_KEY,
     compositeMailMessageId: COMPOSITE_ID,
     idempotencyKey: IDEMPOTENCY_KEY,
+    providerMessageId: PROVIDER_MESSAGE_ID,
+    envelopeSender: ENVELOPE_SENDER,
     timestamp: TIMESTAMP,
     primaryRecipient: RECIPIENT,
     dkimVerdict: "PASS",
@@ -174,6 +178,8 @@ function makeSavedSignal(overrides: Partial<Signal<InboundEmailSignalData>> = {}
       recipientAddress: RECIPIENT,
       tags: [],
       s3Key: S3_KEY,
+      providerMessageId: PROVIDER_MESSAGE_ID,
+      envelopeSender: ENVELOPE_SENDER,
       workflow: "conversation",
       workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false },
       embeddings: { [PRIMARY_MODEL]: [0.5, 0.5] },
@@ -1130,6 +1136,44 @@ describe("processInbound — nothing after a blocked or quarantined signal's sav
     expect(result.isOk()).toBe(true);
     expect(onlySavedEmailSignal(h).status).toBe(policy);
     expect(onlySavedEmailSignal(h).threadId).toBeNull();
+  });
+});
+
+// A bounce is requested from the saved signal, possibly on a redelivery long after the inbound
+// message is gone, so every inbound email signal keeps the provider's message id and the envelope
+// sender it was delivered with.
+describe("processInbound — every inbound email signal stores providerMessageId and envelopeSender", () => {
+  const stored = (h: Harness) => onlySavedEmailSignal(h).data;
+
+  it("an active email stores both", async () => {
+    const h = makeHarness();
+    await run(h);
+    expect(stored(h)).toMatchObject({ providerMessageId: PROVIDER_MESSAGE_ID, envelopeSender: ENVELOPE_SENDER });
+  });
+
+  it.each([
+    { label: "quarantined by the alias policy", setup: (h: Harness) => h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" }))) },
+    { label: "blocked by a rule", setup: (h: Harness) => useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]) },
+    { label: "blocked by the sender's own policy", setup: (h: Harness) => h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_reject"))) },
+  ])("an email $label stores both", async ({ setup }) => {
+    const h = makeHarness();
+    setup(h);
+    await run(h);
+    expect(stored(h)).toMatchObject({ providerMessageId: PROVIDER_MESSAGE_ID, envelopeSender: ENVELOPE_SENDER });
+  });
+
+  it("a DKIM/DMARC spoof block stores both", async () => {
+    const h = makeHarness();
+    await run(h, makeMessage({ dkimVerdict: "FAIL" }));
+    expect(stored(h)).toMatchObject({ providerMessageId: PROVIDER_MESSAGE_ID, envelopeSender: ENVELOPE_SENDER });
+  });
+
+  it("a reprocess passes the stored values through unchanged", async () => {
+    const h = makeHarness();
+    const saved = makeSavedSignal({ status: "quarantine_visible", threadId: null, data: { ...makeSavedSignal().data, providerMessageId: "orig-id", envelopeSender: "orig@em.sender.org" } });
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok({ ...saved, status: "active", threadId: "thr-landed" }));
+    await h.processor.reprocessSignal(saved, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
+    expect(stored(h)).toMatchObject({ providerMessageId: "orig-id", envelopeSender: "orig@em.sender.org" });
   });
 });
 
@@ -2592,10 +2636,8 @@ describe("processInbound — calendar attachments", () => {
 
     const approval = makeHarness();
     const quarantined = makeSavedSignal({ status: "quarantine_visible", threadId: null });
-    approval.threadDb.getSignalByMessageId
-      .mockResolvedValueOnce(ok(quarantined))
-      .mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "thr-landed" }));
-    await approval.processor.reprocessSignal(ACCOUNT_ID, COMPOSITE_ID, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
+    approval.threadDb.getSignalByMessageId.mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "thr-landed" }));
+    await approval.processor.reprocessSignal(quarantined, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
     const [, approvalMetric, , approvalKey] = approval.accountDb.incrementStatMetric.mock.calls.find(c => c[1] === "allowed")!;
     expect(approvalMetric).toBe("allowed");
     expect(arrivalKey).toBe(STATS_KEY);
@@ -2605,9 +2647,7 @@ describe("processInbound — calendar attachments", () => {
   it("approving a quarantined invite creates the calendar event on the new thread and forwards the invite to the user's calendar", async () => {
     const h = makeHarness();
     const quarantined = makeSavedSignal({ status: "quarantine_visible", threadId: null, data: { ...makeSavedSignal().data, attachments: [ICS_ATTACHMENT] } });
-    h.threadDb.getSignalByMessageId
-      .mockResolvedValueOnce(ok(quarantined))
-      .mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "thr-landed" }));
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "thr-landed" }));
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ attachments: [ICS_ATTACHMENT] }) }));
     h.contentStore.getContent.mockResolvedValue(new TextEncoder().encode(makeIcs()));
     h.accountDb.getAccount.mockResolvedValue(ok(makeAccount({ defaultCalendarInviteForwardingTargetId: "me@gmail.com" })));
@@ -2616,7 +2656,7 @@ describe("processInbound — calendar attachments", () => {
     h.ruleEvaluator.evaluate.mockImplementation(async (rule) => ({ matched: rule.id === "SR-16", dynamicActions: [], warnings: [] }));
     h.calendarForwarder.forwardInvite.mockResolvedValue(ok(undefined));
 
-    const reprocessed = await h.processor.reprocessSignal(ACCOUNT_ID, COMPOSITE_ID, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
+    const reprocessed = await h.processor.reprocessSignal(quarantined, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
     expect(reprocessed.isOk()).toBe(true);
 
     const thread = h.threadDb.createThread.mock.calls[0]![0];

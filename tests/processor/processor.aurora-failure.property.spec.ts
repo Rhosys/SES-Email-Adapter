@@ -143,6 +143,8 @@ describe("Aurora cluster failure preserves the DynamoDB cache entry", () => {
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 

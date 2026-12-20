@@ -157,6 +157,8 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -388,6 +390,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -665,6 +669,8 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -946,6 +952,8 @@ describe("Feature: signal-processor-retry-resilience, Property 7: Partial Aurora
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 

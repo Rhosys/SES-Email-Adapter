@@ -166,6 +166,8 @@ describe("Feature: in-reply-to-arc-threading, Parallel arc matching tier selecti
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
