@@ -625,12 +625,12 @@ export class IncomingEmailProcessor {
     }
 
     if (matched && matched.type === "calendar_event") {
-      this.logger.info("Inbound DSN bounces one of our own calendar RSVPs — suppressing the organizer address and dropping; not surfaced to the user.", { code: "processor.inbound_bounce.calendar_rsvp_dropped", ...logContext, linkedSignalId: matched.id, threadId: matched.threadId });
+      this.logger.info("Inbound DSN bounces one of our own calendar RSVPs — suppressing the organizer address and dropping; not surfaced to the user.", { code: "processor.dsn_bounce_report_from_recipient_inbox_provider.calendar_rsvp_dropped", ...logContext, linkedSignalId: matched.id, threadId: matched.threadId });
       return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, suppressRecipients: true, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
     }
 
     if (matched && matched.source === "user" && matched.type === "email") {
-      this.logger.info("Inbound DSN bounces a user-composed send — recording a deliverability signal and suppressing the address.", { code: "processor.inbound_bounce.user_send", ...logContext, linkedSignalId: matched.id, threadId: matched.threadId });
+      this.logger.info("Inbound DSN bounces a user-composed send — recording a deliverability signal and suppressing the address.", { code: "processor.dsn_bounce_report_from_recipient_inbox_provider.user_send", ...logContext, linkedSignalId: matched.id, threadId: matched.threadId });
       // A single DSN reports one recipient, so "all recipients bounced" is never knowable here — the
       // draft is never reverted from this channel (the SES feedback path, which sees the full
       // recipient set, owns that decision).
@@ -643,7 +643,7 @@ export class IncomingEmailProcessor {
 
     // No match: we cannot know what this DSN was for. Suppress the dead address anyway (anti-spam),
     // TRACK with full context, drop. Promote to WARN if this becomes frequent.
-    this.logger.reportToDevTeam("Inbound DSN did not resolve to any send of ours — suppressing the failed address and dropping. Origin is unknowable without a Message-ID match; promote to WARN if frequent.", { code: "processor.inbound_bounce.unmatched", ...logContext, referencedMsgId });
+    this.logger.reportToDevTeam("Inbound DSN did not resolve to any send of ours — suppressing the failed address and dropping. Origin is unknowable without a Message-ID match; promote to WARN if frequent.", { code: "processor.dsn_bounce_report_from_recipient_inbox_provider.unmatched", ...logContext, referencedMsgId });
     return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, suppressRecipients: true, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
   }
 

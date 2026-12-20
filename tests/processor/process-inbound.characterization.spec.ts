@@ -925,7 +925,7 @@ describe("processInbound — inbound DSN", () => {
     expect(result.isOk()).toBe(true);
     expect(h.threadDb.findSignalByEmailMessageId).toHaveBeenCalledWith(`ACCT#${ACCOUNT_ID}#MSGID#out-001@eu-central-1.amazonses.com`);
     expect(h.processingDb.suppressAddress).toHaveBeenCalledWith(expect.objectContaining({ address: "dead@remote.org" }));
-    expect(logCodes(h, "info")).toContain("processor.inbound_bounce.calendar_rsvp_dropped");
+    expect(logCodes(h, "info")).toContain("processor.dsn_bounce_report_from_recipient_inbox_provider.calendar_rsvp_dropped");
     expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
     expect(h.classifier.classify).not.toHaveBeenCalled();
   });
@@ -936,7 +936,7 @@ describe("processInbound — inbound DSN", () => {
     h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-sent", signalLookupId: "sgn-sent", threadId: "thr-2", accountId: ACCOUNT_ID, status: "sent", source: "user", type: "email" }));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
-    expect(logCodes(h, "info")).toContain("processor.inbound_bounce.user_send");
+    expect(logCodes(h, "info")).toContain("processor.dsn_bounce_report_from_recipient_inbox_provider.user_send");
     const saved = h.threadDb.saveSignal.mock.calls.map(c => c[0]);
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({ type: "deliverability", threadId: "thr-2", data: { linkedSignalId: "sgn-sent" } });
@@ -949,7 +949,7 @@ describe("processInbound — inbound DSN", () => {
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     expect(h.threadDb.findSignalByEmailMessageId).toHaveBeenCalledWith(`ACCT#${ACCOUNT_ID}#MSGID#out-003@eu-central-1.amazonses.com`);
-    expect(logCodes(h, "track")).toContain("processor.inbound_bounce.unmatched");
+    expect(logCodes(h, "track")).toContain("processor.dsn_bounce_report_from_recipient_inbox_provider.unmatched");
     expect(h.processingDb.suppressAddress).toHaveBeenCalledTimes(1);
     expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
   });
@@ -960,7 +960,7 @@ describe("processInbound — inbound DSN", () => {
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     expect(h.threadDb.findSignalByEmailMessageId).not.toHaveBeenCalled();
-    expect(logCodes(h, "track")).toContain("processor.inbound_bounce.unmatched");
+    expect(logCodes(h, "track")).toContain("processor.dsn_bounce_report_from_recipient_inbox_provider.unmatched");
   });
 
   it("with no failed recipient in the DSN, suppresses nothing", async () => {

@@ -1763,7 +1763,7 @@ describe("IncomingEmailProcessor", () => {
 
       expect(trackSpy).toHaveBeenCalledWith(
         expect.stringContaining("did not resolve to any send of ours"),
-        expect.objectContaining({ code: "processor.inbound_bounce.unmatched", failedAddress: "no-reply@mindstone.com" }),
+        expect.objectContaining({ code: "processor.dsn_bounce_report_from_recipient_inbox_provider.unmatched", failedAddress: "no-reply@mindstone.com" }),
       );
     });
 
