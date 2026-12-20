@@ -8,8 +8,8 @@ EMX inbound ─────────────► signals queue ─► main
                                                              │
                                                              ▼
                                                 Processor ── content sanitizer (+ verifiedDkimDomains)
-                                                             │ receipt-time block path → completeSavedSignal  
-                                                             │ shouldBounce(...)
+                                                             │ receipt-time block path → continueProcessingInboundSignal  
+                                                             │ shouldBounceDSNFailureBeSentToEnvelopeSender(...)
                                                              ▼
                                                 bounce queue ─► main Lambda (own ESM) ─► Bounce_Worker
                                                                                           ├─ circuit breaker
@@ -145,7 +145,7 @@ Producers:
 
 Persistence: every inbound-email signal built in `processInbound` copies both fields from `msg` into `data` — `buildSignal` (via `buildArgs`), the sender-policy pre-classify literal (`:1277`), and the Spoof block literal (`:1121`).
 
-Existing signals are treated as having both fields from a type standpoint; there is no fallback, date cutoff, or optional handling. Reprocess never reads them for a decision — `shouldBounce` returns false under `opts.force` before reading `envelopeSender`.
+Existing signals are treated as having both fields from a type standpoint; there is no fallback, date cutoff, or optional handling. Reprocess never reads them for a decision — `shouldBounceDSNFailureBeSentToEnvelopeSender` returns false under `opts.force` before reading `envelopeSender`.
 
 `topmostReturnPath` scans the raw header block (up to the first empty line) and returns the address from the first `Return-Path:` line, angle brackets stripped, or `""` when absent. RFC 5321 §4.4 has the final delivering MTA (the provider) prepend this header from `MAIL FROM`, so the topmost one is the provider's; any sender-supplied copy sits below it. It scans the header block directly in the worker because the field is set before `processInbound` runs; a header-line scan is outside the sanitizer boundary, which contains body decoding only (ADR 011). The value never decides a bounce — connected-mailbox adapters return `provider_bounce_unsupported`.
 
@@ -169,7 +169,7 @@ export function isEnvelopeAuthenticated(envelopeSender: string, verifiedDkimDoma
   return !!envelopeOrg && verifiedDkimDomains.some((d) => getETLD1(d) === envelopeOrg);
 }
 
-export function shouldBounce(input: {
+export function shouldBounceDSNFailureBeSentToEnvelopeSender(input: {
   status: SignalStatus;
   accountId: string;
   headers: Record<string, string>;
@@ -185,8 +185,8 @@ export function shouldBounce(input: {
 }
 ```
 
-### 6. Bounce request in `completeSavedSignal`
-`createSignal` stores `verifiedDkimDomains` on the signal. `completeSavedSignal` runs for a created signal and for one found on a redelivery: reputation → stats → (if `shouldBounce` with `signal.data.verifiedDkimDomains`) `signalQueue.sendToBounceQueue(payload)`. The Spoof block stores no sender and never bounces.
+### 6. Bounce request in `continueProcessingInboundSignal`
+`createSignal` stores `verifiedDkimDomains` on the signal. `continueProcessingInboundSignal` runs for a created signal and for one found on a redelivery: reputation → stats → (if `shouldBounceDSNFailureBeSentToEnvelopeSender` with `signal.data.verifiedDkimDomains`) `signalQueue.sendToBounceQueue(payload)`. The Spoof block stores no sender and never bounces.
 
 
 ```ts
@@ -301,7 +301,7 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 
 ## Testing
 
-- `isEnvelopeAuthenticated` / `shouldBounce` — `it.each` over status × envelope (empty, `<>`, aligned, subdomain-aligned, unaligned) × verified domains × system × automated × force.
+- `isEnvelopeAuthenticated` / `shouldBounceDSNFailureBeSentToEnvelopeSender` — `it.each` over status × envelope (empty, `<>`, aligned, subdomain-aligned, unaligned) × verified domains × system × automated × force.
 - `verifyDkimDomains` — fixtures: valid single signature, valid + forged second signature (only valid domain returned), body-modified message (none), DNS failure (none).
 - Processor — each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue; enqueue failure returns `err`.
 - `SesExchange` — error mapping (throttling, MessageRejected, other).

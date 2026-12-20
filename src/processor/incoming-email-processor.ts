@@ -252,7 +252,7 @@ export function isEnvelopeAuthenticated(envelopeSender: string, verifiedDkimDoma
 }
 
 /** Whether a saved inbound email is refused with a DSN to its sender — see inbound-sender-bounce Requirement 3. */
-export function shouldBounce(input: {
+export function shouldBounceDSNFailureBeSentToEnvelopeSender(input: {
   status: SignalStatus;
   accountId: string;
   headers: Record<string, string>;
@@ -607,7 +607,7 @@ export class IncomingEmailProcessor {
    *   - resolves to nothing → suppress the dead address and TRACK with full context, then drop.
    *     Origin is unknowable without a match; promote to WARN if this becomes frequent.
    */
-  private async handleInboundBounce(bounceInfo: BounceInfo, from: string, headers: Record<string, string>, accountId: string, compositeMailMessageId: string): Promise<Result<void, DbError>> {
+  private async handleBounceReportForSendEmail(bounceInfo: BounceInfo, from: string, headers: Record<string, string>, accountId: string, compositeMailMessageId: string): Promise<Result<void, DbError>> {
     const failedAddress = bounceInfo.originalRecipient ?? bounceInfo.finalRecipient;
     const isPermanent = isPermanentBounce(bounceInfo);
     const bouncedRecipients = failedAddress
@@ -1180,7 +1180,7 @@ export class IncomingEmailProcessor {
       if (!createResult.value) return ok(undefined);
       saved = createResult.value;
     }
-    return this.completeSavedSignal(saved, msg, receiveCount, opts);
+    return this.continueProcessingInboundSignal(saved, msg, receiveCount, opts);
   }
 
   /**
@@ -1294,7 +1294,7 @@ export class IncomingEmailProcessor {
     // 2a. External bounce/DSN detection — see handleExternalBounce for what this covers and why.
     const bounceInfo = sanitizedParsed.bounce;
     if (bounceInfo) {
-      const bounceResult = await this.handleInboundBounce(bounceInfo, sanitizedParsed.from.address, sanitizedParsed.headers, accountId, msg.compositeMailMessageId);
+      const bounceResult = await this.handleBounceReportForSendEmail(bounceInfo, sanitizedParsed.from.address, sanitizedParsed.headers, accountId, msg.compositeMailMessageId);
       if (bounceResult.isErr()) return err(bounceResult.error);
       // A detected bounce is always terminal here — it never falls through to classify/rules.
       // Reaching SR-04 (block all notices) with a notice/bounce would mean bounce handling leaked.
@@ -1822,7 +1822,7 @@ export class IncomingEmailProcessor {
    * for one found already saved (a redelivery, or a duplicate first delivery that may have stopped
    * anywhere after the save). Every step reruns; each one tolerates or guards its own repeat.
    */
-  private async completeSavedSignal(saved: SavedInboundSignal, msg: InboundSignalMessage, receiveCount: number, opts?: ProcessInboundOptions): Promise<Result<void, DbError>> {
+  private async continueProcessingInboundSignal(saved: SavedInboundSignal, msg: InboundSignalMessage, receiveCount: number, opts?: ProcessInboundOptions): Promise<Result<void, DbError>> {
     const { signal, thread, resourceAssets } = saved;
     const accountId = signal.accountId;
 

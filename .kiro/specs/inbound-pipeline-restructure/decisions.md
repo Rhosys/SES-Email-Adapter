@@ -19,7 +19,7 @@ Safety net: `tests/processor/process-inbound.characterization.spec.ts` (commit `
 - **Decided (user)** — `thread` is `Thread | null` after the signal fetch and is looked up only when `signal.threadId` is set. Every step checks it. The `!existing.threadId` guard is removed: blocked and quarantined signals are saved threadless by design.
 - **Decided (user)** — An `active` signal with no thread is a terminal ERROR (`processor.active_signal_without_thread`, full context) and the message is acknowledged: the thread is always written before an active signal (pinned by "saves the active signal after the thread…" and "returns the $label error without saving the signal"), so it cannot heal.
 - **Decided (user)** — Auto-unsubscribe reruns too, with no guard: the worst case is a redelivery of the first qualifying email sending the one-click unsubscribe one email early, to a sender the user already blocked. Simplicity wins.
-- Done: `0111c28` (found-or-created structure), auto-unsubscribe moved into `completeSavedSignal`.
+- Done: `0111c28` (found-or-created structure), auto-unsubscribe moved into `continueProcessingInboundSignal`.
 - **Decided (user)** — Post-save steps on every status rerun: auto-unsubscribe (explicit sender block), resource upsert (ERROR and continue), quarantine notify, global reputation, stats (deduped by idempotency key), and, with a thread, calendar → Aurora → dispatch. Inputs come from the saved signal and the SQS message (`deriveOutcome(signal.data.matchedRules)` for urgency/`suppressNotification`).
 - **Decided (user)** — Resource assets travel in `createSignal`'s result, never on the signal, and the sanitizer is never re-run (it must run on the original email). A found signal upserts its resource with no assets; `saveResource` only `list_append`s when assets are given, so the first delivery's assets stay.
 - Superseded by the entries above where they differ:
@@ -29,16 +29,16 @@ Safety net: `tests/processor/process-inbound.characterization.spec.ts` (commit `
   ```ts
   let saved = opts?.force ? null : (await getSignalByMessageId(accountId, compositeMailMessageId)).value;
   if (!saved) saved = await ingestAndSave(...);          // everything up to and including saveSignal
-  return completeSavedSignal(saved, ...);                 // dispatches on saved.status; safe to repeat
+  return continueProcessingInboundSignal(saved, ...);                 // dispatches on saved.status; safe to repeat
   ```
 
 - **Decided** — Remove the `receiveCount > 1` branch, the `!existing.threadId` guard (current bug: every redelivery of a blocked/quarantined signal fails for 14 days), and the first-delivery dedup skip. A duplicate delivery re-runs only the post-save steps.
 - **Decided** — Post-save steps read only persisted state (the saved signal, the thread loaded by `saved.threadId`, the account re-read for `billingPlan`). Never in-memory ingest variables.
-- **Decided** — `completeSavedSignal` dispatches on `saved.status`: `active` → `completeActiveSignal`; `block_*`/`report_violation` → `completeBlockedSignal`; `quarantine_*` → `completeQuarantinedSignal`. First attempt and redelivery call the same method.
+- **Decided** — `continueProcessingInboundSignal` dispatches on `saved.status`: `active` → `completeActiveSignal`; `block_*`/`report_violation` → `completeBlockedSignal`; `quarantine_*` → `completeQuarantinedSignal`. First attempt and redelivery call the same method.
 - **Decided (user)** — An email is counted once. The stats key is `${compositeMailMessageId}#incoming` for every delivery and reprocess, so a quarantine approval does not add an `allowed` count to the `quarantined` one (within the same day's stats item; dedup is per day). Done.
 - **Decided** — Duplicate global-reputation increments and duplicate quarantine notifications on redelivery are acceptable (rare); no dedupe.
 - **Decided** — Quarantine approval (`reprocessSignal`, `force: true`) never reaches the resume path; unchanged.
-- **Decided (user)** — `verifiedDkimDomains` is stored on the signal (`InboundEmailSignalData.verifiedDkimDomains`) so the bounce decision in `completeSavedSignal` runs the same on a redelivery as on the first delivery (it cannot be recomputed from stored headers: DKIM needs the raw body and exact header bytes, and the sanitizer runs only on the original email). Built as part of `inbound-sender-bounce`.
+- **Decided (user)** — `verifiedDkimDomains` is stored on the signal (`InboundEmailSignalData.verifiedDkimDomains`) so the bounce decision in `continueProcessingInboundSignal` runs the same on a redelivery as on the first delivery (it cannot be recomputed from stored headers: DKIM needs the raw body and exact header bytes, and the sanitizer runs only on the original email). Built as part of `inbound-sender-bounce`.
 
 ## 2. Calendar event storage
 

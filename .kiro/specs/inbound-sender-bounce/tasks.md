@@ -26,7 +26,7 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - _Requirements: 2.1–2.4_
 
 - [x] 4. Eligibility
-  - [x] 4.1 Implement `isEnvelopeAuthenticated` and `shouldBounce`
+  - [x] 4.1 Implement `isEnvelopeAuthenticated` and `shouldBounceDSNFailureBeSentToEnvelopeSender`
   - [x] 4.2 `it.each` tests covering every gate
   - _Requirements: 3.1–3.6_
 
@@ -37,7 +37,7 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
 
 - [ ] 7. Enqueue
   - [ ] 7.1 Add `"inbound_bounce"` to `SQS_MESSAGE_TYPES`; add `SignalQueue.sendToBounceQueue` (`BOUNCE_QUEUE_URL`)
-  - [ ] 7.2 Call from `completeSavedSignal` when `shouldBounce(signal.data.verifiedDkimDomains, ...)`; return `err` on enqueue failure
+  - [ ] 7.2 Call from `continueProcessingInboundSignal` when `shouldBounceDSNFailureBeSentToEnvelopeSender(signal.data.verifiedDkimDomains, ...)`; return `err` on enqueue failure
   - [ ] 7.3 Tests: each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue
   - _Requirements: 3.2, 3.3, 4.2, 4.3, 6.1_
 

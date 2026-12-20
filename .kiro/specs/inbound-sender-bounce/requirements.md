@@ -74,7 +74,7 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 
 #### Acceptance Criteria
 
-1. THE Processor SHALL request the bounce from `completeSavedSignal`, which runs for every saved signal, newly created or found on a redelivery.
+1. THE Processor SHALL request the bounce from `continueProcessingInboundSignal`, which runs for every saved signal, newly created or found on a redelivery.
 2. The bounce request SHALL be enqueued after the signal save succeeds.
 3. IF the enqueue fails, THEN THE Processor SHALL return the error so SQS redelivers the inbound message.
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isEnvelopeAuthenticated, shouldBounce } from "../../src/processor/incoming-email-processor.js";
+import { isEnvelopeAuthenticated, shouldBounceDSNFailureBeSentToEnvelopeSender } from "../../src/processor/incoming-email-processor.js";
 import { SYSTEM_ACCOUNT_ID } from "../../src/database/system-account-db.js";
 
 // A DSN goes to the envelope sender. It is sent only when a signature we verified proves the
@@ -26,7 +26,7 @@ describe("isEnvelopeAuthenticated", () => {
   });
 });
 
-describe("shouldBounce", () => {
+describe("shouldBounceDSNFailureBeSentToEnvelopeSender", () => {
   const eligible = {
     status: "block_reject" as const,
     accountId: "acct-1",
@@ -36,30 +36,30 @@ describe("shouldBounce", () => {
   };
 
   it.each(["block_reject", "report_violation"] as const)("bounces a %s email from an authenticated envelope sender", (status) => {
-    expect(shouldBounce({ ...eligible, status })).toBe(true);
+    expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, status })).toBe(true);
   });
 
   // block_hidden exists precisely so the sender is not told; quarantine and active mail is not refused.
   it.each(["block_hidden", "quarantine_visible", "quarantine_hidden", "active"] as const)("never bounces a %s email", (status) => {
-    expect(shouldBounce({ ...eligible, status })).toBe(false);
+    expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, status })).toBe(false);
   });
 
   it("never bounces mail on the SYSTEM account, which only receives our own healthcheck", () => {
-    expect(shouldBounce({ ...eligible, accountId: SYSTEM_ACCOUNT_ID })).toBe(false);
+    expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, accountId: SYSTEM_ACCOUNT_ID })).toBe(false);
   });
 
   it.each([
     { label: "Auto-Submitted: auto-replied", headers: { "auto-submitted": "auto-replied" } },
     { label: "a null Return-Path", headers: { "return-path": "<>" } },
   ])("never bounces an automated message ($label), so two automated systems cannot answer each other forever", ({ headers }) => {
-    expect(shouldBounce({ ...eligible, headers })).toBe(false);
+    expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, headers })).toBe(false);
   });
 
   it("never bounces on a reprocess (force), because the original delivery already decided", () => {
-    expect(shouldBounce({ ...eligible, opts: { force: true } })).toBe(false);
+    expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, opts: { force: true } })).toBe(false);
   });
 
   it("never bounces when the envelope sender is not authenticated", () => {
-    expect(shouldBounce({ ...eligible, envelopeSender: "victim@bank.example" })).toBe(false);
+    expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, envelopeSender: "victim@bank.example" })).toBe(false);
   });
 });
