@@ -16,6 +16,9 @@ import {
   type ProviderFetchError,
   type ProviderSendError,
   type SendResult,
+  type BounceRequest,
+  type BounceResult,
+  type ProviderBounceError,
 } from "./provider-adapter.js";
 import type { EncryptionManager } from "../secrets/encryption-manager.js";
 import type { ExchangesDatabase } from "../database/exchanges-database.js";
@@ -566,6 +569,11 @@ export class ImapAdapter implements ProviderAdapter {
       return err({ kind: "provider_message_not_found" });
     }
     return ok(message);
+  }
+
+  /** The IMAP server delivered the message to the user's mailbox itself; there is no SMTP session of ours to refuse. */
+  bounceMessage(_req: BounceRequest): Promise<Result<BounceResult, ProviderBounceError>> {
+    return Promise.resolve(err({ kind: "provider_bounce_unsupported" }));
   }
 
   /**

@@ -340,3 +340,11 @@ describe("ImapAdapter.deactivate", () => {
     expect(mockClient.logout).not.toHaveBeenCalled();
   });
 });
+
+describe("ImapAdapter.bounceMessage", () => {
+  it("returns provider_bounce_unsupported without connecting, because an IMAP mailbox received the message on its own server", async () => {
+    const result = await createAdapter().bounceMessage({ providerMessageId: "msg-1", recipient: "user@example.com", bounceSender: "MAILER-DAEMON@example.com", status: "block_reject" });
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "provider_bounce_unsupported" });
+    expect(mockClient.connect).not.toHaveBeenCalled();
+  });
+});

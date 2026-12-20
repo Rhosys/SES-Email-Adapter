@@ -16,6 +16,7 @@ function makeNoopAdapters(): Record<EmxPlatform, ProviderAdapter> {
     deactivate: async () => ok(undefined) as never,
     fetchMessage: async () => ok({}) as never,
     sendMessage: async () => ok({}) as never,
+    bounceMessage: async () => ok({}) as never,
   });
   return Object.fromEntries(EMX_PLATFORMS.map((platform) => [platform, noop()])) as Record<EmxPlatform, ProviderAdapter>;
 }

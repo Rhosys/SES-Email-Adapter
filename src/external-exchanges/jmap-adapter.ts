@@ -15,6 +15,9 @@ import {
   type ProviderFetchError,
   type ProviderSendError,
   type SendResult,
+  type BounceRequest,
+  type BounceResult,
+  type ProviderBounceError,
 } from "./provider-adapter.js";
 import type { EncryptionManager } from "../secrets/encryption-manager.js";
 import type { ExchangesDatabase } from "../database/exchanges-database.js";
@@ -524,6 +527,11 @@ export class JmapAdapter implements ProviderAdapter {
 
     const rawMime = new Uint8Array(await mimeResponse.arrayBuffer());
     return ok({ rawMime, receivedAt: email.receivedAt });
+  }
+
+  /** The JMAP server delivered the message to the user's mailbox itself; there is no SMTP session of ours to refuse. */
+  bounceMessage(_req: BounceRequest): Promise<Result<BounceResult, ProviderBounceError>> {
+    return Promise.resolve(err({ kind: "provider_bounce_unsupported" }));
   }
 
   /**

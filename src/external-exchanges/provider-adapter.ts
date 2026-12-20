@@ -32,9 +32,28 @@ export type ProviderSendError =
   // Retrying the identical payload will fail identically.
   | { kind: "provider_send_rejected"; cause: unknown }
 
+export type ProviderBounceError =
+  // The source delivered the message without an SMTP session of ours to refuse (a connected mailbox).
+  | { kind: "provider_bounce_unsupported" }
+  | { kind: "provider_bounce_throttled"; cause: unknown }
+  // The provider refused to bounce this message (e.g. SES past its 24-hour window, or an id it never received).
+  | { kind: "provider_bounce_rejected"; cause: unknown }
+  | { kind: "provider_bounce_failed"; cause: unknown }
+
 // ---------------------------------------------------------------------------
 // Provider adapter result types
 // ---------------------------------------------------------------------------
+
+export interface BounceRequest {
+  providerMessageId: string
+  recipient: string
+  bounceSender: string
+  status: "block_reject" | "report_violation"
+}
+
+export interface BounceResult {
+  dsnMessageId: string
+}
 
 export interface ActivationResult {
   /** Opaque provider-issued cursor (Gmail historyId, Outlook deltaLink, JMAP queryState). */
@@ -81,7 +100,17 @@ export interface SendResult {
 // Provider adapter interface
 // ---------------------------------------------------------------------------
 
-export interface ProviderAdapter {
+/** What every inbound source (SES and each connected-mailbox platform) can do with a message it delivered to us. */
+export interface InboundExchangeAdapter {
+  /**
+   * Refuses the message with an RFC 3464 DSN to its envelope sender. A source that cannot bounce
+   * returns `provider_bounce_unsupported` — never an absent method.
+   */
+  bounceMessage(req: BounceRequest): Promise<Result<BounceResult, ProviderBounceError>>
+}
+
+/** A user-connected mailbox: the inbound capabilities plus the connection lifecycle and sending. */
+export interface ProviderAdapter extends InboundExchangeAdapter {
   /**
    * Verifies the mailbox is reachable and returns what the exchange record needs to store.
    *
