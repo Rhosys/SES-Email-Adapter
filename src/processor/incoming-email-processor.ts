@@ -5,7 +5,7 @@ import { generateId } from "../utils/id.js";
 import type { Logger } from "../logger.js";
 import type { Result } from "neverthrow";
 import type { IForwardingService } from "../forwarding/forwarding-service.js";
-import { ok, err, dbError, processorError, noAccountError, notFoundError } from "../errors.js";
+import { ok, err, dbError, processorError, noAccountError, notFoundError, errorMessage } from "../errors.js";
 import type { DbError, InvalidResponseError, NotFoundError, ProcessorError, NoAccountError, AuthressServiceError, ThreadIdCollisionError } from "../errors.js";
 import type { AccessService } from "../api/accountsApi.js";
 import type { EmailServiceError } from "../email/email-service.js";
@@ -773,7 +773,7 @@ export class IncomingEmailProcessor {
     // "test", or the account is new with no threads yet, or onboarding hasn't seen a test).
     const pongResult = await this.shouldPong(accountId, signal);
     if (pongResult.isErr()) {
-      this.logger.track("Failed to evaluate pong eligibility — skipping pong.", { code: "processor.side_effect.pong_eligibility_failed", accountId, signalId: signal.id, error: pongResult.error, receiveCount });
+      this.logger.track(`Failed to evaluate pong eligibility (${pongResult.error.kind}) — skipping pong: ${errorMessage(pongResult.error)}`, { code: "processor.side_effect.pong_eligibility_failed", accountId, signalId: signal.id, error: pongResult.error, receiveCount });
     }
     if (pongResult.isOk() && pongResult.value) {
       try {
