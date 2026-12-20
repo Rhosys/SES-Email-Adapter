@@ -343,13 +343,24 @@ describe("SesFeedbackProcessor — eventType vs notificationType resolution", ()
     expect(processingDb.suppressAddress).toHaveBeenCalledTimes(1);
   });
 
-  it("returns an error for a Bounce event with no `bounce` body, so the SQS handler redelivers it", async () => {
+  it("ERROR-logs and acknowledges a Bounce event with no `bounce` body, so it is never redelivered", async () => {
     const { bounce: _bounce, ...bounceWithoutBody } = sesBounceEvent();
 
     const result = await processor.processNotification(bounceWithoutBody);
 
-    expect(result.isErr()).toBe(true);
+    expect(result.isOk()).toBe(true);
     expect(processingDb.suppressAddress).not.toHaveBeenCalled();
+    expect(logger.calls).toContainEqual({ method: "error", message: expect.any(String), context: { code: "feedback.bounce_missing_body", feedback: bounceWithoutBody } });
+  });
+
+  it("ERROR-logs and acknowledges a Complaint event with no `complaint` body, so it is never redelivered", async () => {
+    const { complaint: _complaint, ...complaintWithoutBody } = sesComplaintEvent();
+
+    const result = await processor.processNotification(complaintWithoutBody);
+
+    expect(result.isOk()).toBe(true);
+    expect(processingDb.suppressAddress).not.toHaveBeenCalled();
+    expect(logger.calls).toContainEqual({ method: "error", message: expect.any(String), context: { code: "feedback.complaint_missing_body", feedback: complaintWithoutBody } });
   });
 
   it("suppresses the address for a Complaint carried in `eventType`", async () => {

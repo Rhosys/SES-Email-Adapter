@@ -1,6 +1,6 @@
 import type { SQSEvent } from "aws-lambda";
 import { DateTime } from "luxon";
-import type { AnySignal, SesBounceFeedback, SesFeedback, Signal, SuppressedAddress } from "../types/index.js";
+import type { AnySignal, SesBounce, SesBounceFeedback, SesComplaint, SesFeedback, Signal, SuppressedAddress } from "../types/index.js";
 import { SES_EVENT_TYPES, isSesFeedbackOfType, isEmailSignal } from "../types/index.js";
 import type { ProcessingDatabase } from "../database/processing-database.js";
 import type { AccountDatabase } from "../database/account-database.js";
@@ -129,9 +129,23 @@ export class SesFeedbackProcessor {
    * suppressed.
    */
   private async handleSentEmailFailedToBeDelivered(feedback: SesFeedback): Promise<Result<void, DbError>> {
-    if (isSesFeedbackOfType(feedback, "Bounce")) return this.processDSNBounceReportFromSES(feedback);
+    // The payload is cast from SNS at the boundary, so a body can be missing and an event type SES
+    // adds later can still arrive here. Neither heals on redelivery, so both are acknowledged.
+    if (isSesFeedbackOfType(feedback, "Bounce")) {
+      const bounce: SesBounce | undefined = feedback.bounce;
+      if (!bounce) {
+        this.logger.error("SES Bounce event has no bounce body, so there is no recipient to suppress. Acknowledging so it is not redelivered.", { code: "feedback.bounce_missing_body", feedback });
+        return ok(undefined);
+      }
+      return this.processDSNBounceReportFromSES(feedback);
+    }
 
     if (isSesFeedbackOfType(feedback, "Complaint")) {
+      const complaint: SesComplaint | undefined = feedback.complaint;
+      if (!complaint) {
+        this.logger.error("SES Complaint event has no complaint body, so there is no recipient to suppress. Acknowledging so it is not redelivered.", { code: "feedback.complaint_missing_body", feedback });
+        return ok(undefined);
+      }
       const suppressedAt = DateTime.utc().toISO()!;
 
       const sendType = this.describeSendType(feedback);
@@ -156,7 +170,6 @@ export class SesFeedbackProcessor {
       return ok(undefined);
     }
 
-    // The payload is cast from SNS at the boundary, so an event type SES adds later can still arrive here.
     const eventType: string | undefined = feedback.eventType ?? feedback.notificationType;
     if (eventType && (SES_EVENT_TYPES as readonly string[]).includes(eventType)) {
       // A known SES event type (Delivery, Send, Reject, Open, Click, RenderingFailure,
