@@ -17,8 +17,8 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 - **Connected-mailbox platform**: a member of `EMX_PLATFORMS` (unchanged: `gmail`, `outlook`, `imap`, `jmap`) — a user-connected mailbox with an `ExternalMailExchange` record.
 - **Verified_DKIM_Domains**: the `d=` domains of the message's `DKIM-Signature` headers whose signatures we verified cryptographically against DNS. Never read from any results header.
 - **Organizational domain**: the eTLD+1 of a domain (`getETLD1`).
-- **Bounce_Queue**: a new SQS queue dedicated to bounce requests.
-- **Bounce_Worker**: the SQS message handler that dispatches bounce requests to the exchange adapter.
+- **Report_DSN_Failure_Queue**: a new SQS queue dedicated to bounce requests.
+- **ReportDSNFailureToEnvelopeSenderWorker**: the SQS message handler that dispatches bounce requests to the exchange adapter.
 - **Bounce_Sender**: the `From` address of the DSN; must be an SES-verified identity.
 - **Bounceable_Status**: `block_reject` or `report_violation`.
 
@@ -95,22 +95,22 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 
 #### Acceptance Criteria
 
-1. Bounce requests SHALL go to a dedicated Bounce_Queue, not the shared `signals` queue.
-2. THE Bounce_Queue SHALL be consumed by the existing main Lambda alias via its own event source mapping; no new Lambda function SHALL be created.
-3. THE Bounce_Worker SHALL send at most one bounce per (accountId, recipient, sender organizational domain) per 24 hours, claimed by a conditional write before sending.
-4. THE Bounce_Worker SHALL NOT send when the bounce circuit breaker is open (account bounce rate above threshold — design §Open items 1).
-5. IF the adapter returns a retryable error, THEN THE Bounce_Worker SHALL release the claim and return an error so SQS redelivers.
+1. Bounce requests SHALL go to a dedicated Report_DSN_Failure_Queue, not the shared `signals` queue.
+2. THE Report_DSN_Failure_Queue SHALL be consumed by the existing main Lambda alias via its own event source mapping; no new Lambda function SHALL be created.
+3. THE ReportDSNFailureToEnvelopeSenderWorker SHALL send at most one bounce per (accountId, recipient, sender organizational domain) per 24 hours, claimed by a conditional write before sending.
+4. THE ReportDSNFailureToEnvelopeSenderWorker SHALL NOT send when the bounce circuit breaker is open (account bounce rate above threshold — design §Open items 1).
+5. IF the adapter returns a retryable error, THEN THE ReportDSNFailureToEnvelopeSenderWorker SHALL release the claim and return an error so SQS redelivers.
 
 ### Requirement 7: Failure handling and observability
 
 #### Acceptance Criteria
 
-1. THE Bounce_Worker SHALL NOT pre-check message age; the 24-hour `SendBounce` window SHALL be enforced by SES.
-2. WHEN SES rejects the bounce and the message was received more than 24 hours ago, THE Bounce_Worker SHALL emit TRACK `inbound_bounce.window_expired` and acknowledge.
-3. WHEN SES rejects the bounce for any other reason, THE Bounce_Worker SHALL emit WARN `inbound_bounce.rejected` and acknowledge.
-4. WHEN the adapter returns `provider_bounce_unsupported`, THE Bounce_Worker SHALL emit INFO `inbound_bounce.unsupported` and acknowledge.
-5. WHEN throttled, THE Bounce_Worker SHALL return an error so SQS redelivers.
-6. WHEN the cap is already claimed, THE Bounce_Worker SHALL emit INFO `inbound_bounce.capped` and acknowledge.
-7. WHEN the circuit breaker is open, THE Bounce_Worker SHALL emit TRACK `inbound_bounce.circuit_open` and acknowledge.
-8. WHEN sent, THE Bounce_Worker SHALL emit TRACK `inbound_bounce.sent` including the DSN `MessageId`.
+1. THE ReportDSNFailureToEnvelopeSenderWorker SHALL NOT pre-check message age; the 24-hour `SendBounce` window SHALL be enforced by SES.
+2. WHEN SES rejects the bounce and the message was received more than 24 hours ago, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.window_expired` and acknowledge.
+3. WHEN SES rejects the bounce for any other reason, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit WARN `report_dsn_failure_to_envelope_sender.rejected` and acknowledge.
+4. WHEN the adapter returns `provider_bounce_unsupported`, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit INFO `report_dsn_failure_to_envelope_sender.unsupported` and acknowledge.
+5. WHEN throttled, THE ReportDSNFailureToEnvelopeSenderWorker SHALL return an error so SQS redelivers.
+6. WHEN the cap is already claimed, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit INFO `report_dsn_failure_to_envelope_sender.capped` and acknowledge.
+7. WHEN the circuit breaker is open, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.circuit_open` and acknowledge.
+8. WHEN sent, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.sent` including the DSN `MessageId`.
 9. Every TRACK/WARN log SHALL carry the full payload, Bounce_Sender, and error in scope (030-LOG).

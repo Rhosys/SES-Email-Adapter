@@ -36,14 +36,14 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - _Requirements: 4.1_
 
 - [ ] 7. Enqueue
-  - [ ] 7.1 Add `"inbound_bounce"` to `SQS_MESSAGE_TYPES`; add `SignalQueue.sendToBounceQueue` (`BOUNCE_QUEUE_URL`)
+  - [ ] 7.1 Add `"report_dsn_failure_to_envelope_sender"` to `SQS_MESSAGE_TYPES`; add `SignalQueue.sendToReportDSNFailureQueue` (`REPORT_DSN_FAILURE_QUEUE_URL`)
   - [ ] 7.2 Call from `continueProcessingInboundSignal` when `shouldBounceDSNFailureBeSentToEnvelopeSender(signal.data.verifiedDkimDomains, ...)`; return `err` on enqueue failure
   - [ ] 7.3 Tests: each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue
   - _Requirements: 3.2, 3.3, 4.2, 4.3, 6.1_
 
 - [ ] 8. SES exchange
   - [ ] 8.1 Add pinned `@aws-sdk/client-ses`; implement `SesExchange.bounceMessage`
-  - [ ] 8.2 Construct `SesExchange` in `composite-root.ts` and inject it with the existing `emxAdapters` record into the Bounce_Worker
+  - [ ] 8.2 Construct `SesExchange` in `composite-root.ts` and inject it with the existing `emxAdapters` record into the ReportDSNFailureToEnvelopeSenderWorker
   - [ ] 8.3 Tests: error mapping
   - _Requirements: 1.3, 5.1, 5.3, 5.4_
 
@@ -53,16 +53,16 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - [ ] 9.3 Tests: claim/already_claimed/release; breaker open/closed/cached
   - _Requirements: 6.3, 6.4_
 
-- [ ] 10. Bounce_Worker
-  - [ ] 10.1 Implement `src/processor/inbound-bounce-worker.ts` per design §7, including `resolveBounceAdapter` (mirrors `resolveRoute`) and `resolveBounceSender`
-  - [ ] 10.2 Route `inbound_bounce` in `processSqsRecord` before the SNS fallback
+- [ ] 10. ReportDSNFailureToEnvelopeSenderWorker
+  - [ ] 10.1 Implement `src/processor/report-dsn-failure-to-envelope-sender-worker.ts` per design §7, including `resolveBounceAdapter` (mirrors `resolveRoute`) and `resolveBounceSender`
+  - [ ] 10.2 Route `report_dsn_failure_to_envelope_sender` in `processSqsRecord` before the SNS fallback
   - [ ] 10.3 Tests per design §Testing
   - _Requirements: 1.9, 5.2, 6.5, 7.1–7.9_
 
 - [ ] 11. Infrastructure
   - [ ] 11.1 `aws_sqs_queue.bounces` + `aws_lambda_event_source_mapping.bounces` (same alias, `maximum_concurrency = 2`)
   - [ ] 11.2 IAM: `ses:SendBounce`, `cloudwatch:GetMetricData`; bounces queue in `SQSSend` / `SQSConsume`
-  - [ ] 11.3 `BOUNCE_QUEUE_URL` env var
+  - [ ] 11.3 `REPORT_DSN_FAILURE_QUEUE_URL` env var
   - [ ] 11.4 Integration infra transform handles the new resources
   - _Requirements: 6.1, 6.2_
 

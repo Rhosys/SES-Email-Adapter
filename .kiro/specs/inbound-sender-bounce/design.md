@@ -11,7 +11,7 @@ EMX inbound ─────────────► signals queue ─► main
                                                              │ receipt-time block path → continueProcessingInboundSignal  
                                                              │ shouldBounceDSNFailureBeSentToEnvelopeSender(...)
                                                              ▼
-                                                bounce queue ─► main Lambda (own ESM) ─► Bounce_Worker
+                                     report-dsn-failure queue ─► main Lambda (own ESM) ─► ReportDSNFailureToEnvelopeSenderWorker
                                                                                           ├─ circuit breaker
                                                                                           ├─ 24h cap claim
                                                                                           └─ resolveBounceAdapter(alias) .bounceMessage
@@ -71,7 +71,7 @@ export type ProviderBounceError =
 
 Unsupported is a returned failure, never an absent method — the existing `provider-adapter.ts` convention ("never as an absent method").
 
-Adapter record: the existing `Record<EmxPlatform, ProviderAdapter>` (`composite-root.ts:211`), also injected into the Bounce_Worker. The Bounce_Worker receives `SesExchange` directly.
+Adapter record: the existing `Record<EmxPlatform, ProviderAdapter>` (`composite-root.ts:211`), also injected into the ReportDSNFailureToEnvelopeSenderWorker. The ReportDSNFailureToEnvelopeSenderWorker receives `SesExchange` directly.
 
 The adapter for a bounce is resolved the way `ReplySenderService.resolveRoute` (`reply-sender.ts:187`) already resolves the send route — from the recipient's alias, not from a field on the message:
 
@@ -186,11 +186,11 @@ export function shouldBounceDSNFailureBeSentToEnvelopeSender(input: {
 ```
 
 ### 6. Bounce request in `continueProcessingInboundSignal`
-`createSignal` stores `verifiedDkimDomains` on the signal. `continueProcessingInboundSignal` runs for a created signal and for one found on a redelivery: reputation → stats → (if `shouldBounceDSNFailureBeSentToEnvelopeSender` with `signal.data.verifiedDkimDomains`) `signalQueue.sendToBounceQueue(payload)`. The Spoof block stores no sender and never bounces.
+`createSignal` stores `verifiedDkimDomains` on the signal. `continueProcessingInboundSignal` runs for a created signal and for one found on a redelivery: reputation → stats → (if `shouldBounceDSNFailureBeSentToEnvelopeSender` with `signal.data.verifiedDkimDomains`) `signalQueue.sendToReportDSNFailureQueue(payload)`. The Spoof block stores no sender and never bounces.
 
 
 ```ts
-interface InboundBouncePayload {
+interface ReportDSNFailureToEnvelopeSenderPayload {
   accountId: string;
   providerMessageId: string;
   recipient: string;
@@ -200,18 +200,18 @@ interface InboundBouncePayload {
 }
 ```
 
-`SignalQueue.sendToBounceQueue` mirrors `sendToLongPoller`, reads `BOUNCE_QUEUE_URL`, `messageType: "inbound_bounce"` (added to `SQS_MESSAGE_TYPES`).
+`SignalQueue.sendToReportDSNFailureQueue` mirrors `sendToLongPoller`, reads `REPORT_DSN_FAILURE_QUEUE_URL`, `messageType: "report_dsn_failure_to_envelope_sender"` (added to `SQS_MESSAGE_TYPES`).
 
-### 7. Bounce_Worker — `src/processor/inbound-bounce-worker.ts`
+### 7. ReportDSNFailureToEnvelopeSenderWorker — `src/processor/report-dsn-failure-to-envelope-sender-worker.ts`
 
 ```ts
-async process(p: InboundBouncePayload): Promise<Result<void, unknown>> {
+async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, unknown>> {
   const breaker = await this.reputationGuard.isBounceSendingAllowed();
   if (breaker.isErr()) return err(breaker.error);
-  if (!breaker.value) { this.logger.track("Bounce suppressed — bounce-rate circuit breaker open.", { code: "inbound_bounce.circuit_open", payload: p }); return ok(undefined); }
+  if (!breaker.value) { this.logger.track("Bounce suppressed — bounce-rate circuit breaker open.", { code: "report_dsn_failure_to_envelope_sender.circuit_open", payload: p }); return ok(undefined); }
 
   const claim = await this.processingDb.claimBounceSlot(p.accountId, p.recipient, p.senderETLD1);
-  if (claim.isErr() && claim.error.kind === "already_claimed") { this.logger.info("Bounce skipped — already sent to this sender within 24h.", { code: "inbound_bounce.capped", payload: p }); return ok(undefined); }
+  if (claim.isErr() && claim.error.kind === "already_claimed") { this.logger.info("Bounce skipped — already sent to this sender within 24h.", { code: "report_dsn_failure_to_envelope_sender.capped", payload: p }); return ok(undefined); }
   if (claim.isErr()) return err(claim.error);
 
   const adapter = await this.resolveBounceAdapter(p.accountId, p.recipient);
@@ -221,18 +221,18 @@ async process(p: InboundBouncePayload): Promise<Result<void, unknown>> {
   if (bounceSender.isErr()) { await this.processingDb.releaseBounceSlot(p.accountId, p.recipient, p.senderETLD1); return err(bounceSender.error); }
 
   const result = await adapter.value.bounceMessage({ providerMessageId: p.providerMessageId, recipient: p.recipient, bounceSender: bounceSender.value, status: p.status });
-  if (result.isOk()) { this.logger.track("Bounce sent to authenticated envelope sender.", { code: "inbound_bounce.sent", payload: p, bounceSender: bounceSender.value, dsnMessageId: result.value.dsnMessageId }); return ok(undefined); }
+  if (result.isOk()) { this.logger.track("Bounce sent to authenticated envelope sender.", { code: "report_dsn_failure_to_envelope_sender.sent", payload: p, bounceSender: bounceSender.value, dsnMessageId: result.value.dsnMessageId }); return ok(undefined); }
 
   switch (result.error.kind) {
     case "provider_bounce_unsupported":
       await this.processingDb.releaseBounceSlot(p.accountId, p.recipient, p.senderETLD1);
-      this.logger.info("Bounce not supported by this exchange platform.", { code: "inbound_bounce.unsupported", payload: p });
+      this.logger.info("Bounce not supported by this exchange platform.", { code: "report_dsn_failure_to_envelope_sender.unsupported", payload: p });
       return ok(undefined);
     case "provider_bounce_rejected":
       if (DateTime.fromISO(p.receivedAt).plus({ hours: 24 }) < DateTime.utc()) {
-        this.logger.track(`Bounce not sent — SES bounce window expired: ${errorMessage(result.error.cause)}`, { code: "inbound_bounce.window_expired", payload: p, bounceSender: bounceSender.value, error: result.error });
+        this.logger.track(`Bounce not sent — SES bounce window expired: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.window_expired", payload: p, bounceSender: bounceSender.value, error: result.error });
       } else {
-        this.logger.warn(`Bounce rejected by SES: ${errorMessage(result.error.cause)}`, { code: "inbound_bounce.rejected", payload: p, bounceSender: bounceSender.value, error: result.error });
+        this.logger.warn(`Bounce rejected by SES: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.rejected", payload: p, bounceSender: bounceSender.value, error: result.error });
       }
       return ok(undefined);
     case "provider_bounce_throttled":
@@ -279,7 +279,7 @@ resource "aws_lambda_event_source_mapping" "bounces" {
 - `SESSend`: add `ses:SendBounce`.
 - New statement: `cloudwatch:GetMetricData`.
 - `SQSSend` / `SQSConsume`: add `aws_sqs_queue.bounces.arn`.
-- Main Lambda env: `BOUNCE_QUEUE_URL`.
+- Main Lambda env: `REPORT_DSN_FAILURE_QUEUE_URL`.
 - `tests-integration/infrastructure/transform-tf.ts`: handle the new queue and ESM.
 
 A second ESM on `signals` cannot be used: mappings on one queue compete for every message, and a mapping deletes messages that fail its filter criteria. `maximum_concurrency = 2` is the SQS ESM minimum; `SendBounce` is 1 TPS, and throttling is absorbed by SQS redelivery.
@@ -306,7 +306,7 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 - Processor — each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue; enqueue failure returns `err`.
 - `SesExchange` — error mapping (throttling, MessageRejected, other).
 - Connected-mailbox adapters — `bounceMessage` returns `provider_bounce_unsupported`.
-- Bounce_Worker — sent, capped, circuit open, unsupported (slot released), window_expired TRACK, rejected WARN, throttled/failed (slot released, `err`), Bounce_Sender selection.
-- `create-handler` — SES message carries `providerMessageId`, `envelopeSender`; `inbound_bounce` routed before the SNS fallback.
+- ReportDSNFailureToEnvelopeSenderWorker — sent, capped, circuit open, unsupported (slot released), window_expired TRACK, rejected WARN, throttled/failed (slot released, `err`), Bounce_Sender selection.
+- `create-handler` — SES message carries `providerMessageId`, `envelopeSender`; `report_dsn_failure_to_envelope_sender` routed before the SNS fallback.
 - Persistence — every inbound-email signal path (active, quarantine, each block path, Spoof block) persists `providerMessageId` and `envelopeSender`; `reprocessSignal` passes the stored values through.
 - `resolveBounceAdapter` — no alias, alias without `emxId`, missing exchange, inactive exchange → SES; active exchange → `adapters[emx.platform]`.
