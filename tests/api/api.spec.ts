@@ -1582,6 +1582,15 @@ describe("API", () => {
       );
     });
 
+    // The API request's invocation id (CF + API Gateway + Lambda request ids, set by create-handler)
+    // is the totalAliases stats key, so every HTTP request that creates an alias counts once.
+    it("counts totalAliases +1 keyed on the request's invocation id", async () => {
+      vi.mocked(accountDb.getDomain).mockResolvedValueOnce(ok(makeDomain({ domain: "mydomain.com" })));
+      vi.mocked(accountDb.createAlias).mockResolvedValueOnce(ok(makeAlias({ id: "me@mydomain.com" })));
+      await req(app, "POST", `${A}/aliases`, { body: { address: "me@mydomain.com" } });
+      expect(accountDb.incrementStatMetric).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "totalAliases", 1, "test-invocation-id");
+    });
+
     it("returns 422 when the address domain is not registered for the account", async () => {
       const res = await req(app, "POST", `${A}/aliases`, { body: { address: "me@unregistered.com" } });
       expect(res.status).toBe(422);
@@ -1682,6 +1691,11 @@ describe("API", () => {
       const res = await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
       expect(res.status).toBe(204);
       expect(accountDb.deleteAlias).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "me@mydomain.com");
+    });
+
+    it("counts totalAliases -1 keyed on the request's invocation id", async () => {
+      await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
+      expect(accountDb.incrementStatMetric).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "totalAliases", -1, "test-invocation-id");
     });
 
     it("records a deletion audit event", async () => {
