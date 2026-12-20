@@ -607,7 +607,7 @@ export class IncomingEmailProcessor {
    *   - resolves to nothing → suppress the dead address and TRACK with full context, then drop.
    *     Origin is unknowable without a match; promote to WARN if this becomes frequent.
    */
-  private async handleBounceReportForSendEmail(bounceInfo: BounceInfo, from: string, headers: Record<string, string>, accountId: string, compositeMailMessageId: string): Promise<Result<void, DbError>> {
+  private async processDSNBounceReportFromRecipientInboxProvider(bounceInfo: BounceInfo, from: string, headers: Record<string, string>, accountId: string, compositeMailMessageId: string): Promise<Result<void, DbError>> {
     const failedAddress = bounceInfo.originalRecipient ?? bounceInfo.finalRecipient;
     const isPermanent = isPermanentBounce(bounceInfo);
     const bouncedRecipients = failedAddress
@@ -1291,10 +1291,10 @@ export class IncomingEmailProcessor {
     const { parsed: sanitizedParsed } = sanitizeResult.value;
     const sanitizerAssets = sanitizedParsed.assets ?? [];
 
-    // 2a. External bounce/DSN detection — see handleExternalBounce for what this covers and why.
+    // 2a. External bounce/DSN detection — see processDSNBounceReportFromRecipientInboxProvider for what this covers and why.
     const bounceInfo = sanitizedParsed.bounce;
     if (bounceInfo) {
-      const bounceResult = await this.handleBounceReportForSendEmail(bounceInfo, sanitizedParsed.from.address, sanitizedParsed.headers, accountId, msg.compositeMailMessageId);
+      const bounceResult = await this.processDSNBounceReportFromRecipientInboxProvider(bounceInfo, sanitizedParsed.from.address, sanitizedParsed.headers, accountId, msg.compositeMailMessageId);
       if (bounceResult.isErr()) return err(bounceResult.error);
       // A detected bounce is always terminal here — it never falls through to classify/rules.
       // Reaching SR-04 (block all notices) with a notice/bounce would mean bounce handling leaked.

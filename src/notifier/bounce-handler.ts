@@ -1,5 +1,6 @@
 import { DateTime } from "luxon";
-import type { AnySignal, DeliverabilitySignalData, Signal, SuppressionReason } from "../types/index.js";
+import type { AnySignal, DeliverabilitySignalData, SesBounceFeedback, Signal, SuppressionReason } from "../types/index.js";
+import type { BounceInfo } from "../processor/content-sanitizer-client.js";
 import type { ProcessingDatabase } from "../database/processing-database.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import type { DbError, Result } from "../errors.js";
@@ -58,7 +59,7 @@ export interface HandleBounceParams {
   /** Caller-computed: disable forward rules targeting the bounced addresses (permanent forward bounces only). */
   disableForwardingRules: boolean;
   /** The raw channel payload (SES feedback event or DSN info) attached to logs and the suppression entry. */
-  feedback: unknown;
+  feedback: SesBounceFeedback | BounceInfo;
 }
 
 /**

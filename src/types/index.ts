@@ -1075,60 +1075,62 @@ export interface SuppressedAddress {
 export const SES_EVENT_TYPES = ["Bounce", "Complaint", "Delivery", "Send", "Reject", "Open", "Click", "RenderingFailure", "DeliveryDelay", "Subscription"] as const;
 export type SesEventType = (typeof SES_EVENT_TYPES)[number];
 
-export interface SesFeedback {
-  // SESv2 configuration-set event publishing (what this deployment uses — see
-  // aws_sesv2_configuration_set_event_destination) puts the discriminator in
-  // `eventType`. The older identity-level notification format (SetIdentityNotificationTopic)
-  // — and SES's own inbound-receiving notifications, which use "Received" — puts it in
-  // `notificationType` instead. Accept either so a message is recognised regardless of
-  // which SNS destination style produced it.
-  eventType?: SesEventType;
-  notificationType?: SesEventType;
-  bounce?: {
-    bounceType: "Permanent" | "Transient" | "Undetermined";
-    bounceSubType: string;
-    bouncedRecipients: Array<{ emailAddress: string; status?: string; action?: string; diagnosticCode?: string }>;
-    timestamp: string;
-    feedbackId?: string;
-    reportingMTA?: string;
-    remoteMtaIp?: string;
-  };
-  complaint?: {
-    complainedRecipients: Array<{ emailAddress: string }>;
-    complaintFeedbackType?: string;
-    complaintSubType?: string | null;
-    timestamp: string;
-    feedbackId?: string;
-    userAgent?: string;
-    arrivalDate?: string;
-  };
-  delivery?: {
-    timestamp: string;
-    processingTimeMillis?: number;
-    recipients: string[];
-    smtpResponse?: string;
-    reportingMTA?: string;
-    remoteMtaIp?: string;
-  };
-  mail: {
-    messageId: string;
-    source: string;
-    timestamp?: string;
-    sourceArn?: string;
-    sendingAccountId?: string;
-    tenant?: { tenantName: string; tenantId: string };
-    destination?: string[];
-    headersTruncated?: boolean;
-    headers?: Array<{ name: string; value: string }>;
-    commonHeaders?: { from?: string[]; to?: string[]; date?: string; messageId?: string; subject?: string };
-    // SES event publishing delivers every message tag as an ARRAY of values (e.g.
-    // `"X-Numaeel-SignalId": ["sgn-…"]`), never a bare string.
-    tags?: Record<string, string[]>;
-  };
+/**
+ * SESv2 configuration-set event publishing (what this deployment uses — see
+ * aws_sesv2_configuration_set_event_destination) puts the discriminator in `eventType`. The older
+ * identity-level notification format (SetIdentityNotificationTopic) puts it in `notificationType`
+ * instead. Exactly one of the two is present, so a message is recognised regardless of which SNS
+ * destination style produced it.
+ */
+export type SesFeedbackDiscriminator<T extends SesEventType> =
+  | { eventType: T; notificationType?: never }
+  | { notificationType: T; eventType?: never };
+
+export interface SesBounce {
+  bounceType: "Permanent" | "Transient" | "Undetermined";
+  bounceSubType: string;
+  bouncedRecipients: Array<{ emailAddress: string; status?: string; action?: string; diagnosticCode?: string }>;
+  timestamp: string;
+  feedbackId?: string;
+  reportingMTA?: string;
+  remoteMtaIp?: string;
 }
 
-export function resolveSesEventType(feedback: { eventType?: string; notificationType?: string }): string | undefined {
-  return feedback.eventType ?? feedback.notificationType;
+export interface SesComplaint {
+  complainedRecipients: Array<{ emailAddress: string }>;
+  complaintFeedbackType?: string;
+  complaintSubType?: string | null;
+  timestamp: string;
+  feedbackId?: string;
+  userAgent?: string;
+  arrivalDate?: string;
+}
+
+export type SesUnactionedEventType = Exclude<SesEventType, "Bounce" | "Complaint">;
+
+export type SesBounceFeedback = SesFeedbackDiscriminator<"Bounce"> & { bounce: SesBounce; mail: SesMail };
+export type SesComplaintFeedback = SesFeedbackDiscriminator<"Complaint"> & { complaint: SesComplaint; mail: SesMail };
+export type SesUnactionedFeedback = SesFeedbackDiscriminator<SesUnactionedEventType> & { mail: SesMail };
+export type SesFeedback = SesBounceFeedback | SesComplaintFeedback | SesUnactionedFeedback;
+
+export function isSesFeedbackOfType<T extends SesEventType>(feedback: SesFeedback, type: T): feedback is Extract<SesFeedback, SesFeedbackDiscriminator<T>> {
+  return (feedback.eventType ?? feedback.notificationType) === type;
+}
+
+export interface SesMail {
+  messageId: string;
+  source: string;
+  timestamp?: string;
+  sourceArn?: string;
+  sendingAccountId?: string;
+  tenant?: { tenantName: string; tenantId: string };
+  destination?: string[];
+  headersTruncated?: boolean;
+  headers?: Array<{ name: string; value: string }>;
+  commonHeaders?: { from?: string[]; to?: string[]; date?: string; messageId?: string; subject?: string };
+  // SES event publishing delivers every message tag as an ARRAY of values (e.g.
+  // `"X-Numaeel-SignalId": ["sgn-…"]`), never a bare string.
+  tags?: Record<string, string[]>;
 }
 
 // ---------------------------------------------------------------------------

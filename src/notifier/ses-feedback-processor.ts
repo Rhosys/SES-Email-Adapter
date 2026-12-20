@@ -1,7 +1,7 @@
 import type { SQSEvent } from "aws-lambda";
 import { DateTime } from "luxon";
-import type { AnySignal, SesFeedback, Signal, SuppressedAddress } from "../types/index.js";
-import { SES_EVENT_TYPES, resolveSesEventType, isEmailSignal } from "../types/index.js";
+import type { AnySignal, SesBounceFeedback, SesFeedback, Signal, SuppressedAddress } from "../types/index.js";
+import { SES_EVENT_TYPES, isSesFeedbackOfType, isEmailSignal } from "../types/index.js";
 import type { ProcessingDatabase } from "../database/processing-database.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import { ok, err, dbError } from "../errors.js";
@@ -57,7 +57,7 @@ export class SesFeedbackProcessor {
 
   async processNotification(notification: unknown): Promise<Result<void, DbError>> {
     try {
-      const result = await this.processFeedback(notification as SesFeedback);
+      const result = await this.handleSentEmailFailedToBeDelivered(notification as SesFeedback);
       return result;
     } catch (e) {
       return err(dbError(e));
@@ -75,7 +75,7 @@ export class SesFeedbackProcessor {
         continue;
       }
 
-      const result = await this.processFeedback(feedback);
+      const result = await this.handleSentEmailFailedToBeDelivered(feedback);
       if (result.isErr()) {
         this.logger.reportToDevTeam(`Failed to process SES bounce/complaint feedback. A database operation failed while suppressing the address or disabling forward rules. The suppression entry may be incomplete: ${result.error.message}`, { code: "feedback.process_failed", error: result.error });
       }
@@ -107,12 +107,12 @@ export class SesFeedbackProcessor {
     return { sendType: "unknown", systemResponsible: false };
   }
 
-  private logBounceDisposition(disposition: BounceDisposition, message: string, feedback: SesFeedback): void {
+  private logBounceDisposition(disposition: BounceDisposition, message: string, feedback: SesBounceFeedback): void {
     const context = {
       code: disposition.code,
       ...(disposition.levelThreshold !== undefined ? { levelThreshold: disposition.levelThreshold } : {}),
-      bounceType: feedback.bounce?.bounceType,
-      bounceSubType: feedback.bounce?.bounceSubType,
+      bounceType: feedback.bounce.bounceType,
+      bounceSubType: feedback.bounce.bounceSubType,
       feedback,
     };
     switch (disposition.logLevel) {
@@ -123,64 +123,15 @@ export class SesFeedbackProcessor {
     }
   }
 
-  private async processFeedback(feedback: SesFeedback): Promise<Result<void, DbError>> {
-    const type = resolveSesEventType(feedback);
+  /**
+   * Every SES feedback event about an email we sent. A bounce and a complaint are both treated as
+   * the email failing to be delivered: either way the recipient did not get it, and the address is
+   * suppressed.
+   */
+  private async handleSentEmailFailedToBeDelivered(feedback: SesFeedback): Promise<Result<void, DbError>> {
+    if (isSesFeedbackOfType(feedback, "Bounce")) return this.processDSNBounceReportFromSES(feedback);
 
-    if (type === "Bounce" && feedback.bounce) {
-      const isPermanent = feedback.bounce.bounceType === "Permanent";
-      const sendType = this.describeSendType(feedback);
-      const disposition = classifyBounce(feedback.bounce.bounceType, feedback.bounce.bounceSubType);
-      const bouncedRecipients = feedback.bounce.bouncedRecipients.map(r => {
-        const reason = disposition?.reasonFromSubType ? feedback.bounce!.bounceSubType : r.status;
-        return {
-          address: r.emailAddress,
-          bounceType: isPermanent ? "permanent" as const : "transient" as const,
-          ...(reason ? { reason } : {}),
-        };
-      });
-
-      const recipients = bouncedRecipients.map(r => r.address).join(", ") || "(none)";
-      const kind = `${feedback.bounce.bounceType}/${feedback.bounce.bounceSubType}`;
-      if (disposition) {
-        this.logBounceDisposition(disposition, `SES ${kind} bounce on a ${sendType.sendType} send — email from ${feedback.mail.source} (messageId ${feedback.mail.messageId}) bounced for ${recipients}. ${disposition.explanation}`, feedback);
-        if (!disposition.actionable) return ok(undefined);
-      } else if (sendType.systemResponsible) {
-        this.logger.error(`SES ${kind} bounce on a ${sendType.sendType} send — a system email we send (from ${feedback.mail.source}, messageId ${feedback.mail.messageId}) failed delivery to ${recipients}.`, { code: "feedback.system_bounce", feedback });
-      } else {
-        this.logger.reportToDevTeam(`SES ${kind} bounce on a ${sendType.sendType} send — email from ${feedback.mail.source} (messageId ${feedback.mail.messageId}) bounced for ${recipients}.`, { code: "feedback.bounce", feedback });
-      }
-
-      // Resolve the originating send from the tags we stamped. A user-composed email surfaces a
-      // deliverability signal; machine sends (healthcheck, forward, calendar-rsvp, …) only suppress.
-      const signalId = sesFeedbackTag(feedback, TAG_SIGNAL_ID);
-      const accountId = sesFeedbackTag(feedback, TAG_ACCOUNT_ID) ?? sesFeedbackTag(feedback, "accountId");
-      const tagThreadId = sesFeedbackTag(feedback, TAG_THREAD_ID);
-      let sentSignal: AnySignal | null = null;
-      if (signalId && accountId && tagThreadId) {
-        const sentSignalResult = await this.signalStore.getSignalById(accountId, signalId, tagThreadId);
-        if (sentSignalResult.isErr()) return err(sentSignalResult.error);
-        sentSignal = sentSignalResult.value;
-      }
-      const userSend = sentSignal && sentSignal.source === "user" && isEmailSignal(sentSignal) ? sentSignal : null;
-
-      // Revert the draft only when every recipient it was sent to permanently bounced — a partial
-      // bounce leaves the send intact. Computed here where the full recipient list is in hand.
-      const revertToDraft = isPermanent && userSend !== null && userSend.data.to.length > 0 &&
-        userSend.data.to.every(addr => bouncedRecipients.some(b => b.address.toLowerCase() === addr.address.toLowerCase() && b.bounceType === "permanent"));
-
-      return this.bounceHandler.handleBounce({
-        accountId: accountId ?? userSend?.accountId ?? "",
-        bouncedRecipients,
-        isPermanent,
-        sesMessageId: feedback.mail.messageId,
-        suppressionReason: isPermanent ? "hard_bounce" : "soft_bounce",
-        suppressRecipients: disposition?.suppressRecipients ?? true,
-        ...(userSend ? { linkedSend: { linkedSignalId: userSend.id, signalLookupId: userSend.signalLookupId, ...(tagThreadId || userSend.threadId ? { threadId: tagThreadId || userSend.threadId! } : {}) } } : {}),
-        revertToDraft,
-        disableForwardingRules: accountId !== undefined && sesFeedbackTag(feedback, TAG_TYPE) === "forward",
-        feedback,
-      });
-    } else if (type === "Complaint" && feedback.complaint) {
+    if (isSesFeedbackOfType(feedback, "Complaint")) {
       const suppressedAt = DateTime.utc().toISO()!;
 
       const sendType = this.describeSendType(feedback);
@@ -202,15 +153,75 @@ export class SesFeedbackProcessor {
         const suppressResult = await this.processingDb.suppressAddress(entry);
         if (suppressResult.isErr()) return err(suppressResult.error);
       }
-    } else if (type && (SES_EVENT_TYPES as readonly string[]).includes(type)) {
+      return ok(undefined);
+    }
+
+    // The payload is cast from SNS at the boundary, so an event type SES adds later can still arrive here.
+    const eventType: string | undefined = feedback.eventType ?? feedback.notificationType;
+    if (eventType && (SES_EVENT_TYPES as readonly string[]).includes(eventType)) {
       // A known SES event type (Delivery, Send, Reject, Open, Click, RenderingFailure,
       // DeliveryDelay, Subscription) that we don't act on today. Tracked rather than
       // silently dropped so it stays visible if it ever becomes unexpectedly frequent.
       this.logger.reportToDevTeam("SES feedback event received but not actioned by this processor.", { code: "feedback.unactioned_event_type", feedback });
+      return ok(undefined);
+    }
+    this.logger.error("SES feedback notification with an unrecognised eventType/notificationType — check the SNS subscription or event-destination configuration.", { code: "feedback.unknown_type", feedback });
+    return ok(undefined);
+  }
+
+  private async processDSNBounceReportFromSES(feedback: SesBounceFeedback): Promise<Result<void, DbError>> {
+    const isPermanent = feedback.bounce.bounceType === "Permanent";
+    const sendType = this.describeSendType(feedback);
+    const disposition = classifyBounce(feedback.bounce.bounceType, feedback.bounce.bounceSubType);
+    const bouncedRecipients = feedback.bounce.bouncedRecipients.map(r => {
+      const reason = disposition?.reasonFromSubType ? feedback.bounce.bounceSubType : r.status;
+      return {
+        address: r.emailAddress,
+        bounceType: isPermanent ? "permanent" as const : "transient" as const,
+        ...(reason ? { reason } : {}),
+      };
+    });
+
+    const recipients = bouncedRecipients.map(r => r.address).join(", ") || "(none)";
+    const kind = `${feedback.bounce.bounceType}/${feedback.bounce.bounceSubType}`;
+    if (disposition) {
+      this.logBounceDisposition(disposition, `SES ${kind} bounce on a ${sendType.sendType} send — email from ${feedback.mail.source} (messageId ${feedback.mail.messageId}) bounced for ${recipients}. ${disposition.explanation}`, feedback);
+      if (!disposition.actionable) return ok(undefined);
+    } else if (sendType.systemResponsible) {
+      this.logger.error(`SES ${kind} bounce on a ${sendType.sendType} send — a system email we send (from ${feedback.mail.source}, messageId ${feedback.mail.messageId}) failed delivery to ${recipients}.`, { code: "feedback.system_bounce", feedback });
     } else {
-      this.logger.error("SES feedback notification with an unrecognised eventType/notificationType — check the SNS subscription or event-destination configuration.", { code: "feedback.unknown_type", feedback });
+      this.logger.reportToDevTeam(`SES ${kind} bounce on a ${sendType.sendType} send — email from ${feedback.mail.source} (messageId ${feedback.mail.messageId}) bounced for ${recipients}.`, { code: "feedback.bounce", feedback });
     }
 
-    return ok(undefined);
+    // Resolve the originating send from the tags we stamped. A user-composed email surfaces a
+    // deliverability signal; machine sends (healthcheck, forward, calendar-rsvp, …) only suppress.
+    const signalId = sesFeedbackTag(feedback, TAG_SIGNAL_ID);
+    const accountId = sesFeedbackTag(feedback, TAG_ACCOUNT_ID) ?? sesFeedbackTag(feedback, "accountId");
+    const tagThreadId = sesFeedbackTag(feedback, TAG_THREAD_ID);
+    let sentSignal: AnySignal | null = null;
+    if (signalId && accountId && tagThreadId) {
+      const sentSignalResult = await this.signalStore.getSignalById(accountId, signalId, tagThreadId);
+      if (sentSignalResult.isErr()) return err(sentSignalResult.error);
+      sentSignal = sentSignalResult.value;
+    }
+    const userSend = sentSignal && sentSignal.source === "user" && isEmailSignal(sentSignal) ? sentSignal : null;
+
+    // Revert the draft only when every recipient it was sent to permanently bounced — a partial
+    // bounce leaves the send intact. Computed here where the full recipient list is in hand.
+    const revertToDraft = isPermanent && userSend !== null && userSend.data.to.length > 0 &&
+      userSend.data.to.every(addr => bouncedRecipients.some(b => b.address.toLowerCase() === addr.address.toLowerCase() && b.bounceType === "permanent"));
+
+    return this.bounceHandler.handleBounce({
+      accountId: accountId ?? userSend?.accountId ?? "",
+      bouncedRecipients,
+      isPermanent,
+      sesMessageId: feedback.mail.messageId,
+      suppressionReason: isPermanent ? "hard_bounce" : "soft_bounce",
+      suppressRecipients: disposition?.suppressRecipients ?? true,
+      ...(userSend ? { linkedSend: { linkedSignalId: userSend.id, signalLookupId: userSend.signalLookupId, ...(tagThreadId || userSend.threadId ? { threadId: tagThreadId || userSend.threadId! } : {}) } } : {}),
+      revertToDraft,
+      disableForwardingRules: accountId !== undefined && sesFeedbackTag(feedback, TAG_TYPE) === "forward",
+      feedback,
+    });
   }
 }
