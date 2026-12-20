@@ -343,6 +343,15 @@ describe("SesFeedbackProcessor — eventType vs notificationType resolution", ()
     expect(processingDb.suppressAddress).toHaveBeenCalledTimes(1);
   });
 
+  it("returns an error for a Bounce event with no `bounce` body, so the SQS handler redelivers it", async () => {
+    const { bounce: _bounce, ...bounceWithoutBody } = sesBounceEvent();
+
+    const result = await processor.processNotification(bounceWithoutBody);
+
+    expect(result.isErr()).toBe(true);
+    expect(processingDb.suppressAddress).not.toHaveBeenCalled();
+  });
+
   it("suppresses the address for a Complaint carried in `eventType`", async () => {
     const result = await processor.processNotification(sesComplaintEvent({ complainedRecipients: ["x@y.com"] }));
 
