@@ -333,7 +333,8 @@ export class AccountDatabase {
   }
 
   /** Deletes an alias along with every sender entry recorded for it. */
-  async deleteAlias(accountId: string, aliasAddress: string): Promise<Result<void, DbError>> {
+  /** Deletes the alias and its senders. Resolves true only for the call that removed the alias item. */
+  async deleteAlias(accountId: string, aliasAddress: string): Promise<Result<boolean, DbError>> {
     const { domain } = parseAddress(aliasAddress);
 
     const sendersResult = await this.listSenders(accountId, aliasAddress);
@@ -354,9 +355,11 @@ export class AccountDatabase {
       await dynamo.send(new DeleteCommand({
         TableName: ACCOUNTS_TABLE,
         Key: { pk: pk(accountId), sk: `ALIAS#${domain}#${aliasAddress}` },
+        ConditionExpression: "attribute_exists(pk)",
       }));
-      return ok(undefined);
+      return ok(true);
     } catch (e) {
+      if (e instanceof Error && e.name === "ConditionalCheckFailedException") return ok(false);
       return err(dbError(e));
     }
   }

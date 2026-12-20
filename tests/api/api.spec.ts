@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Thread, Signal, View, Label, Rule, Domain, DnsRecord, Account, Alias, ForwardingTarget, EmailTemplate, InboundEmailSignalData } from "../../src/types/index.js";
 import { createApp } from "../../src/api/app.js";
 import { makeAppDeps, rawEmailUrlStub } from "../helpers/app-deps.js";
@@ -1687,16 +1687,47 @@ describe("API", () => {
   });
 
   describe("DELETE /accounts/:accountId/aliases/:address", () => {
+    beforeEach(() => {
+      vi.mocked(accountDb.getAlias).mockResolvedValue(ok(makeAlias({ id: "me@mydomain.com", aliasAddress: "me@mydomain.com", domain: "mydomain.com", aliasName: "me" })));
+      vi.mocked(accountDb.deleteAlias).mockResolvedValue(ok(true));
+    });
+    afterEach(() => {
+      vi.mocked(accountDb.getAlias).mockResolvedValue(ok(null));
+      vi.mocked(accountDb.deleteAlias).mockResolvedValue(ok(true));
+    });
+
     it("deletes the alias and returns 204", async () => {
       const res = await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
       expect(res.status).toBe(204);
       expect(accountDb.deleteAlias).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "me@mydomain.com");
     });
 
-    it("deleting the same alias twice decrements totalAliases twice, because each request has its own invocation id and nothing checks the alias still existed", async () => {
-      await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
-      await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
-      expect(vi.mocked(accountDb.incrementStatMetric).mock.calls.filter(c => c[1] === "totalAliases" && c[2] === -1)).toHaveLength(2);
+    // DELETE is idempotent: an alias that is already gone was deleted by an earlier request, which
+    // already decremented totalAliases and wrote the audit event, so nothing is done again.
+    it("returns 204 for an alias that does not exist, without deleting, decrementing totalAliases or auditing", async () => {
+      vi.mocked(accountDb.getAlias).mockResolvedValue(ok(null));
+      const res = await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
+      expect(res.status).toBe(204);
+      expect(accountDb.deleteAlias).not.toHaveBeenCalled();
+      expect(accountDb.incrementStatMetric).not.toHaveBeenCalledWith(TEST_ACCOUNT_ID, "totalAliases", -1, expect.anything());
+      expect(auditDb.saveAuditEvent).not.toHaveBeenCalled();
+    });
+
+    // Two concurrent deletes both find the alias; the conditional delete lets only one remove it,
+    // so only that request decrements totalAliases and audits.
+    it("returns 204 without decrementing totalAliases or auditing when a concurrent request removed the alias first", async () => {
+      vi.mocked(accountDb.deleteAlias).mockResolvedValue(ok(false));
+      const res = await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
+      expect(res.status).toBe(204);
+      expect(accountDb.incrementStatMetric).not.toHaveBeenCalledWith(TEST_ACCOUNT_ID, "totalAliases", -1, expect.anything());
+      expect(auditDb.saveAuditEvent).not.toHaveBeenCalled();
+    });
+
+    it("returns 500 when reading the alias fails", async () => {
+      vi.mocked(accountDb.getAlias).mockResolvedValue(err(dbError("read down")));
+      const res = await req(app, "DELETE", `${A}/aliases/me%40mydomain.com`);
+      expect(res.status).toBe(500);
+      expect(accountDb.deleteAlias).not.toHaveBeenCalled();
     });
 
     it("counts totalAliases -1 keyed on the request's invocation id", async () => {
@@ -1848,6 +1879,7 @@ describe("API", () => {
 
     describe("DELETE /accounts/:accountId/aliases/:address — path param normalisation", () => {
       it("lowercases the address path param before deletion", async () => {
+        vi.mocked(accountDb.getAlias).mockResolvedValueOnce(ok(makeAlias()));
         const res = await req(app, "DELETE", `${A}/aliases/${encodeURIComponent("ME@MYDOMAIN.COM")}`);
         expect(res.status).toBe(204);
         expect(accountDb.deleteAlias).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "me@mydomain.com");

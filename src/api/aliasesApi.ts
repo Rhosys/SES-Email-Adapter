@@ -182,8 +182,18 @@ export class AliasesApi {
       const accountId = c.req.param("accountId")!;
       const address = decodeURIComponent(c.req.param("address")!).toLowerCase();
       logger.info("Deleting alias", { code: "api.aliases.delete", accountId, address });
+      const existingResult = await accountDb.getAlias(accountId, address);
+      if (existingResult.isErr()) { logger.error("Failed to read alias before deletion.", { code: "api.aliases.delete_read_failed", accountId, address, error: existingResult.error }); return err(c, 500, "Internal Server Error"); }
+      if (!existingResult.value) {
+        logger.info("Alias already deleted — nothing to do.", { code: "api.aliases.delete_absent", accountId, address });
+        return new Response(null, { status: 204 });
+      }
       const deleteResult = await accountDb.deleteAlias(accountId, address);
       if (deleteResult.isErr()) { logger.error("Failed to delete alias.", { code: "api.aliases.delete_failed", accountId, error: deleteResult.error }); return err(c, 500, "Internal Server Error"); }
+      if (!deleteResult.value) {
+        logger.info("Alias removed by a concurrent request — nothing to do.", { code: "api.aliases.delete_absent", accountId, address });
+        return new Response(null, { status: 204 });
+      }
       const statDecrResult = await accountDb.incrementStatMetric(accountId, "totalAliases", -1, logger.getInvocationId());
       if (statDecrResult.isErr()) { logger.warn("Failed to decrement totalAliases stat", { code: "api.aliases.stat_decr_failed", accountId, error: statDecrResult.error }); }
       const { userId } = c.get("auth");
