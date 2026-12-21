@@ -60,7 +60,7 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - [x] 10.3 `REPORT_DSN_FAILURE_QUEUE_URL` env var
   - _Requirements: 6.1, 6.2_
 
-- [ ] 11. Final checkpoint — `npm test` passes
+- [x] 11. Final checkpoint — `npm test` passes
 
 ## Follow-ups (after this spec is complete)
 
