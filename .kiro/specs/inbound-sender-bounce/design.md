@@ -207,31 +207,34 @@ async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, 
   const adapter = await this.resolveBounceAdapter(p.accountId, p.recipient);
   if (adapter.isErr()) return err(adapter.error);
 
-  const bounceSender = await this.resolveBounceSender(p.accountId, p.recipient);
-  if (bounceSender.isErr()) return err(bounceSender.error);
+  const bounceSender = `MAILER-DAEMON@${p.recipient.split("@")[1]}`;
+  const logContext = { payload: p, bounceSender };
 
-  const result = await adapter.value.reportDSNFailureToEnvelopeSender({ providerMessageId: p.providerMessageId, recipient: p.recipient, bounceSender: bounceSender.value, status: p.status });
-  if (result.isOk()) { this.logger.track("Bounce sent to authenticated envelope sender.", { code: "report_dsn_failure_to_envelope_sender.sent", payload: p, bounceSender: bounceSender.value, sesDeliveryConfirmationMessageId: result.value.sesDeliveryConfirmationMessageId }); return ok(undefined); }
+  const result = await adapter.value.reportDSNFailureToEnvelopeSender({ providerMessageId: p.providerMessageId, recipient: p.recipient, bounceSender, status: p.status });
+  if (result.isOk()) { this.logger.track("Bounce sent to authenticated envelope sender.", { code: "report_dsn_failure_to_envelope_sender.sent", ...logContext, sesDeliveryConfirmationMessageId: result.value.sesDeliveryConfirmationMessageId }); return ok(undefined); }
 
   switch (result.error.kind) {
     case "report_dsn_failure_unsupported":
-      this.logger.info("Bounce not supported by this exchange platform.", { code: "report_dsn_failure_to_envelope_sender.unsupported", payload: p });
+      this.logger.info("Bounce not supported by this exchange platform.", { code: "report_dsn_failure_to_envelope_sender.unsupported", ...logContext });
       return ok(undefined);
     case "report_dsn_failure_rejected":
       if (DateTime.fromISO(p.receivedAt).plus({ hours: 24 }) < DateTime.utc()) {
-        this.logger.track(`Bounce not sent — SES bounce window expired: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.window_expired", payload: p, bounceSender: bounceSender.value, error: result.error });
+        this.logger.track(`Bounce not sent — SES bounce window expired: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.window_expired", ...logContext, error: result.error });
       } else {
-        this.logger.warn(`Bounce rejected by SES: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.rejected", payload: p, bounceSender: bounceSender.value, error: result.error });
+        this.logger.track(`Bounce rejected by SES: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.rejected", ...logContext, error: result.error });
       }
       return ok(undefined);
     case "report_dsn_failure_throttled":
+      this.logger.track(`Bounce throttled by SES; SQS redelivers: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.throttled", ...logContext, error: result.error });
+      return err(result.error);
     case "report_dsn_failure_failed":
+      this.logger.track(`Bounce failed at SES; SQS redelivers: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.failed", ...logContext, error: result.error });
       return err(result.error);
   }
 }
 ```
 
-- `resolveBounceSender`: `getDomainByName(accountId, recipientDomain).senderSetupComplete` → `MAILER-DAEMON@{recipientDomain}`, else `MAILER-DAEMON@{MAIL_DOMAIN}` (same check as `reply-sender.ts:230`).
+- `bounceSender` is always `MAILER-DAEMON@{recipient domain}`, never the platform domain. SES requires it to be a verified identity; when the customer's domain is not verified for sending, SES rejects the call and the rejection is TRACKed as `rejected`.
 - Age is never a gate; it only labels an SES rejection.
 - No per-sender cap and no record of sent DSNs: `SendBounce` documents only a 1-per-second account rate and the 24-hour window, and no RFC limits DSNs per sender (RFC 3834's per-period limit covers personal/group responders and excludes DSNs, §1.1). An SQS redelivery after a successful send sends a duplicate DSN; that is accepted.
 
@@ -280,7 +283,7 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 - Processor — each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue; enqueue failure returns `err`.
 - `SesExchange` — error mapping (throttling, MessageRejected, other).
 - Connected-mailbox adapters — `reportDSNFailureToEnvelopeSender` returns `report_dsn_failure_unsupported`.
-- ReportDSNFailureToEnvelopeSenderWorker — sent, unsupported, window_expired TRACK, rejected WARN, throttled/failed (`err`), Bounce_Sender selection.
+- ReportDSNFailureToEnvelopeSenderWorker — sent, unsupported, window_expired TRACK, rejected TRACK, throttled/failed TRACK and `err`, Bounce_Sender is `MAILER-DAEMON@{recipient domain}`.
 - `create-handler` — SES message carries `providerMessageId`, `envelopeSender`; `report_dsn_failure_to_envelope_sender` routed before the SNS fallback.
 - Persistence — every inbound-email signal path (active, quarantine, each block path, Spoof block) persists `providerMessageId` and `envelopeSender`; `reprocessSignal` passes the stored values through.
 - `resolveBounceAdapter` — no alias, alias without `emxId`, missing exchange, inactive exchange → SES; active exchange → `adapters[emx.platform]`.

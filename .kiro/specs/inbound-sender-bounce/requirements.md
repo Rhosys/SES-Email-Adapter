@@ -85,7 +85,7 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 #### Acceptance Criteria
 
 1. `SesExchange.reportDSNFailureToEnvelopeSender` SHALL call SES v1 `SendBounce` with `OriginalMessageId = providerMessageId`.
-2. WHEN the recipient's domain is registered on the account with `senderSetupComplete = true`, THE Bounce_Sender SHALL be `MAILER-DAEMON@{recipient domain}`; OTHERWISE `MAILER-DAEMON@{MAIL_DOMAIN}`.
+2. THE Bounce_Sender SHALL be `MAILER-DAEMON@{recipient domain}`. It SHALL NOT fall back to the platform domain.
 3. THE DSN SHALL contain one `BouncedRecipientInfo` for the primary recipient with `RecipientDsnFields` `Action: failed`, `Status: 5.7.1`, `DiagnosticCode: smtp; 550 5.7.1 …`.
 4. THE `Explanation` SHALL differ by status: `block_reject` → refused by recipient; `report_violation` → reported as a policy violation.
 
@@ -105,8 +105,8 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 
 1. THE ReportDSNFailureToEnvelopeSenderWorker SHALL NOT pre-check message age; the 24-hour `SendBounce` window SHALL be enforced by SES.
 2. WHEN SES rejects the bounce and the message was received more than 24 hours ago, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.window_expired` and acknowledge.
-3. WHEN SES rejects the bounce for any other reason, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit WARN `report_dsn_failure_to_envelope_sender.rejected` and acknowledge.
+3. WHEN SES rejects the bounce for any other reason (including a recipient domain not verified for sending), THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.rejected` and acknowledge.
 4. WHEN the adapter returns `report_dsn_failure_unsupported`, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit INFO `report_dsn_failure_to_envelope_sender.unsupported` and acknowledge.
-5. WHEN throttled, THE ReportDSNFailureToEnvelopeSenderWorker SHALL return an error so SQS redelivers.
+5. WHEN SES throttles or otherwise fails the call, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.throttled` or `.failed` and return an error so SQS redelivers.
 6. WHEN sent, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.sent` including the DSN `MessageId`.
-7. Every TRACK/WARN log SHALL carry the full payload, Bounce_Sender, and error in scope (030-LOG).
+7. Every TRACK log SHALL carry the full payload, Bounce_Sender, and error in scope (030-LOG).

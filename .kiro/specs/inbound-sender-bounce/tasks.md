@@ -49,7 +49,7 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
 
 
 - [ ] 9. ReportDSNFailureToEnvelopeSenderWorker
-  - [ ] 9.1 Implement `src/processor/report-dsn-failure-to-envelope-sender-worker.ts` per design §7, including `resolveBounceAdapter` (mirrors `resolveRoute`) and `resolveBounceSender`
+  - [ ] 9.1 Implement `src/processor/report-dsn-failure-to-envelope-sender-worker.ts` per design §7, including `resolveBounceAdapter` (mirrors `resolveRoute`); Bounce_Sender is `MAILER-DAEMON@{recipient domain}`
   - [ ] 9.2 Route `report_dsn_failure_to_envelope_sender` in `processSqsRecord` before the SNS fallback
   - [ ] 9.3 Tests per design §Testing
   - _Requirements: 1.9, 5.2, 6.3, 7.1–7.7_
