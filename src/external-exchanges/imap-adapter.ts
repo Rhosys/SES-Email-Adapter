@@ -164,6 +164,11 @@ export class ImapConnection {
     } else {
       this.client = new ImapFlow({ ...options, doSTARTTLS: false });
     }
+
+    // imapflow emits "error" from a setImmediate after a failed login or dropped socket, outside any awaited call.
+    // An EventEmitter with no "error" listener throws, which crashes the Lambda process. The awaited call's own
+    // rejection (connect(), mailboxOpen(), ...) already carries the failure to the caller.
+    this.client.on("error", () => {});
   }
 
   async connect(): Promise<Result<void, ImapError>> {
@@ -252,18 +257,19 @@ export class ImapConnection {
     try {
       lock = await this.client.getMailboxLock("INBOX");
       return await new Promise<Result<"new_mail" | "timeout", ImapError>>((resolve) => {
-        const timer = setTimeout(() => {
-          this.client.removeAllListeners("exists");
-          lock!.release();
-          resolve(ok("timeout" as const));
-        }, timeoutMs);
-
-        this.client.on("exists", (_data: { path: string; count: number; prevCount: number }) => {
+        const settled: { finish?: (result: Result<"new_mail" | "timeout", ImapError>) => void } = {};
+        const onClientError = (e: unknown) => settled.finish!(err(imapErr(e)));
+        const timer = setTimeout(() => settled.finish!(ok("timeout" as const)), timeoutMs);
+        settled.finish = (result) => {
           clearTimeout(timer);
           this.client.removeAllListeners("exists");
+          this.client.off("error", onClientError);
           lock!.release();
-          resolve(ok("new_mail" as const));
-        });
+          resolve(result);
+        };
+
+        this.client.on("exists", (_data: { path: string; count: number; prevCount: number }) => settled.finish!(ok("new_mail" as const)));
+        this.client.on("error", onClientError);
       });
     } catch (e) {
       if (lock) lock.release();

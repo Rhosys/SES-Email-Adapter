@@ -12,6 +12,7 @@ const mockClient = {
   connect: vi.fn().mockResolvedValue(undefined),
   mailboxOpen: vi.fn().mockResolvedValue(mockMailbox),
   logout: vi.fn().mockResolvedValue(undefined),
+  on: vi.fn(),
   search: vi.fn().mockResolvedValue([]),
   fetchOne: vi.fn().mockResolvedValue(null),
   mailbox: mockMailbox,
