@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { isReplyTargetSafe } from "../../src/processor/reply-target-validator.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Signal } from "../../src/types/index.js";
 
 function makeSignal(overrides: { data?: Partial<Pick<Signal["data"], "from" | "replyTo">> } & Partial<Omit<Signal, "data">> = {}): Signal {
@@ -21,6 +22,7 @@ function makeSignal(overrides: { data?: Partial<Pick<Signal["data"], "from" | "r
       subject: "Test",
       attachments: [],
       headers: {},
+      ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "me@myalias.com",
       providerMessageId: "test-provider-msg",
       envelopeSender: "sender@example.com",

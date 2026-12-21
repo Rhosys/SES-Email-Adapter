@@ -66,9 +66,7 @@ describe("long email handling — tl;dr sec newsletter (~128 KB)", () => {
       const parser = new MailparserMimeParser();
       const parsed = await parser.parse(RAW);
 
-      // mailparser serializes structured headers (list-unsubscribe) as JSON objects
-      // so we check for a simpler custom header that remains a plain string
-      expect(parsed.headers["x-beehiiv-type"]).toBe("newsletter");
+      expect(parsed.headers["x-beehiiv-type"]).toEqual(["newsletter"]);
       expect(parsed.headers["x-list-id"]).toBeDefined();
     });
 
@@ -110,7 +108,7 @@ describe("long email handling — tl;dr sec newsletter (~128 KB)", () => {
         to: parsed.to.map((a) => a.address),
         subject: parsed.subject,
         body,
-        headers: parsed.headers,
+        headers: parsed.headerFields.contentLanguage ? { "content-language": parsed.headerFields.contentLanguage } : {},
         receivedAt: "2026-07-02T19:25:30Z",
         allowedLabels: [],
         labelInstructions: {},

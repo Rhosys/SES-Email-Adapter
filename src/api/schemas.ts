@@ -343,7 +343,7 @@ export const InboundEmailSignalData = z.object({
   body: z.string().optional(),
   bodyHeight: z.number().int().positive().optional().describe("Estimated rendered height of `body` in CSS pixels. A heuristic hint for sizing the display frame; clients should treat it as a suggestion and apply their own minimum."),
   attachments: z.array(Attachment),
-  headers: z.record(z.string(), z.string()),
+  headers: z.record(z.string(), z.array(z.string())).describe("Every header line of the email, by lowercased name, values in the order they appear (topmost first)."),
   recipientAddress: z.string(),
   workflow: Workflow,
   workflowData: WorkflowData.optional(),

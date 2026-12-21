@@ -524,6 +524,11 @@ export interface EmailHeaderFields {
   hopCount: number | null;
 }
 
+export const NO_EMAIL_HEADER_FIELDS: EmailHeaderFields = {
+  messageId: null, inReplyTo: null, references: null, returnPath: null, autoSubmitted: null,
+  listUnsubscribe: null, listUnsubscribePost: null, forwardedTo: null, contentLanguage: null, hopCount: null,
+};
+
 // ---------------------------------------------------------------------------
 // Shared fields across inbound and outbound email signals
 // ---------------------------------------------------------------------------
@@ -543,7 +548,8 @@ interface EmailSignalDataBase {
   subject: string;
   sentAt?: string;
   attachments: Attachment[];
-  headers: Record<string, string>;
+  /** Every header line, name lowercased, values in the order they appear (topmost first). */
+  headers: Record<string, string[]>;
   // Envelope recipient — the address that actually received this email
   recipientAddress: string;
   tags: string[];
@@ -556,7 +562,7 @@ interface EmailSignalDataBase {
 // ---------------------------------------------------------------------------
 // Inbound email signal (source: "email") — no textBody, htmlBody stored with truncation guard
 // ---------------------------------------------------------------------------
-export interface InboundEmailSignalData extends EmailSignalDataBase {
+export interface InboundEmailSignalData extends EmailSignalDataBase, EmailHeaderFields {
   workflow: Workflow;
   workflowData: WorkflowData;
   /** Classifier-extracted organization really behind the email (not the delivering platform). Feeds the thread-matching veto. */

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import { mock } from "vitest-mock-extended";
 import type { Notifier } from "../../src/notifier/types.js";
 import { ok } from "neverthrow";
@@ -79,7 +80,7 @@ function makeContentSanitizer(fromAddress = "sender@external.com"): ContentSanit
         textBody: "Pipeline validation email.",
         htmlBody: "<p>Pipeline validation email.</p>",
         attachments: [],
-        headers: { "authentication-results": "spf=pass dkim=pass" },
+        headers: { "authentication-results": ["spf=pass dkim=pass"] }, headerFields: NO_EMAIL_HEADER_FIELDS,
         sentAt: "2025-07-01T06:00:00Z",
       },
       urlMapping: {},

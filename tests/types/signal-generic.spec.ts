@@ -19,6 +19,7 @@ import type {
   AutoSendBlockedData,
   SignalType,
 } from "../../src/types/index.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import { ThreadDatabase } from "../../src/database/thread-database.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 
@@ -196,7 +197,9 @@ describe("Property 3: DynamoDB round-trip fidelity", () => {
           cc: [],
           subject: "Hello",
           attachments: [],
-          headers: { "message-id": "<abc@example.com>" },
+          headers: { "message-id": ["<abc@example.com>"] },
+          ...NO_EMAIL_HEADER_FIELDS,
+          messageId: "<abc@example.com>",
           recipientAddress: "me@mydomain.com",
           providerMessageId: "test-provider-msg",
           envelopeSender: "sender@example.com",
@@ -332,6 +335,7 @@ describe("Property 4: Type parameter default", () => {
         subject: "Hello",
         attachments: [],
         headers: {},
+        ...NO_EMAIL_HEADER_FIELDS,
         recipientAddress: "me@example.com",
         providerMessageId: "test-provider-msg",
         envelopeSender: "sender@example.com",

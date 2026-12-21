@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { toApiSignal as toApiSignalResult } from "../../src/api/signal-transforms.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { AnySignal, Signal, InboundEmailSignalData, Attachment } from "../../src/types/index.js";
 import type { Signal as ApiSignal, InboundEmailSignalData as ApiInboundEmailSignalData, Attachment as ApiAttachment } from "../../src/api/schemas.js";
 
@@ -30,6 +31,7 @@ function makeInboundSignal(overrides: { data?: Partial<Signal<InboundEmailSignal
       subject: "Test email",
       attachments: [],
       headers: {},
+      ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "user@example.com",
       providerMessageId: "test-provider-msg",
       envelopeSender: "sender@example.com",

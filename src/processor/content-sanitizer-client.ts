@@ -4,6 +4,7 @@ import type { DbError, Result } from "../errors.js";
 import type { S3RetentionTag } from "./retention.js";
 import type { Logger } from "../logger.js";
 import type { PresignedPost, UploadField } from "../s3-object-storage.js";
+import type { EmailHeaderFields } from "../types/index.js";
 
 // ---------------------------------------------------------------------------
 // Types (mirror the Content Sanitizer Lambda's request/response)
@@ -92,7 +93,8 @@ export interface ContentSanitizeResponse {
     htmlBody?: string;
     htmlBodyHeight?: number;
     attachments: AttachmentRef[];
-    headers: Record<string, string>;
+    headers: Record<string, string[]>;
+    headerFields: EmailHeaderFields;
     sentAt?: string;
     assets?: ExtractedAsset[];
     links?: ExtractedLink[];

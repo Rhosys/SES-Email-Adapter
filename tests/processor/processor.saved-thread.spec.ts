@@ -1,3 +1,4 @@
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { IForwardingService } from "../../src/forwarding/forwarding-service.js";
 import { mock } from "vitest-mock-extended";
 import type { Notifier } from "../../src/notifier/types.js";
@@ -93,9 +94,11 @@ describe("Saved threads: signals joining a pinned thread are pinned too", () => 
 
   /** Content sanitizer returning headers with in-reply-to */
   function makeContentSanitizer(opts?: { inReplyTo?: string | null }): ContentSanitizerClient {
-    const headers: Record<string, string> = { "authentication-results": "spf=pass dkim=pass" };
+    const headers: Record<string, string[]> = { "authentication-results": ["spf=pass dkim=pass"] };
+    let inReplyTo: string | null = null;
     if (opts?.inReplyTo !== null) {
-      headers["in-reply-to"] = opts?.inReplyTo ?? "<parent-msg@example.com>";
+      inReplyTo = opts?.inReplyTo ?? "<parent-msg@example.com>";
+      headers["in-reply-to"] = [inReplyTo];
     }
     return {
       invoke: vi.fn().mockReturnValue(Promise.resolve(ok({
@@ -109,6 +112,7 @@ describe("Saved threads: signals joining a pinned thread are pinned too", () => 
           htmlBody: "<p>Hello world</p>",
           attachments: [],
           headers,
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, inReplyTo },
           sentAt: "2024-01-15T09:00:00Z",
         },
         urlMapping: {},

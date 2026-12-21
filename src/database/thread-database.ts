@@ -8,6 +8,7 @@ import type { ListThreadsParams } from "../api/app.js";
 import type { Thread, Signal, AnySignal, OutboundEmailSignalData, Page, PageParams, ThreadStatus, ThreadUrgency, Workflow } from "../types/index.js";
 import type { CalendarEventData, CalendarMeetingData, CalendarRsvpData, CalendarRsvpResponse } from "../types/calendar.js";
 import { isCalendarMeetingSignal, isCalendarRsvpSignal } from "../types/calendar.js";
+import { NO_EMAIL_HEADER_FIELDS, isEmailSignal, isInboundEmailSignalData } from "../types/index.js";
 import { calendarEventSortKey, rsvpSortKey } from "../processor/calendar/signal-lookup.js";
 import { generateId } from "../utils/id.js";
 import { retentionTtl } from "../retention.js";
@@ -144,9 +145,18 @@ function hasRecentSignal(thread: Thread): boolean {
 // hydrateSignal — defaults fields that may be absent on legacy DDB items
 // ---------------------------------------------------------------------------
 
-/** Rows written before `threadId` was always set omit the attribute; they read as `threadId: null`. */
-function hydrateSignal<T extends { labels?: unknown; threadId?: string | null }>(item: T): T {
-  return { ...item, labels: item.labels ?? [], threadId: item.threadId ?? null };
+/**
+ * Rows written before `threadId` was always set omit the attribute; they read as `threadId: null`.
+ * Email signals stored before every header occurrence was kept hold one string per header and no
+ * header fields; those read as one-item lists and null header fields.
+ */
+function hydrateSignal<T extends AnySignal>(item: T): T {
+  const signal = { ...item, labels: item.labels ?? [], threadId: item.threadId ?? null };
+  if (!isEmailSignal(signal)) return signal;
+  const storedHeaders: Record<string, string | string[]> = signal.data.headers ?? {};
+  const headers = Object.fromEntries(Object.entries(storedHeaders).map(([name, value]) => [name, typeof value === "string" ? [value] : value]));
+  const data = isInboundEmailSignalData(signal.data) ? { ...NO_EMAIL_HEADER_FIELDS, ...signal.data, headers } : { ...signal.data, headers };
+  return { ...signal, data } as T;
 }
 
 // ---------------------------------------------------------------------------

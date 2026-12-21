@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { ok, err, dbError } from "../../src/errors.js";
 import type { Result } from "../../src/errors.js";
 import type { Logger } from "../../src/logger.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Thread, ThreadUrgency, Signal } from "../../src/types/index.js";
 import type { DeviceStore } from "../../src/notifier/device-store.js";
 import type { Deliverer, Device, DeviceType, DeliveryError, NotificationPayload, PushPriority } from "../../src/notifier/types.js";
@@ -83,6 +84,7 @@ const signal: Signal = {
     subject: "Your order has shipped",
     attachments: [],
     headers: {},
+    ...NO_EMAIL_HEADER_FIELDS,
     recipientAddress: "me@mydomain.com",
     providerMessageId: "test-provider-msg",
     envelopeSender: "sender@example.com",

@@ -1,4 +1,4 @@
-import type { EmailAddress, Attachment, InlineImageRef } from "../types/index.js";
+import type { EmailAddress, Attachment, EmailHeaderFields, InlineImageRef } from "../types/index.js";
 import type { DbError, Result } from "../errors.js";
 
 export interface ParsedMime {
@@ -12,7 +12,8 @@ export interface ParsedMime {
   /** Estimated rendered height (px) of htmlBody, computed by the content sanitizer. */
   htmlBodyHeight?: number;
   attachments: Attachment[];
-  headers: Record<string, string>;
+  headers: Record<string, string[]>;
+  headerFields: EmailHeaderFields;
   sentAt?: string;
   inlineImages?: InlineImageRef[];
 }

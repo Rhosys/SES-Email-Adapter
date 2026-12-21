@@ -177,7 +177,7 @@ describe("DraftSendWorker", () => {
         .mockResolvedValueOnce(ok(makeSignal({ data: { linkedSignalId: "USR#linked-001" } })))
         .mockResolvedValueOnce(ok(makeSignal({
           id: "USR#linked-001",
-          data: { headers: { "message-id": "<abc123@mail.example.com>" } },
+          data: { headers: { "message-id": ["<abc123@mail.example.com>"] }, messageId: "<abc123@mail.example.com>" },
         })));
 
       const result = await worker.process(PAYLOAD);
@@ -209,7 +209,7 @@ describe("DraftSendWorker", () => {
       const localWorker = new DraftSendWorker(threadDb, replySender, makeContentStore(), logger);
       vi.mocked(threadDb.getSignalById)
         .mockResolvedValueOnce(ok(makeSignal({ data: { linkedSignalId: "USR#linked-001" } })))
-        .mockResolvedValueOnce(ok(makeSignal({ id: "USR#linked-001", data: { headers: {} } })));
+        .mockResolvedValueOnce(ok(makeSignal({ id: "USR#linked-001", data: { headers: {}, messageId: null } })));
 
       const result = await localWorker.process(PAYLOAD);
 

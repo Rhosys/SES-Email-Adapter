@@ -18,6 +18,7 @@ import type { UserCodeExecutorClient } from "../../src/processor/user-code-clien
 import type { SignalClassifier, ClassificationOutput } from "../../src/classifier/classifier.js";
 import type { EmbeddingGenerator, EmbeddingResult } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Thread, Rule, Signal, Alias, AccountFilteringConfig, InboundEmailSignalData } from "../../src/types/index.js";
 import { dbError } from "../../src/errors.js";
 import type { EmailService } from "../../src/email/email-service.js";
@@ -55,7 +56,7 @@ vi.mock("../../src/embedding/cluster-registry.js", () => {
 const TEST_ACCOUNT_ID = "acct-001";
 const REPROCESS_DATA: InboundEmailSignalData = {
   s3Key: "emails/msg-reprocess", recipientAddress: "user@example.com", receivedAt: "2024-01-15T10:00:00Z",
-  summary: "", actions: [], from: { address: "sender@example.com" }, to: [], cc: [], subject: "", attachments: [], headers: {}, tags: [],
+  summary: "", actions: [], from: { address: "sender@example.com" }, to: [], cc: [], subject: "", attachments: [], headers: {}, ...NO_EMAIL_HEADER_FIELDS, tags: [],
   workflow: "conversation", workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false },
   providerMessageId: "msg-reprocess", envelopeSender: "sender@example.com", verifiedDkimDomains: [],
 };
@@ -122,7 +123,8 @@ function makeContentSanitizer(): ContentSanitizerClient {
         textBody: "Hello world",
         htmlBody: "<p>Hello world</p>",
         attachments: [],
-        headers: { "authentication-results": "spf=pass dkim=pass" },
+        headers: { "authentication-results": ["spf=pass dkim=pass"] },
+        headerFields: NO_EMAIL_HEADER_FIELDS,
         sentAt: "2024-01-15T09:00:00Z",
       },
       urlMapping: {},
@@ -1772,6 +1774,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Your message wasn't delivered.",
           attachments: [],
           headers: {},
+          headerFields: NO_EMAIL_HEADER_FIELDS,
           verifiedDkimDomains: [],
           bounce: {
             action: "failed",
@@ -1822,6 +1825,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Hi there",
           attachments: [],
           headers: {},
+          headerFields: NO_EMAIL_HEADER_FIELDS,
           verifiedDkimDomains: [],
         },
         urlMapping: {},
@@ -1845,6 +1849,7 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Your message wasn't delivered.",
           attachments: [],
           headers: {},
+          headerFields: NO_EMAIL_HEADER_FIELDS,
           verifiedDkimDomains: [],
           bounce,
         },
@@ -1895,7 +1900,8 @@ describe("IncomingEmailProcessor", () => {
           subject: "Delivery Status Notification (Failure)",
           textBody: "Your message wasn't delivered.",
           attachments: [],
-          headers: { "in-reply-to": `<${referencedMsgId}>` },
+          headers: { "in-reply-to": [`<${referencedMsgId}>`] },
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, inReplyTo: `<${referencedMsgId}>` },
           verifiedDkimDomains: [],
           bounce: { action: "failed", status: "4.2.2", originalRecipient: "organizer@organizer.com" },
         },
@@ -2065,7 +2071,8 @@ describe("IncomingEmailProcessor", () => {
           subject: "Forwarded email",
           textBody: "Hello",
           attachments: [],
-          headers: { "x-forwarded-to": "john@gmail.com" },
+          headers: { "x-forwarded-to": ["john@gmail.com"] },
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, forwardedTo: "john@gmail.com" },
           verifiedDkimDomains: [],
         },
         urlMapping: {},
@@ -2087,7 +2094,8 @@ describe("IncomingEmailProcessor", () => {
           subject: "Forwarded email",
           textBody: "Hello",
           attachments: [],
-          headers: { "x-original-to": "<alice@example.com>" },
+          headers: { "x-original-to": ["<alice@example.com>"] },
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, forwardedTo: "<alice@example.com>" },
           verifiedDkimDomains: [],
         },
         urlMapping: {},
@@ -2109,7 +2117,8 @@ describe("IncomingEmailProcessor", () => {
           subject: "Forwarded email",
           textBody: "Hello",
           attachments: [],
-          headers: { "resent-to": "Bob Smith <bob@example.com>" },
+          headers: { "resent-to": ["Bob Smith <bob@example.com>"] },
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, forwardedTo: "Bob Smith <bob@example.com>" },
           verifiedDkimDomains: [],
         },
         urlMapping: {},
@@ -2132,9 +2141,10 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Hello",
           attachments: [],
           headers: {
-            "x-forwarded-to": "primary@gmail.com",
-            "x-original-to": "secondary@gmail.com",
+            "x-forwarded-to": ["primary@gmail.com"],
+            "x-original-to": ["secondary@gmail.com"],
           },
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, forwardedTo: "primary@gmail.com" },
           verifiedDkimDomains: [],
         },
         urlMapping: {},
@@ -2157,7 +2167,8 @@ describe("IncomingEmailProcessor", () => {
           subject: "Regular email",
           textBody: "Hello",
           attachments: [],
-          headers: { "authentication-results": "spf=pass" },
+          headers: { "authentication-results": ["spf=pass"] },
+          headerFields: NO_EMAIL_HEADER_FIELDS,
           verifiedDkimDomains: [],
         },
         urlMapping: {},
@@ -2172,23 +2183,23 @@ describe("IncomingEmailProcessor", () => {
 
   describe("extractForwardedAddress", () => {
     it("returns null when no forwarding headers present", () => {
-      expect(extractForwardedAddress({ "content-type": "text/plain" })).toBeNull();
+      expect(extractForwardedAddress(null)).toBeNull();
     });
 
     it("returns bare address from X-Forwarded-To", () => {
-      expect(extractForwardedAddress({ "x-forwarded-to": "john@gmail.com" })).toBe("john@gmail.com");
+      expect(extractForwardedAddress("john@gmail.com")).toBe("john@gmail.com");
     });
 
     it("returns address from angle-bracket form", () => {
-      expect(extractForwardedAddress({ "x-original-to": "<alice@example.com>" })).toBe("alice@example.com");
+      expect(extractForwardedAddress("<alice@example.com>")).toBe("alice@example.com");
     });
 
     it("returns address from display-name form", () => {
-      expect(extractForwardedAddress({ "resent-to": "Bob Smith <bob@example.com>" })).toBe("bob@example.com");
+      expect(extractForwardedAddress("Bob Smith <bob@example.com>")).toBe("bob@example.com");
     });
 
     it("is case-insensitive for header names", () => {
-      expect(extractForwardedAddress({ "X-Forwarded-To": "carol@example.com" })).toBe("carol@example.com");
+      expect(extractForwardedAddress("carol@example.com")).toBe("carol@example.com");
     });
   });
 });

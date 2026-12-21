@@ -14,6 +14,7 @@ import type { AccountDatabase } from "../../src/database/account-database.js";
 import type { UserCodeExecutorClient } from "../../src/processor/user-code-client.js";
 import { userCodeError } from "../../src/processor/user-code-client.js";
 import type { ContentSanitizerClient } from "../../src/processor/content-sanitizer-client.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Signal, Thread, Alias, EmailTemplate, OutboundEmailSignalData } from "../../src/types/index.js";
 import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
@@ -60,6 +61,7 @@ function makeSignal(overrides: Partial<Signal> = {}): Signal {
       textBody: "Hello world",
       attachments: [],
       headers: {},
+      ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "user@example.com",
       providerMessageId: "test-provider-msg",
       envelopeSender: "sender@example.com",

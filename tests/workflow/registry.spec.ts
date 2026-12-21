@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { ok, err } from "../../src/errors.js";
 import type { DbError } from "../../src/errors.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Signal, Thread } from "../../src/types/index.js";
 import type { WorkflowHandler } from "../../src/workflow/types.js";
 import { HandlerRegistry } from "../../src/workflow/registry.js";
@@ -27,6 +28,7 @@ const stubSignal: Signal = {
     subject: "Test signal",
     attachments: [],
     headers: {},
+    ...NO_EMAIL_HEADER_FIELDS,
     recipientAddress: "me@mydomain.com",
     providerMessageId: "test-provider-msg",
     envelopeSender: "sender@example.com",

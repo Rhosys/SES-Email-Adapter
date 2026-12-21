@@ -4,6 +4,7 @@ import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import type { RuleAnnotationStore } from "../../src/processor/rule-evaluator.js";
 import type { UserCodeExecutorClient } from "../../src/processor/user-code-client.js";
 import { userCodeError } from "../../src/processor/user-code-client.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Rule, Signal, Thread, InboundEmailSignalData } from "../../src/types/index.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
 
@@ -29,7 +30,8 @@ function makeSignal(overrides: Partial<Omit<Signal, "data">> & { data?: Partial<
       subject: "Test email",
       htmlBody: "<p>Hello world</p>",
       attachments: [],
-      headers: { "x-custom": "value" },
+      headers: { "x-custom": ["value"] },
+      ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "user@example.com",
       workflow: "conversation",
       workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false },
@@ -264,7 +266,7 @@ describe("JS rule context — Property 2: context preparation produces exactly t
       data: {
         s3Key: "emails/msg.eml",
         embeddings: { "model-v1": [0.1, 0.2] },
-        headers: { "x-custom": "value" },
+        headers: { "x-custom": ["value"] },
       },
     });
     const thread = makeThread({ labels: ["important", "billing"], urgency: "high" });

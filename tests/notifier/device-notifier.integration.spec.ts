@@ -14,6 +14,7 @@ import type { ContentSanitizerClient } from "../../src/processor/content-sanitiz
 import type { SignalClassifier } from "../../src/classifier/classifier.js";
 import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Signal, Thread, Alias, ThreadUrgency } from "../../src/types/index.js";
 import type { EmailService } from "../../src/email/email-service.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
@@ -97,7 +98,8 @@ function makeContentSanitizer(): ContentSanitizerClient {
         textBody: "Hello",
         htmlBody: "<p>Hello</p>",
         attachments: [],
-        headers: { "authentication-results": "spf=pass dkim=pass" },
+        headers: { "authentication-results": ["spf=pass dkim=pass"] },
+        headerFields: NO_EMAIL_HEADER_FIELDS,
         sentAt: "2024-01-15T09:00:00Z",
       },
       urlMapping: {},
@@ -171,6 +173,7 @@ function makeSignal(overrides: Partial<Signal> = {}): Signal {
       textBody: "Hello",
       attachments: [],
       headers: {},
+      ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "user@example.com",
       providerMessageId: "test-provider-msg",
       envelopeSender: "sender@example.com",

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import { ok, err } from "neverthrow";
 import type { Thread, Signal, Alias, InboundEmailSignalData } from "../../src/types/index.js";
 import { createApp } from "../../src/api/app.js";
@@ -145,7 +146,7 @@ function makeQuarantinedSignal(overrides: Partial<Omit<Signal, "data">> & { data
 function makeParsedMime(overrides: Record<string, unknown> = {}) {
   return {
     from: { address: SENDER, name: "Sender" }, to: [{ address: ALIAS }], cc: [], subject: "Test email",
-    textBody: "Hello", htmlBody: "<p>Hello</p>", attachments: [], headers: { "authentication-results": "spf=pass dkim=pass" },
+    textBody: "Hello", htmlBody: "<p>Hello</p>", attachments: [], headers: { "authentication-results": ["spf=pass dkim=pass"] }, headerFields: NO_EMAIL_HEADER_FIELDS,
     sentAt: "2024-01-15T09:00:00Z", ...overrides,
   };
 }

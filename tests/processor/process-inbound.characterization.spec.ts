@@ -24,7 +24,7 @@ import type { CalendarForwarder } from "../../src/processor/calendar/calendar-fo
 import type { SchedulerClient } from "../../src/scheduler/scheduler-client.js";
 import type { EmailContentStore, ContentStore } from "../../src/content-store.js";
 import type { AccessService } from "../../src/api/accountsApi.js";
-import type { Account, Alias, AliasSender, Domain, Label, Rule, RuleAction, Signal, Thread, InboundEmailSignalData, Resource, UnknownSenderPolicy, SenderPolicy, CalendarMeetingData } from "../../src/types/index.js";
+import type { Account, Alias, AliasSender, Domain, EmailHeaderFields, Label, Rule, RuleAction, Signal, Thread, InboundEmailSignalData, Resource, UnknownSenderPolicy, SenderPolicy, CalendarMeetingData } from "../../src/types/index.js";
 import { deriveThreadIdFromSignalId } from "../../src/utils/id.js";
 import { buildCalendarSignalLookupId } from "../../src/processor/calendar/signal-lookup.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
@@ -177,6 +177,7 @@ function makeSavedSignal(overrides: Partial<Signal<InboundEmailSignalData>> = {}
       subject: "Saved subject",
       attachments: [],
       headers: {},
+      ...NO_HEADER_FIELDS,
       recipientAddress: RECIPIENT,
       tags: [],
       s3Key: S3_KEY,
@@ -193,6 +194,11 @@ function makeSavedSignal(overrides: Partial<Signal<InboundEmailSignalData>> = {}
 
 type SanitizedParsed = ContentSanitizeResponse["parsed"];
 
+const NO_HEADER_FIELDS: EmailHeaderFields = {
+  messageId: null, inReplyTo: null, references: null, returnPath: null, autoSubmitted: null,
+  listUnsubscribe: null, listUnsubscribePost: null, forwardedTo: null, contentLanguage: null, hopCount: null,
+};
+
 function makeParsed(overrides: Partial<SanitizedParsed> = {}): SanitizedParsed {
   return {
     from: { address: SENDER, name: "Sender" },
@@ -202,7 +208,8 @@ function makeParsed(overrides: Partial<SanitizedParsed> = {}): SanitizedParsed {
     textBody: "Hello world",
     htmlBody: "<p>Hello world</p>",
     attachments: [],
-    headers: { "message-id": "<origin-001@sender.org>" },
+    headers: { "message-id": ["<origin-001@sender.org>"] },
+    headerFields: { ...NO_HEADER_FIELDS, messageId: "<origin-001@sender.org>" },
     verifiedDkimDomains: [],
     ...overrides,
   };
@@ -919,13 +926,13 @@ describe("processInbound — account, alias invariant, and sanitizer", () => {
 describe("processInbound — inbound DSN", () => {
   const BOUNCE = { action: "failed", status: "5.1.1", finalRecipient: "dead@remote.org" };
 
-  function withBounce(h: Harness, headers: Record<string, string>, bounce: Record<string, string> = BOUNCE): void {
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers, bounce }) }));
+  function withBounce(h: Harness, mail: { headers?: Record<string, string[]>; headerFields?: Partial<EmailHeaderFields> }, bounce: Record<string, string> = BOUNCE): void {
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: mail.headers ?? {}, headerFields: { ...NO_HEADER_FIELDS, ...mail.headerFields }, bounce }) }));
   }
 
   it("resolving to our calendar RSVP: suppresses the address and drops without saving any signal", async () => {
     const h = makeHarness();
-    withBounce(h, { "in-reply-to": "<out-001@eu-central-1.amazonses.com>" });
+    withBounce(h, { headers: { "in-reply-to": ["<out-001@eu-central-1.amazonses.com>"] }, headerFields: { inReplyTo: "<out-001@eu-central-1.amazonses.com>" } });
     h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-cal", signalLookupId: "cal-1", threadId: "thr-1", accountId: ACCOUNT_ID, status: "active", source: "signal", type: "calendar_event" }));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
@@ -938,7 +945,7 @@ describe("processInbound — inbound DSN", () => {
 
   it("resolving to a user-composed send: suppresses and saves a deliverability signal", async () => {
     const h = makeHarness();
-    withBounce(h, { "in-reply-to": "<out-002@eu-central-1.amazonses.com>" });
+    withBounce(h, { headers: { "in-reply-to": ["<out-002@eu-central-1.amazonses.com>"] }, headerFields: { inReplyTo: "<out-002@eu-central-1.amazonses.com>" } });
     h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-sent", signalLookupId: "sgn-sent", threadId: "thr-2", accountId: ACCOUNT_ID, status: "sent", source: "user", type: "email" }));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
@@ -951,7 +958,7 @@ describe("processInbound — inbound DSN", () => {
 
   it("resolving to nothing: suppresses, tracks unmatched, and drops", async () => {
     const h = makeHarness();
-    withBounce(h, { references: "<a@x> <out-003@eu-central-1.amazonses.com>" });
+    withBounce(h, { headers: { references: ["<a@x> <out-003@eu-central-1.amazonses.com>"] }, headerFields: { references: ["<a@x>", "<out-003@eu-central-1.amazonses.com>"] } });
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     expect(h.threadDb.findSignalByEmailMessageId).toHaveBeenCalledWith(`ACCT#${ACCOUNT_ID}#MSGID#out-003@eu-central-1.amazonses.com`);
@@ -986,7 +993,7 @@ describe("processInbound — inbound DSN", () => {
 
   it("returns the GSI3 lookup error", async () => {
     const h = makeHarness();
-    withBounce(h, { "in-reply-to": "<out-004@eu-central-1.amazonses.com>" });
+    withBounce(h, { headers: { "in-reply-to": ["<out-004@eu-central-1.amazonses.com>"] }, headerFields: { inReplyTo: "<out-004@eu-central-1.amazonses.com>" } });
     h.threadDb.findSignalByEmailMessageId.mockResolvedValue(err(dbError("gsi3 down")));
     const result = await run(h);
     expect(result.isErr()).toBe(true);
@@ -1053,7 +1060,8 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
       htmlBody: '<p>Hi</p><a href="https://sender.org/unsubscribe">unsubscribe</a>',
       replyTo: { address: "replies@sender.org" },
       sentAt: "2026-01-01T09:00:00.000Z",
-      headers: { "message-id": "<origin-001@sender.org>", "list-unsubscribe": "<https://sender.org/unsubscribe>" },
+      headers: { "message-id": ["<origin-001@sender.org>"], "list-unsubscribe": ["<https://sender.org/unsubscribe>"] },
+      headerFields: { ...NO_HEADER_FIELDS, messageId: "<origin-001@sender.org>", listUnsubscribe: "<https://sender.org/unsubscribe>" },
     }) }));
     h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_hidden")));
 
@@ -1072,7 +1080,7 @@ describe("processInbound — explicit sender policy (pre-classify)", () => {
 
   it("omits gsi3pk on the blocked signal when the message has no Message-ID header", async () => {
     const h = makeHarness();
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: {} }) }));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: {}, headerFields: NO_HEADER_FIELDS }) }));
     h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_reject")));
     await run(h);
     expect(onlySavedEmailSignal(h).gsi3pk).toBeUndefined();
@@ -1191,6 +1199,26 @@ describe("processInbound — every inbound email signal stores providerMessageId
     expect(stored(h).verifiedDkimDomains).toEqual(["sender.org"]);
   });
 
+  it.each([
+    { label: "an active email", setup: (_h: Harness) => undefined },
+    { label: "an email quarantined by the alias policy", setup: (h: Harness) => h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" }))) },
+    { label: "an email blocked by the sender's own policy", setup: (h: Harness) => h.accountDb.getSender.mockResolvedValue(ok(makeSender("block_reject"))) },
+  ])("$label stores every header line and the sanitizer's header fields", async ({ setup }) => {
+    const h = makeHarness();
+    const headers = { received: ["from a.example", "from b.example"], "return-path": ["<bounces@em.sender.org>"] };
+    const headerFields = { ...NO_HEADER_FIELDS, returnPath: "<bounces@em.sender.org>", contentLanguage: "de" };
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers, headerFields }) }));
+    setup(h);
+    await run(h);
+    expect(stored(h)).toMatchObject({ headers, ...headerFields });
+  });
+
+  it("a DKIM/DMARC spoof block stores no headers and every header field as null", async () => {
+    const h = makeHarness();
+    await run(h, makeMessage({ dkimVerdict: "FAIL" }));
+    expect(stored(h)).toMatchObject({ headers: {}, ...NO_HEADER_FIELDS });
+  });
+
   it("a DKIM/DMARC spoof block, which never reaches the sanitizer, stores no verified domains", async () => {
     const h = makeHarness();
     await run(h, makeMessage({ dkimVerdict: "FAIL" }));
@@ -1260,6 +1288,18 @@ describe("processInbound — reports the DSN failure to an authenticated envelop
     expect(h.signalQueue.sendToReportDSNFailureQueue).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { label: "a null Return-Path", headerFields: { ...NO_HEADER_FIELDS, returnPath: "<>" } },
+    { label: "an Auto-Submitted header", headerFields: { ...NO_HEADER_FIELDS, autoSubmitted: "auto-replied" } },
+  ])("a refused email with $label is automated mail and enqueues nothing", async ({ headerFields }) => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ verifiedDkimDomains: ALIGNED_DKIM_DOMAINS, headerFields }) }));
+    useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]);
+    await run(h);
+    expect(onlySavedEmailSignal(h).status).toBe("block_reject");
+    expect(h.signalQueue.sendToReportDSNFailureQueue).not.toHaveBeenCalled();
+  });
+
   it("a refused email whose envelope sender no verified DKIM signature covers enqueues nothing", async () => {
     const h = makeHarness();
     useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]);
@@ -1284,11 +1324,13 @@ describe("processInbound — reports the DSN failure to an authenticated envelop
 
 describe("processInbound — blocked-sender auto-unsubscribe", () => {
   const UNSUB_URL = "https://list.sender.org/unsub?u=1";
-  const ONE_CLICK_HEADERS = { "message-id": "<origin-001@sender.org>", "list-unsubscribe": `<${UNSUB_URL}>`, "list-unsubscribe-post": "List-Unsubscribe=One-Click" };
+  const ONE_CLICK_HEADERS = { "message-id": ["<origin-001@sender.org>"], "list-unsubscribe": [`<${UNSUB_URL}>`], "list-unsubscribe-post": ["List-Unsubscribe=One-Click"] };
+  const ONE_CLICK_HEADER_FIELDS: EmailHeaderFields = { ...NO_HEADER_FIELDS, messageId: "<origin-001@sender.org>", listUnsubscribe: `<${UNSUB_URL}>`, listUnsubscribePost: "List-Unsubscribe=One-Click" };
+  const ONE_CLICK = { headers: ONE_CLICK_HEADERS, headerFields: ONE_CLICK_HEADER_FIELDS };
 
-  function setup(sender: Partial<AliasSender> & { policy: SenderPolicy }, headers: Record<string, string> = ONE_CLICK_HEADERS): Harness {
+  function setup(sender: Partial<AliasSender> & { policy: SenderPolicy }, mail: { headers: Record<string, string[]>; headerFields: EmailHeaderFields } = ONE_CLICK): Harness {
     const h = makeHarness();
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers }) }));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed(mail) }));
     h.accountDb.getSender.mockResolvedValue(ok({ ...makeSender(sender.policy), ...sender }));
     h.accountDb.markSenderUnsubscribe.mockResolvedValue(ok(undefined));
     vi.mocked(sendOneClickUnsubscribe).mockReset().mockResolvedValue(ok(undefined));
@@ -1330,11 +1372,11 @@ describe("processInbound — blocked-sender auto-unsubscribe", () => {
   });
 
   it.each([
-    { label: "website List-Unsubscribe (no List-Unsubscribe-Post)", headers: { "list-unsubscribe": `<${UNSUB_URL}>` } },
-    { label: "mailto List-Unsubscribe", headers: { "list-unsubscribe": "<mailto:unsub@sender.org>", "list-unsubscribe-post": "List-Unsubscribe=One-Click" } },
-    { label: "no List-Unsubscribe header", headers: {} },
-  ])("ignores $label", async ({ headers }) => {
-    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP }, headers);
+    { label: "website List-Unsubscribe (no List-Unsubscribe-Post)", headers: { "list-unsubscribe": [`<${UNSUB_URL}>`] }, headerFields: { ...NO_HEADER_FIELDS, listUnsubscribe: `<${UNSUB_URL}>` } },
+    { label: "mailto List-Unsubscribe", headers: { "list-unsubscribe": ["<mailto:unsub@sender.org>"], "list-unsubscribe-post": ["List-Unsubscribe=One-Click"] }, headerFields: { ...NO_HEADER_FIELDS, listUnsubscribe: "<mailto:unsub@sender.org>", listUnsubscribePost: "List-Unsubscribe=One-Click" } },
+    { label: "no List-Unsubscribe header", headers: {}, headerFields: NO_HEADER_FIELDS },
+  ])("ignores $label", async ({ headers, headerFields }) => {
+    const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP }, { headers, headerFields });
     await run(h);
     expect(sendOneClickUnsubscribe).not.toHaveBeenCalled();
     expect(h.accountDb.markSenderUnsubscribe).not.toHaveBeenCalled();
@@ -1372,7 +1414,7 @@ describe("processInbound — blocked-sender auto-unsubscribe", () => {
   // one-click unsubscribe to a sender the user already blocked, so simplicity wins over guarding it.
   it("re-runs on a redelivery of a saved blocked signal, reading the sender record and the stored headers", async () => {
     const h = setup({ policy: "block_reject", unsubscribeSeenAt: TIMESTAMP });
-    const saved: Signal<InboundEmailSignalData> = { ...makeSavedSignal({ status: "block_reject" }), threadId: null, data: { ...makeSavedSignal().data, headers: ONE_CLICK_HEADERS } };
+    const saved: Signal<InboundEmailSignalData> = { ...makeSavedSignal({ status: "block_reject" }), threadId: null, data: { ...makeSavedSignal().data, ...ONE_CLICK_HEADER_FIELDS, headers: ONE_CLICK_HEADERS } };
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok(saved));
     expect((await run(h, makeMessage(), 2)).isOk()).toBe(true);
     expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
@@ -1411,7 +1453,8 @@ describe("processInbound — classification", () => {
   it("passes only relevant headers plus the <html lang> as x-html-lang", async () => {
     const h = makeHarness();
     h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({
-      headers: { "content-language": "de", "x-mailer": "spam-cannon", "message-id": "<m@x>" },
+      headers: { "content-language": ["de"], "x-mailer": ["spam-cannon"], "message-id": ["<m@x>"] },
+      headerFields: { ...NO_HEADER_FIELDS, contentLanguage: "de", messageId: "<m@x>" },
       htmlBody: `<html lang="de-CH"><body><p>Hallo</p></body></html>`,
     }) }));
     await run(h);
@@ -1590,7 +1633,7 @@ describe("processInbound — thread matching", () => {
 
   it("matches by In-Reply-To through GSI3 and the referenced signal's thread", async () => {
     const h = makeHarness();
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-1@remote.org> <other@remote.org>" } }) }));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": ["<parent-1@remote.org> <other@remote.org>"] }, headerFields: { ...NO_HEADER_FIELDS, inReplyTo: "<parent-1@remote.org> <other@remote.org>" } }) }));
     h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-parent", signalLookupId: "ses-parent", threadId: "thr-irt", accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" }));
     h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-irt" })));
     await run(h);
@@ -1601,14 +1644,14 @@ describe("processInbound — thread matching", () => {
 
   it("skips the In-Reply-To lookup when the header has no <msg-id>", async () => {
     const h = makeHarness();
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "garbage" } }) }));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": ["garbage"] }, headerFields: { ...NO_HEADER_FIELDS, inReplyTo: "garbage" } }) }));
     await run(h);
     expect(h.threadDb.findSignalByEmailMessageId).not.toHaveBeenCalled();
   });
 
   it("treats a referenced signal with no thread as an In-Reply-To miss", async () => {
     const h = makeHarness();
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-2@remote.org>" } }) }));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": ["<parent-2@remote.org>"] }, headerFields: { ...NO_HEADER_FIELDS, inReplyTo: "<parent-2@remote.org>" } }) }));
     h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-q", signalLookupId: "ses-q", threadId: null, accountId: ACCOUNT_ID, status: "quarantine_visible", source: "email", type: "email" }));
     await run(h);
     expect(h.threadDb.getThread).not.toHaveBeenCalled();
@@ -1620,7 +1663,7 @@ describe("processInbound — thread matching", () => {
     { label: "thread fetch error", code: "processor.in_reply_to.thread_fetch_error", gsi3Fails: false },
   ])("warns and treats an In-Reply-To $label as a miss", async ({ code, gsi3Fails }) => {
     const h = makeHarness();
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-3@remote.org>" } }) }));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": ["<parent-3@remote.org>"] }, headerFields: { ...NO_HEADER_FIELDS, inReplyTo: "<parent-3@remote.org>" } }) }));
     if (gsi3Fails) {
       h.threadDb.findSignalByEmailMessageId.mockResolvedValue(err(dbError("gsi3 down")));
     } else {
@@ -1661,7 +1704,7 @@ describe("processInbound — thread matching", () => {
   ])("selects by tier priority: $label", async ({ gk, irt, sim, expected }) => {
     const h = makeHarness();
     h.classifier.classify.mockResolvedValue(ok(notice()));
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-4@remote.org>" } }) }));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": ["<parent-4@remote.org>"] }, headerFields: { ...NO_HEADER_FIELDS, inReplyTo: "<parent-4@remote.org>" } }) }));
     h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(gk ? makeThread({ id: gk }) : null));
     h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok(irt ? { id: "sgn-p", signalLookupId: "ses-p", threadId: irt, accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" } : null));
     if (irt) h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: irt })));
@@ -1673,7 +1716,7 @@ describe("processInbound — thread matching", () => {
   it("does not track a discrepancy when In-Reply-To wins, even if the other tiers disagree with it", async () => {
     const h = makeHarness();
     h.classifier.classify.mockResolvedValue(ok(notice()));
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": "<parent-5@remote.org>" } }) }));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { "in-reply-to": ["<parent-5@remote.org>"] }, headerFields: { ...NO_HEADER_FIELDS, inReplyTo: "<parent-5@remote.org>" } }) }));
     h.threadDb.findThreadByGroupingKey.mockResolvedValue(ok(makeThread({ id: "thr-a" })));
     h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-p", signalLookupId: "ses-p", threadId: "thr-b", accountId: ACCOUNT_ID, status: "active", source: "email", type: "email" }));
     h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-b" })));
@@ -1737,7 +1780,7 @@ describe("processInbound — thread labels", () => {
     { header: "resent-to", value: "orig@forward.org, other@x.org" },
   ])("labels a forwarded message original:<address> from $header", async ({ header, value }) => {
     const h = makeHarness();
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { [header]: value } }) }));
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ headers: { [header.toLowerCase()]: [value] }, headerFields: { ...NO_HEADER_FIELDS, forwardedTo: value } }) }));
     await run(h);
     expect(h.threadDb.createThread.mock.calls[0]![0].labels).toContain("original:orig@forward.org");
   });

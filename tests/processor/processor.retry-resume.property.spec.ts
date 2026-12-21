@@ -16,6 +16,7 @@ import type { ContentSanitizerClient } from "../../src/processor/content-sanitiz
 import type { SignalClassifier } from "../../src/classifier/classifier.js";
 import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Signal, Thread, Alias, AliasSender, Workflow, InboundEmailSignalData } from "../../src/types/index.js";
 import { dbError } from "../../src/errors.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
@@ -128,6 +129,7 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
           textBody: "Hello world",
           attachments: [],
           headers: {},
+          ...NO_EMAIL_HEADER_FIELDS,
           recipientAddress: "user@example.com",
           providerMessageId: "test-provider-msg",
           envelopeSender: "sender@example.com",
@@ -164,6 +166,7 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
           textBody: "Hello world",
           attachments: [],
           headers: {},
+          ...NO_EMAIL_HEADER_FIELDS,
           recipientAddress: "user@example.com",
           providerMessageId: "test-provider-msg",
           envelopeSender: "sender@example.com",
@@ -199,6 +202,7 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
           textBody: "Hello world",
           attachments: [],
           headers: {},
+          ...NO_EMAIL_HEADER_FIELDS,
           recipientAddress: "user@example.com",
           providerMessageId: "test-provider-msg",
           envelopeSender: "sender@example.com",
@@ -504,6 +508,7 @@ describe("Feature: signal-processor-retry-resilience, Property 1: Resume from pr
         textBody: "Hello world",
         attachments: [],
         headers: {},
+        ...NO_EMAIL_HEADER_FIELDS,
         recipientAddress: "user@example.com",
         providerMessageId: "test-provider-msg",
         envelopeSender: "sender@example.com",
@@ -640,6 +645,7 @@ describe("Feature: signal-processor-retry-resilience, Property 3: DDB read failu
         cc: [],
         attachments: [],
         headers: {},
+        ...NO_EMAIL_HEADER_FIELDS,
         recipientAddress: "user@example.com",
         providerMessageId: "test-provider-msg",
         envelopeSender: "sender@example.com",
@@ -864,7 +870,8 @@ describe("Feature: signal-processor-retry-resilience, Property 2: Missing signal
           textBody: "Hello world",
           htmlBody: "<p>Hello world</p>",
           attachments: [],
-          headers: { "authentication-results": "spf=pass dkim=pass" },
+          headers: { "authentication-results": ["spf=pass dkim=pass"] },
+          headerFields: NO_EMAIL_HEADER_FIELDS,
           sentAt: "2024-01-15T09:00:00Z",
         },
         urlMapping: {},
@@ -1157,6 +1164,7 @@ describe("Feature: signal-processor-retry-resilience, Property 8: Outcome re-der
         textBody: "Hello world",
         attachments: [],
         headers: {},
+        ...NO_EMAIL_HEADER_FIELDS,
         recipientAddress: "user@example.com",
         providerMessageId: "test-provider-msg",
         envelopeSender: "sender@example.com",

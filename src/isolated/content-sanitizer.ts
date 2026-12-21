@@ -9,6 +9,8 @@ import { S3ObjectStorage, type PresignedPost, type UploadField, type S3UploadErr
 import { type Result } from "neverthrow";
 import { resolveContentType, ensureFilenameExtension, buildContentDisposition } from "./mime.js";
 import { verifyDkimDomains } from "./dkim-verifier.js";
+import { parseHeaderLines, toEmailHeaderFields } from "./email-headers.js";
+import type { EmailHeaderFields } from "../types/index.js";
 
 // Lambda timeout is 60s (see deploy/compute.tf). Emitting a TRACK log past this
 // threshold surfaces invocations that are close to timing out, before they start
@@ -169,7 +171,8 @@ interface ContentSanitizeResponse {
     /** Estimated rendered height (px) of htmlBody — a layout-free heuristic, see estimateBodyHeight. */
     htmlBodyHeight?: number;
     attachments: AttachmentRef[];
-    headers: Record<string, string>;
+    headers: Record<string, string[]>;
+    headerFields: EmailHeaderFields;
     sentAt?: string;
     assets?: ExtractedAsset[];
     links?: ExtractedLink[];
@@ -734,17 +737,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
   const replyTo = parseAddress(parsed.replyTo);
   const subject = parsed.subject ?? "";
 
-  // Extract headers as flat Record<string, string> — only include headers
-  // that are natively strings. Structured headers (address objects) are already
-  // captured as from/to/cc fields and must not be coerced.
-  const headers: Record<string, string> = {};
-  if (parsed.headers) {
-    for (const [key, value] of parsed.headers) {
-      if (typeof value === "string") {
-        headers[key] = value;
-      }
-    }
-  }
+  const headers = parseHeaderLines(parsed.headerLines);
   logger?.trackPoint("headers_extracted", { headerCount: Object.keys(headers).length });
 
   // 7. Extract scannable assets (QR codes, PKPass barcodes) — best-effort
@@ -769,6 +762,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
       subject,
       attachments: attachmentRefs,
       headers,
+      headerFields: toEmailHeaderFields(headers),
       verifiedDkimDomains: await verifyDkimDomains(rawMime, undefined, logger),
     },
   };

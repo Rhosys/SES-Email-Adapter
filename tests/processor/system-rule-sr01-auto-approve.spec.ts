@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { ok } from "neverthrow";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { SYSTEM_RULES } from "../../src/processor/system-rules.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Signal, Thread, Workflow } from "../../src/types/index.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 
@@ -26,6 +27,7 @@ function inboundEmail(opts: { workflow: Workflow; labels: string[] }): Signal {
       subject: "Re: our project",
       attachments: [],
       headers: {},
+      ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "user@acme.example",
       providerMessageId: "test-provider-msg",
       envelopeSender: "sender@example.com",

@@ -3,6 +3,7 @@ import { ok } from "../../src/errors.js";
 import { createApp } from "../../src/api/app.js";
 import { makeAppDeps } from "../helpers/app-deps.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { AnySignal, InvalidRuleFunctionData, Signal } from "../../src/types/index.js";
 
 const ACCOUNT_ID = "acct-reprocess";
@@ -12,7 +13,7 @@ function inboundEmail(): Signal {
   return {
     id: "sgn-1", signalLookupId: "ses-msg-1", threadId: "thr-1", accountId: ACCOUNT_ID, source: "email", type: "email", status: "active", labels: [], createdAt: "2024-01-15T10:00:00Z",
     data: {
-      receivedAt: "2024-01-15T10:00:00Z", summary: "", actions: [], from: { address: "a@sender.org" }, to: [], cc: [], subject: "Hi", attachments: [], headers: {},
+      receivedAt: "2024-01-15T10:00:00Z", summary: "", actions: [], from: { address: "a@sender.org" }, to: [], cc: [], subject: "Hi", attachments: [], headers: {}, ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "user@example.com", tags: [], s3Key: "emails/msg-1", workflow: "conversation",
       workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false }, providerMessageId: "msg-1", envelopeSender: "a@sender.org", verifiedDkimDomains: [],
     },

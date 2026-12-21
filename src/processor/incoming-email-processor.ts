@@ -13,15 +13,14 @@ import type { EmailServiceError } from "../email/email-service.js";
 import type { ProviderSendError } from "../external-exchanges/provider-adapter.js";
 import type { Signal, SignalStatus, Thread, Rule, Workflow, WorkflowData, Alias, AliasSender, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
 import { deriveGroupingKey } from "../grouping-key.js";
-import { DEFAULT_UNKNOWN_SENDER_POLICY, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData, THREAD_URGENCIES } from "../types/index.js";
-import type { SuppressionReason } from "../types/index.js";
+import { DEFAULT_UNKNOWN_SENDER_POLICY, NO_EMAIL_HEADER_FIELDS, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData, THREAD_URGENCIES } from "../types/index.js";
+import type { EmailHeaderFields, SuppressionReason } from "../types/index.js";
 import type { ParsedMime } from "./mime.js";
 import type { ContentSanitizerClient, BounceInfo, ExtractedAsset } from "./content-sanitizer-client.js";
 import type { UserCodeExecutorClient, TemplateParameterResult } from "./user-code-client.js";
 import type { RuleEvalResult } from "./interpret-rule-result.js";
 import { buildEmbedText } from "../embedding/embed-text.js";
 import type { SignalClassifier, ClassificationOutput } from "../classifier/classifier.js";
-import { RELEVANT_HEADERS } from "../classifier/prompt-builder.js";
 import type { EmbeddingGenerator } from "../embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../database/thread-matcher.js";
 import type { ThreadDatabase, UpdateThreadFields, ThreadedSignalRef } from "../database/thread-database.js";
@@ -35,7 +34,7 @@ import { buildActiveThread } from "./thread-factory.js";
 import { getPrimaryThreadMatcherRegistry, getActiveClusters } from "../embedding/cluster-registry.js";
 import { getETLD1, assignSystemLabels } from "./filter.js";
 import { isSystemAccount } from "../database/system-account-db.js";
-import { parseHopCount, type EmailSendType } from "../email/ses-tags.js";
+import type { EmailSendType } from "../email/ses-tags.js";
 import { sendOneClickUnsubscribe } from "../email/one-click-unsubscribe.js";
 import { toRuleSignalContext, toRuleThreadContext } from "./rule-context.js";
 import { BounceHandler } from "../notifier/bounce-handler.js";
@@ -233,10 +232,10 @@ export interface ProcessInboundOptions {
  * (pong, auto-send) — answering an automated message is exactly how two automated systems end up
  * replying to each other forever.
  */
-function isAutomatedMessage(headers: Record<string, string>): boolean {
-  const autoSubmitted = headers["auto-submitted"]?.trim().toLowerCase();
+function isAutomatedMessage(headerFields: Pick<EmailHeaderFields, "autoSubmitted" | "returnPath">): boolean {
+  const autoSubmitted = headerFields.autoSubmitted?.toLowerCase();
   if (autoSubmitted && autoSubmitted !== "no") return true;
-  return headers["return-path"]?.trim() === "<>";
+  return headerFields.returnPath === "<>";
 }
 
 /**
@@ -253,14 +252,14 @@ export function isEnvelopeAuthenticated(envelopeSender: string, verifiedDkimDoma
 export function shouldBounceDSNFailureBeSentToEnvelopeSender(input: {
   status: SignalStatus;
   accountId: string;
-  headers: Record<string, string>;
+  headerFields: Pick<EmailHeaderFields, "autoSubmitted" | "returnPath">;
   envelopeSender: string;
   verifiedDkimDomains: string[];
   opts?: ProcessInboundOptions;
 }): boolean {
   return (input.status === "block_reject" || input.status === "report_violation")
     && !isSystemAccount(input.accountId)
-    && !isAutomatedMessage(input.headers)
+    && !isAutomatedMessage(input.headerFields)
     && !input.opts?.force
     && isEnvelopeAuthenticated(input.envelopeSender, input.verifiedDkimDomains);
 }
@@ -549,9 +548,9 @@ export class IncomingEmailProcessor {
    * unsubscribe back; a later one fires the RFC 8058 one-click POST and records unsubscribedAt on success.
    * Best-effort: failures are logged and never fail the email, and an unrecorded failure retries next email.
    */
-  private async autoUnsubscribeBlockedSender(sender: AliasSender, headers: Record<string, string>, signal: Signal<InboundEmailSignalData>): Promise<void> {
+  private async autoUnsubscribeBlockedSender(sender: AliasSender, signal: Signal<InboundEmailSignalData>): Promise<void> {
     if (sender.unsubscribedAt) return;
-    const unsubscribe = parseUnsubscribeHeaders(headers);
+    const unsubscribe = parseUnsubscribeHeaders(signal.data);
     if (unsubscribe?.type !== "server") return;
     const { accountId, aliasAddress, senderDomain } = sender;
 
@@ -608,7 +607,7 @@ export class IncomingEmailProcessor {
    *   - resolves to nothing → suppress the dead address and TRACK with full context, then drop.
    *     Origin is unknowable without a match; promote to WARN if this becomes frequent.
    */
-  private async processDSNBounceReportFromRecipientInboxProvider(bounceInfo: BounceInfo, from: string, headers: Record<string, string>, accountId: string, compositeMailMessageId: string): Promise<Result<void, DbError>> {
+  private async processDSNBounceReportFromRecipientInboxProvider(bounceInfo: BounceInfo, from: string, headerFields: Pick<EmailHeaderFields, "inReplyTo" | "references">, accountId: string, compositeMailMessageId: string): Promise<Result<void, DbError>> {
     const failedAddress = bounceInfo.originalRecipient ?? bounceInfo.finalRecipient;
     const isPermanent = isPermanentBounce(bounceInfo);
     const bouncedRecipients = failedAddress
@@ -617,7 +616,7 @@ export class IncomingEmailProcessor {
     const suppressionReason: SuppressionReason = "external_bounce";
     const logContext = { accountId, from, failedAddress, action: bounceInfo.action, status: bounceInfo.status, diagnosticCode: bounceInfo.diagnosticCode, isPermanent, compositeMailMessageId };
 
-    const referencedMsgId = extractReferencedOutboundMsgId(headers);
+    const referencedMsgId = extractReferencedOutboundMsgId(headerFields);
     let matched: ThreadedSignalRef | null = null;
     if (referencedMsgId) {
       const matchResult = await this.threadDb.findSignalByEmailMessageId(buildSignalGsi3pk(accountId, referencedMsgId));
@@ -676,7 +675,7 @@ export class IncomingEmailProcessor {
     // RFC 3834 §5: never auto-respond to a message that is itself automated (another system's
     // auto-reply, bounce, or notification) — doing so is exactly how two auto-responders end up
     // answering each other forever.
-    if (isAutomatedMessage(signal.data.headers)) return ok(false);
+    if (isInboundEmailSignalData(signal.data) && isAutomatedMessage(signal.data)) return ok(false);
 
     const domainsResult = await this.accountDb.listDomains(accountId);
     if (domainsResult.isErr()) return err(domainsResult.error);
@@ -838,18 +837,18 @@ export class IncomingEmailProcessor {
         // and — because a pong is worth sending even off the platform domain — degrades to a
         // platform-domain send when the alias can't send as itself (e.g. IMAP/JMAP, or a domain
         // the account never verified). allowFallbackToPlatformSending makes that degrade explicit.
-        const hopCount = parseHopCount(signal.data.headers);
+        const { hopCount, messageId } = isInboundEmailSignalData(signal.data) ? signal.data : NO_EMAIL_HEADER_FIELDS;
         const sendResult = await this.replySender.sendReply({
           sendType: "pong",
           to: [signal.data.from],
           from: { address: signal.data.recipientAddress },
           subject: signal.data.subject ?? "",
           body: "textBody" in signal.data ? (signal.data.textBody ?? "") : "",
-          ...(signal.data.headers["message-id"] ? { inReplyTo: signal.data.headers["message-id"] } : {}),
+          ...(messageId ? { inReplyTo: messageId } : {}),
           accountId,
           signalId: signal.id,
           threadId: thread.id,
-          ...(hopCount !== undefined ? { hopCount } : {}),
+          ...(hopCount !== null ? { hopCount } : {}),
           autoSubmitted: true,
           allowFallbackToPlatformSending: true,
         });
@@ -992,7 +991,7 @@ export class IncomingEmailProcessor {
           // (see isAutomatedMessage / shouldPong). Otherwise an auto-draft-and-send rule fires
           // right back at whatever auto-responder sent the triggering message, unbounded except
           // by ReplySenderService's hop-count cap.
-          if (shouldAutoSend && isAutomatedMessage(signal.data.headers)) {
+          if (shouldAutoSend && isInboundEmailSignalData(signal.data) && isAutomatedMessage(signal.data)) {
             shouldAutoSend = false;
             this.logger.reportToDevTeam("Auto-send suppressed — inbound message is itself automated (Auto-Submitted/null Return-Path).", {
               code: "processor.side_effect.auto_send_suppressed_automated",
@@ -1231,6 +1230,7 @@ export class IncomingEmailProcessor {
           subject: "",
           attachments: [],
           headers: {},
+          ...NO_EMAIL_HEADER_FIELDS,
           workflow: "notice",
           workflowData: { workflow: "notice", noticeType: "other", provider: "", requiresAction: false } as const,
           actions: [],
@@ -1295,7 +1295,7 @@ export class IncomingEmailProcessor {
     // 2a. External bounce/DSN detection — see processDSNBounceReportFromRecipientInboxProvider for what this covers and why.
     const bounceInfo = sanitizedParsed.bounce;
     if (bounceInfo) {
-      const bounceResult = await this.processDSNBounceReportFromRecipientInboxProvider(bounceInfo, sanitizedParsed.from.address, sanitizedParsed.headers, accountId, msg.compositeMailMessageId);
+      const bounceResult = await this.processDSNBounceReportFromRecipientInboxProvider(bounceInfo, sanitizedParsed.from.address, sanitizedParsed.headerFields, accountId, msg.compositeMailMessageId);
       if (bounceResult.isErr()) return err(bounceResult.error);
       // A detected bounce is always terminal here — it never falls through to classify/rules.
       // Reaching SR-04 (block all notices) with a notice/bounce would mean bounce handling leaked.
@@ -1328,6 +1328,7 @@ export class IncomingEmailProcessor {
         s3Key: a.s3Key,
       })),
       headers: sanitizedParsed.headers,
+      headerFields: sanitizedParsed.headerFields,
       ...(sanitizedParsed.replyTo ? { replyTo: sanitizedParsed.replyTo } : {}),
       ...(sanitizedParsed.textBody !== undefined ? { textBody: sanitizedParsed.textBody } : {}),
       ...(sanitizedParsed.htmlBody !== undefined ? { htmlBody: sanitizedParsed.htmlBody } : {}),
@@ -1338,7 +1339,7 @@ export class IncomingEmailProcessor {
     this.logger.trackPoint("email_parsed");
 
     // Extract Message-ID for GSI3 threading index (used by In-Reply-To thread matching)
-    const rawMessageId = parsed.headers["message-id"];
+    const rawMessageId = parsed.headerFields.messageId;
     const msgId = rawMessageId ? extractMsgId(rawMessageId) : null;
     const gsi3pk = msgId ? buildSignalGsi3pk(accountId, msgId) : undefined;
 
@@ -1390,9 +1391,7 @@ export class IncomingEmailProcessor {
 
     // 4. Classify email (must complete before embedding — sequential dependency)
     const classificationHeaders: Record<string, string> = {};
-    for (const [k, v] of Object.entries(parsed.headers)) {
-      if (RELEVANT_HEADERS.has(k.toLowerCase())) classificationHeaders[k] = v;
-    }
+    if (parsed.headerFields.contentLanguage) classificationHeaders["content-language"] = parsed.headerFields.contentLanguage;
     // Extract <html lang="..."> attribute from raw HTML as an additional locale signal
     if (parsed.htmlBody) {
       const htmlLangMatch = parsed.htmlBody.match(/<html[^>]*\slang=["']([^"']+)["']/i);
@@ -1476,7 +1475,7 @@ export class IncomingEmailProcessor {
     // Held in an object so the closure's write is visible to the discrepancy log below.
     const inReplyToLookup: { messageId: string | null } = { messageId: null };
     const inReplyToPromise = (async (): Promise<Thread | null> => {
-      const inReplyToHeader = parsed.headers["in-reply-to"];
+      const inReplyToHeader = parsed.headerFields.inReplyTo;
       if (!inReplyToHeader) return null;
       const firstMsgId = extractFirstInReplyTo(inReplyToHeader);
       if (!firstMsgId) return null;
@@ -1602,7 +1601,7 @@ export class IncomingEmailProcessor {
     const senderTrustLabels = systemLabels.filter(label => label === "system:sender:untrusted");
 
     // Forwarded email detection — attach original:* label when forwarding headers are present
-    const forwardedAddress = extractForwardedAddress(parsed.headers);
+    const forwardedAddress = extractForwardedAddress(parsed.headerFields.forwardedTo);
     if (forwardedAddress) {
       const forwardLabel = `original:${forwardedAddress}`;
       if (!thread.labels.includes(forwardLabel)) {
@@ -1853,7 +1852,7 @@ export class IncomingEmailProcessor {
         this.logger.warn("Failed to load the blocked sender's record — skipping auto-unsubscribe.", { code: "processor.sender_unsubscribe_lookup_failed", signal, error: senderResult.error, msg, receiveCount, opts });
       }
       const sender = senderResult.isOk() ? senderResult.value : null;
-      if (sender && sender.policy !== "allow") await this.autoUnsubscribeBlockedSender(sender, inbound.data.headers, inbound);
+      if (sender && sender.policy !== "allow") await this.autoUnsubscribeBlockedSender(sender, inbound);
     }
     if ((signal.status === "block_hidden" || signal.status === "block_reject" || signal.status === "report_violation" || signal.status === "quarantine_visible" || signal.status === "quarantine_hidden") && senderETLD1) {
       const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, signal.status);
@@ -1871,7 +1870,7 @@ export class IncomingEmailProcessor {
       }
     }
 
-    if (inbound && (inbound.status === "block_reject" || inbound.status === "report_violation") && shouldBounceDSNFailureBeSentToEnvelopeSender({ status: inbound.status, accountId, headers: inbound.data.headers, envelopeSender: inbound.data.envelopeSender, verifiedDkimDomains: inbound.data.verifiedDkimDomains, ...(opts ? { opts } : {}) })) {
+    if (inbound && (inbound.status === "block_reject" || inbound.status === "report_violation") && shouldBounceDSNFailureBeSentToEnvelopeSender({ status: inbound.status, accountId, headerFields: inbound.data, envelopeSender: inbound.data.envelopeSender, verifiedDkimDomains: inbound.data.verifiedDkimDomains, ...(opts ? { opts } : {}) })) {
       const reportResult = await this.signalQueue.sendToReportDSNFailureQueue({ accountId, providerMessageId: inbound.data.providerMessageId, recipient: inbound.data.recipientAddress, status: inbound.status, receivedAt: inbound.data.receivedAt });
       if (reportResult.isErr()) {
         this.logger.warn("Failed to enqueue the DSN failure report to the envelope sender — the inbound email will be redelivered.", { code: "processor.report_dsn_failure_enqueue_failed", signal, error: reportResult.error, msg, receiveCount, opts });
@@ -2333,11 +2332,11 @@ function parseAutoDraftValue(value: string): { templateId: string; autoSend: boo
 }
 
 // Derive unsubscribe info from RFC 2369 List-Unsubscribe and RFC 8058 List-Unsubscribe-Post headers
-function parseUnsubscribeHeaders(headers: Record<string, string>): UnsubscribeInfo | undefined {
-  const listUnsubscribe = headers["list-unsubscribe"];
+function parseUnsubscribeHeaders(headerFields: Pick<EmailHeaderFields, "listUnsubscribe" | "listUnsubscribePost">): UnsubscribeInfo | undefined {
+  const listUnsubscribe = headerFields.listUnsubscribe;
   if (!listUnsubscribe) return undefined;
 
-  const hasPost = Boolean(headers["list-unsubscribe-post"]);
+  const hasPost = Boolean(headerFields.listUnsubscribePost);
 
   // Extract URLs from angle-bracket delimited list: <https://...>, <mailto:...>
   const urls: string[] = [];
@@ -2446,7 +2445,7 @@ function buildSignal(opts: {
 
   // Extract unsubscribe info from List-Unsubscribe / List-Unsubscribe-Post headers,
   // falling back to scanning the HTML body for an unsubscribe link.
-  const unsubscribe = parseUnsubscribeHeaders(parsed.headers) ?? parseUnsubscribeFromBody(parsed.htmlBody);
+  const unsubscribe = parseUnsubscribeHeaders(parsed.headerFields) ?? parseUnsubscribeFromBody(parsed.htmlBody);
 
   // Truncate HTML body if it exceeds DDB item headroom
   let htmlBody = parsed.htmlBody ?? undefined;
@@ -2536,6 +2535,7 @@ function buildSignal(opts: {
       subject: parsed.subject,
       attachments: parsed.attachments,
       headers: parsed.headers,
+      ...parsed.headerFields,
       recipientAddress,
       workflow: classification.workflow,
       workflowData: classification.workflowData,
@@ -2577,11 +2577,9 @@ function stripHtmlForClassifier(html: string): string {
 
 // Extracts the original recipient address from forwarding headers, in priority order.
 // Header values may be bare addresses or RFC 2822 "Name <addr>" form.
-export function extractForwardedAddress(headers: Record<string, string>): string | null {
-  const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
-  const raw = lower["x-forwarded-to"] ?? lower["x-original-to"] ?? lower["resent-to"] ?? null;
-  if (!raw) return null;
-  const match = raw.match(/<([^>]+)>/) ?? raw.match(/([^\s,;]+@[^\s,;]+)/);
+export function extractForwardedAddress(forwardedTo: string | null): string | null {
+  if (!forwardedTo) return null;
+  const match = forwardedTo.match(/<([^>]+)>/) ?? forwardedTo.match(/([^\s,;]+@[^\s,;]+)/);
   return match?.[1]?.trim() ?? null;
 }
 

@@ -9,6 +9,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mockClient } from "aws-sdk-client-mock";
+import { NO_EMAIL_HEADER_FIELDS } from "../../../src/types/index.js";
 import { DynamoDBDocumentClient, ScanCommand } from "@aws-sdk/lib-dynamodb";
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
 import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
@@ -305,6 +306,7 @@ describe("Property 12: Backfill targets exactly the signals missing the new mode
       htmlBody: null,
       attachments: [],
       headers: {},
+      headerFields: NO_EMAIL_HEADER_FIELDS,
     });
 
     mockGenerateForModel.mockResolvedValue(ok({

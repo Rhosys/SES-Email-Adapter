@@ -30,7 +30,7 @@ describe("shouldBounceDSNFailureBeSentToEnvelopeSender", () => {
   const eligible = {
     status: "block_reject" as const,
     accountId: "acct-1",
-    headers: {},
+    headerFields: { autoSubmitted: null, returnPath: null },
     envelopeSender: "bounces@em.sender.org",
     verifiedDkimDomains: ["sender.org"],
   };
@@ -49,10 +49,10 @@ describe("shouldBounceDSNFailureBeSentToEnvelopeSender", () => {
   });
 
   it.each([
-    { label: "Auto-Submitted: auto-replied", headers: { "auto-submitted": "auto-replied" } },
-    { label: "a null Return-Path", headers: { "return-path": "<>" } },
-  ])("never bounces an automated message ($label), so two automated systems cannot answer each other forever", ({ headers }) => {
-    expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, headers })).toBe(false);
+    { label: "Auto-Submitted: auto-replied", headerFields: { autoSubmitted: "auto-replied", returnPath: null } },
+    { label: "a null Return-Path", headerFields: { autoSubmitted: null, returnPath: "<>" } },
+  ])("never bounces an automated message ($label), so two automated systems cannot answer each other forever", ({ headerFields }) => {
+    expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, headerFields })).toBe(false);
   });
 
   it("never bounces on a reprocess (force), because the original delivery already decided", () => {
