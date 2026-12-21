@@ -198,6 +198,8 @@ describe("Feature: split-embedding-pipeline, Property 2: Primary vector flows to
     };
 
     const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
     vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       ...makeStore(),
@@ -212,6 +214,7 @@ describe("Feature: split-embedding-pipeline, Property 2: Primary vector flows to
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) },
       sqsDispatcher,
+      signalQueue,
       draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
       calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
     });

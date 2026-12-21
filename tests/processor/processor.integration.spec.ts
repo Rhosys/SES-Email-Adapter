@@ -272,6 +272,8 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
     auroraWriter = makeAuroraWriter();
     threadMatcher = makeArcMatcher();
     sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
     vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     notifier = makeNotifier();
     forwardingService = makeForwarder();
@@ -287,6 +289,7 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
       sqsDispatcher,
+      signalQueue,
       notifier,
       forwardingService,
       replySender,

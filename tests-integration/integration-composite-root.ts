@@ -162,7 +162,8 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
     // Inbound email processor
     // -----------------------------------------------------------------------
 
-    const sqsDispatcher = new AcknowledgingSqsDispatcher(new SignalQueue(logger), logger);
+    const signalQueue = new SignalQueue(logger);
+    const sqsDispatcher = new AcknowledgingSqsDispatcher(signalQueue, logger);
     const processor = new IncomingEmailProcessor({
       threadDb,
       resourceDb: { saveResource: async () => ok(undefined) } as never,
@@ -185,6 +186,7 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
       forwardingService,
       replySender: { sendReply: async () => ok({ messageId: 'stub-reply' }) },
       sqsDispatcher,
+      signalQueue,
       draftSendDispatcher,
       billingHandler: new BillingHandler(),
       handlerRegistry: { dispatch: async () => ok(undefined) } as unknown as HandlerRegistry,

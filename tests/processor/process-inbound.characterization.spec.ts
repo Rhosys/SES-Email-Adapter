@@ -274,6 +274,7 @@ interface Harness {
   ruleEvaluator: MockProxy<RuleEvaluator>;
   notifier: MockProxy<Notifier>;
   sqsDispatcher: SqsDispatcher;
+  signalQueue: SignalQueue;
   schedulerClient: MockProxy<SchedulerClient>;
   emailContentStore: MockProxy<EmailContentStore>;
   contentStore: MockProxy<ContentStore>;
@@ -296,6 +297,7 @@ function makeHarness(): Harness {
   const ruleEvaluator = mock<RuleEvaluator>();
   const notifier = mock<Notifier>();
   const sqsDispatcher = new SqsDispatcher(new SignalQueue(logger), logger);
+  const signalQueue = new SignalQueue(logger);
   const schedulerClient = mock<SchedulerClient>();
   const emailContentStore = mock<EmailContentStore>();
   const contentStore = mock<ContentStore>();
@@ -347,7 +349,7 @@ function makeHarness(): Harness {
   handlerRegistry.dispatch.mockResolvedValue(ok(undefined));
   accessService.listUsers.mockResolvedValue(ok([]));
   vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
-  vi.spyOn(sqsDispatcher, "sendReportDSNFailure").mockResolvedValue(ok(undefined));
+  vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
   schedulerClient.createFollowupSchedule.mockResolvedValue(ok(undefined));
   schedulerClient.createCalendarReminderSchedule.mockResolvedValue(ok(undefined));
 
@@ -368,6 +370,7 @@ function makeHarness(): Harness {
     forwardingService: mock<IForwardingService>(),
     replySender: mock<ReplySender>(),
     sqsDispatcher,
+    signalQueue,
     draftSendDispatcher: mock<DraftSendDispatch>(),
     billingHandler: new BillingHandler(),
     handlerRegistry,
@@ -379,7 +382,7 @@ function makeHarness(): Harness {
     platformTenantName: "test-platform",
   });
 
-  return { processor, logger, threadDb, accountDb, processingDb, resourceDb, contentSanitizer, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, sqsDispatcher, schedulerClient, emailContentStore, contentStore, calendarForwarder, handlerRegistry, accessService };
+  return { processor, logger, threadDb, accountDb, processingDb, resourceDb, contentSanitizer, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, sqsDispatcher, signalQueue, schedulerClient, emailContentStore, contentStore, calendarForwarder, handlerRegistry, accessService };
 }
 
 function run(h: Harness, msg: InboundSignalMessage = makeMessage(), receiveCount = 1, opts?: ProcessInboundOptions) {
@@ -1227,8 +1230,8 @@ describe("processInbound — reports the DSN failure to an authenticated envelop
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     expect(onlySavedEmailSignal(h).status).toBe(status);
-    expect(h.sqsDispatcher.sendReportDSNFailure).toHaveBeenCalledTimes(1);
-    expect(h.sqsDispatcher.sendReportDSNFailure).toHaveBeenCalledWith(expectedPayload(status));
+    expect(h.signalQueue.sendToReportDSNFailureQueue).toHaveBeenCalledTimes(1);
+    expect(h.signalQueue.sendToReportDSNFailureQueue).toHaveBeenCalledWith(expectedPayload(status));
   });
 
   it("a redelivery of a refused email found already saved enqueues the report from the stored signal", async () => {
@@ -1238,7 +1241,7 @@ describe("processInbound — reports the DSN failure to an authenticated envelop
     const result = await run(h, makeMessage(), 2);
     expect(result.isOk()).toBe(true);
     expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
-    expect(h.sqsDispatcher.sendReportDSNFailure).toHaveBeenCalledWith(expectedPayload("block_reject"));
+    expect(h.signalQueue.sendToReportDSNFailureQueue).toHaveBeenCalledWith(expectedPayload("block_reject"));
   });
 
   it("an email hidden by a block_hidden rule enqueues nothing", async () => {
@@ -1247,14 +1250,14 @@ describe("processInbound — reports the DSN failure to an authenticated envelop
     useRules(h, [{ rule: makeRule("r-hide", [{ type: "block_hidden" }]), matched: true }]);
     await run(h);
     expect(onlySavedEmailSignal(h).status).toBe("block_hidden");
-    expect(h.sqsDispatcher.sendReportDSNFailure).not.toHaveBeenCalled();
+    expect(h.signalQueue.sendToReportDSNFailureQueue).not.toHaveBeenCalled();
   });
 
   it("a DKIM/DMARC spoof block enqueues nothing", async () => {
     const h = makeHarness();
     await run(h, makeMessage({ dkimVerdict: "FAIL" }));
     expect(onlySavedEmailSignal(h).status).toBe("block_reject");
-    expect(h.sqsDispatcher.sendReportDSNFailure).not.toHaveBeenCalled();
+    expect(h.signalQueue.sendToReportDSNFailureQueue).not.toHaveBeenCalled();
   });
 
   it("a refused email whose envelope sender no verified DKIM signature covers enqueues nothing", async () => {
@@ -1262,14 +1265,14 @@ describe("processInbound — reports the DSN failure to an authenticated envelop
     useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]);
     await run(h);
     expect(onlySavedEmailSignal(h).status).toBe("block_reject");
-    expect(h.sqsDispatcher.sendReportDSNFailure).not.toHaveBeenCalled();
+    expect(h.signalQueue.sendToReportDSNFailureQueue).not.toHaveBeenCalled();
   });
 
   it("returns the enqueue failure so SQS redelivers the inbound email", async () => {
     const h = makeHarness();
     withAlignedDkim(h);
     useRules(h, [{ rule: makeRule("r-block", [{ type: "block_reject" }]), matched: true }]);
-    vi.mocked(h.sqsDispatcher.sendReportDSNFailure).mockResolvedValue(err(dbError("sqs down")));
+    vi.mocked(h.signalQueue.sendToReportDSNFailureQueue).mockResolvedValue(err(dbError("sqs down")));
     const result = await run(h);
     expect(result.isErr()).toBe(true);
   });

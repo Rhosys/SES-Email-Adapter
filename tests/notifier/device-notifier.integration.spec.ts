@@ -219,6 +219,8 @@ describe("DeviceNotifier wiring: processor invokes notifier with urgency", () =>
     mockLogger = createMockLogger();
     notifier = makeNotifier();
     const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
     vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never,
       ...makeSharedNewDeps(),
@@ -231,6 +233,7 @@ describe("DeviceNotifier wiring: processor invokes notifier with urgency", () =>
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
       sqsDispatcher,
+      signalQueue,
       notifier,
       forwardingService: makeForwarder(),
       replySender: makeReplySender(),
@@ -344,6 +347,8 @@ describe("DeviceNotifier wiring: handler instantiates with correct dependencies"
     // that processSideEffect calls it.
     const notifier = makeNotifier();
     const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
     vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never,
       ...makeSharedNewDeps(),
@@ -356,6 +361,7 @@ describe("DeviceNotifier wiring: handler instantiates with correct dependencies"
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
       sqsDispatcher,
+      signalQueue,
       notifier,
       forwardingService: makeForwarder(),
       replySender: makeReplySender(),

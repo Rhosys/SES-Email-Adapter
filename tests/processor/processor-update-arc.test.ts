@@ -166,6 +166,8 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
 
 function buildProcessor(threadDb: ReturnType<typeof makeThreadDbMock>, accountDb: ReturnType<typeof makeAccountDbMock>, processingDb: ReturnType<typeof makeProcessingDbMock>, threadMatcher: ThreadMatcherPort, classifier: Pick<SignalClassifier, "classify">, logger: MockLogger, ruleEvaluator: RuleEvaluator) {
   const sqsDispatcher = new SqsDispatcher(new SignalQueue(logger), logger);
+  const signalQueue = new SignalQueue(logger);
+  vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
   vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
   return new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never,
     ...makeSharedNewDeps(),
@@ -185,6 +187,7 @@ function buildProcessor(threadDb: ReturnType<typeof makeThreadDbMock>, accountDb
     forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
     replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) },
     sqsDispatcher,
+    signalQueue,
     draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
     calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
   });

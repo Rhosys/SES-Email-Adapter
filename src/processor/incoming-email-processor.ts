@@ -43,6 +43,7 @@ import type { Notifier } from "../notifier/types.js";
 import { statusToMetric } from "../database/stats-writer.js";
 import type { DraftSendDispatch } from "./draft-send-dispatcher.js";
 import type { SqsDispatcher } from "./sqs-dispatcher.js";
+import type { SignalQueue } from "../messaging/signal-queue.js";
 import { isReplyTargetSafe } from "./reply-target-validator.js";
 import { BillingHandler } from "../billing/billing-handler.js";
 import type { HandlerRegistry } from "../workflow/registry.js";
@@ -470,6 +471,7 @@ interface IncomingEmailProcessorOptions {
   forwardingService: IForwardingService;
   replySender: ReplySender;
   sqsDispatcher: SqsDispatcher;
+  signalQueue: SignalQueue;
   draftSendDispatcher: DraftSendDispatch;
   billingHandler: BillingHandler;
   handlerRegistry: HandlerRegistry;
@@ -498,6 +500,7 @@ export class IncomingEmailProcessor {
   private readonly forwardingService: IForwardingService;
   private readonly replySender: ReplySender;
   private readonly sqsDispatcher: SqsDispatcher;
+  private readonly signalQueue: SignalQueue;
   private readonly draftSendDispatcher: DraftSendDispatch;
   private readonly billingHandler: BillingHandler;
   private readonly handlerRegistry: HandlerRegistry;
@@ -526,6 +529,7 @@ export class IncomingEmailProcessor {
     this.forwardingService = opts.forwardingService;
     this.replySender = opts.replySender;
     this.sqsDispatcher = opts.sqsDispatcher;
+    this.signalQueue = opts.signalQueue;
     this.draftSendDispatcher = opts.draftSendDispatcher;
     this.billingHandler = opts.billingHandler;
     this.handlerRegistry = opts.handlerRegistry;
@@ -1868,7 +1872,7 @@ export class IncomingEmailProcessor {
     }
 
     if (inbound && (inbound.status === "block_reject" || inbound.status === "report_violation") && shouldBounceDSNFailureBeSentToEnvelopeSender({ status: inbound.status, accountId, headers: inbound.data.headers, envelopeSender: inbound.data.envelopeSender, verifiedDkimDomains: inbound.data.verifiedDkimDomains, ...(opts ? { opts } : {}) })) {
-      const reportResult = await this.sqsDispatcher.sendReportDSNFailure({ accountId, providerMessageId: inbound.data.providerMessageId, recipient: inbound.data.recipientAddress, senderETLD1, status: inbound.status, receivedAt: inbound.data.receivedAt });
+      const reportResult = await this.signalQueue.sendToReportDSNFailureQueue({ accountId, providerMessageId: inbound.data.providerMessageId, recipient: inbound.data.recipientAddress, senderETLD1, status: inbound.status, receivedAt: inbound.data.receivedAt });
       if (reportResult.isErr()) {
         this.logger.warn("Failed to enqueue the DSN failure report to the envelope sender — the inbound email will be redelivered.", { code: "processor.report_dsn_failure_enqueue_failed", signal, error: reportResult.error, msg, receiveCount, opts });
         return err(reportResult.error);

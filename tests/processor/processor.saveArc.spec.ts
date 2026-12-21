@@ -182,6 +182,8 @@ describe("Single createThread call with complete mutations", () => {
 
     const mockLogger = createMockLogger();
     const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
     vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       threadDb, accountDb, processingDb,
@@ -193,6 +195,7 @@ describe("Single createThread call with complete mutations", () => {
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       replySender,
       sqsDispatcher,
+      signalQueue,
       logger: mockLogger,
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },

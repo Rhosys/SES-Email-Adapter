@@ -196,6 +196,8 @@ describe("Quarantine response — handler + real processor", () => {
     threadMatcher = { findMatch: vi.fn().mockResolvedValue(ok(null)), upsertEmbedding: vi.fn().mockResolvedValue(ok(undefined)), deleteEmbeddingsForThread: vi.fn().mockResolvedValue(ok(undefined)) };
     notifier = { notify: vi.fn().mockResolvedValue(ok(undefined)) };
     sqsDispatcher = new SqsDispatcher(new SignalQueue(processorLogger), processorLogger);
+    const signalQueue = new SignalQueue(processorLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
     vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     contentStore = {
       getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined),
@@ -220,6 +222,7 @@ describe("Quarantine response — handler + real processor", () => {
       forwardingService: { forward: vi.fn().mockResolvedValue(ok(undefined)), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) } as never,
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply" })) } as never,
       sqsDispatcher,
+      signalQueue,
       draftSendDispatcher: { dispatch: async () => ok(undefined) } as never,
       billingHandler: new BillingHandler(),
       handlerRegistry: { dispatch: vi.fn().mockResolvedValue(ok(undefined)) } as never,

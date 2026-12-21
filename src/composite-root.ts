@@ -278,6 +278,7 @@ export class CompositeRoot {
       forwardingService,
       replySender: externalEmailHandler,
       sqsDispatcher: new SqsDispatcher(signalQueue, logger),
+      signalQueue,
       draftSendDispatcher,
       billingHandler: new BillingHandler(),
       handlerRegistry,

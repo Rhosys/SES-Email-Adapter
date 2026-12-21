@@ -36,8 +36,8 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - _Requirements: 4.1_
 
 - [x] 7. Enqueue
-  - [x] 7.1 Add `"report_dsn_failure_to_envelope_sender"` to `SQS_MESSAGE_TYPES`; add `SignalQueue.sendToReportDSNFailureQueue` (`REPORT_DSN_FAILURE_QUEUE_URL`) and `SqsDispatcher.sendReportDSNFailure`
-  - [x] 7.2 Call `sqsDispatcher.sendReportDSNFailure` from `continueProcessingInboundSignal` when `shouldBounceDSNFailureBeSentToEnvelopeSender(...)` with the stored signal's fields; return `err` on enqueue failure
+  - [x] 7.1 Add `"report_dsn_failure_to_envelope_sender"` to `SQS_MESSAGE_TYPES`; add `SignalQueue.sendToReportDSNFailureQueue` (`REPORT_DSN_FAILURE_QUEUE_URL`); inject `SignalQueue` into the processor
+  - [x] 7.2 Call `signalQueue.sendToReportDSNFailureQueue` from `continueProcessingInboundSignal` when `shouldBounceDSNFailureBeSentToEnvelopeSender(...)` with the stored signal's fields; return `err` on enqueue failure
   - [x] 7.3 Tests: each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue
   - _Requirements: 3.2, 3.3, 4.2, 4.3, 6.1_
 
