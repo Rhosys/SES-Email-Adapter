@@ -33,6 +33,11 @@ vi.mock("../src/external-exchanges/emx-dispatch-worker.js", () => ({
   EmxDispatchWorker: vi.fn().mockImplementation(() => ({ dispatch: mockEmxDispatch })),
 }));
 
+const mockReportDSNFailureProcess = vi.fn();
+vi.mock("../src/processor/report-dsn-failure-to-envelope-sender-worker.js", () => ({
+  ReportDSNFailureToEnvelopeSenderWorker: vi.fn().mockImplementation(() => ({ process: mockReportDSNFailureProcess })),
+}));
+
 vi.mock("../src/onboarding/onboarding-task-handler.js", () => ({
   OnboardingTaskHandler: vi.fn().mockImplementation(() => ({
     handleFollowup: vi.fn(),
@@ -302,6 +307,28 @@ describe("Handler: body.sqsMessageAttributeMessageType fallback routing (EventBr
 
     expect(mockCalendarReminderProcess).not.toHaveBeenCalled();
     expect(result.batchItemFailures).toHaveLength(0);
+  });
+
+  it("routes the 'report_dsn_failure_to_envelope_sender' message attribute to ReportDSNFailureToEnvelopeSenderWorker.process(), before the SNS fallback", async () => {
+    const body = { accountId: "acc-123", providerMessageId: "ses-1", recipient: "user@customer.com", status: "block_reject", receivedAt: "2026-12-21T11:00:00.000Z" };
+    const record = { ...makeSchedulerSqsRecord(body), messageAttributes: { messageType: { stringValue: "report_dsn_failure_to_envelope_sender", dataType: "String" } } };
+    mockReportDSNFailureProcess.mockResolvedValue(ok(undefined));
+
+    const result = await handler(makeSqsEvent([record]), dummyContext) as { batchItemFailures: Array<{ itemIdentifier: string }> };
+
+    expect(mockReportDSNFailureProcess).toHaveBeenCalledWith(body);
+    expect(result.batchItemFailures).toHaveLength(0);
+    expect(mockLogger.error).not.toHaveBeenCalled();
+  });
+
+  it("a 'report_dsn_failure_to_envelope_sender' failure is a batch item failure so SQS redelivers", async () => {
+    const body = { accountId: "acc-123", providerMessageId: "ses-1", recipient: "user@customer.com", status: "block_reject", receivedAt: "2026-12-21T11:00:00.000Z" };
+    const record = { ...makeSchedulerSqsRecord(body), messageAttributes: { messageType: { stringValue: "report_dsn_failure_to_envelope_sender", dataType: "String" } } };
+    mockReportDSNFailureProcess.mockResolvedValue(err({ kind: "report_dsn_failure_throttled", cause: new Error("Throttling") }));
+
+    const result = await handler(makeSqsEvent([record]), dummyContext) as { batchItemFailures: Array<{ itemIdentifier: string }> };
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: record.messageId }]);
   });
 
   it("a message attribute takes precedence over body.sqsMessageAttributeMessageType when both are present", async () => {

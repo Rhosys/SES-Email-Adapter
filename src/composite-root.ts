@@ -62,6 +62,9 @@ import { CalendarForwarder } from "./processor/calendar/calendar-forwarder.js";
 import { IncomingCalendarRsvpProcessor } from "./processor/incoming-calendar-rsvp-processor.js";
 import { HmacSecretGenerator } from "./processor/calendar/hmac-secret-generator.js";
 import { SignalQueue } from "./messaging/signal-queue.js";
+import { SESClient } from "@aws-sdk/client-ses";
+import { SesExchange } from "./external-exchanges/ses-exchange.js";
+import { ReportDSNFailureToEnvelopeSenderWorker } from "./processor/report-dsn-failure-to-envelope-sender-worker.js";
 import { GmailProvider } from "./external-exchanges/gmail-provider.js";
 import { OutlookProvider } from "./external-exchanges/outlook-provider.js";
 import { ImapAdapter } from "./external-exchanges/imap-adapter.js";
@@ -105,6 +108,7 @@ export class CompositeRoot {
   public readonly emxInboundWorker: EmxInboundWorker;
   public readonly emxDispatchWorker: EmxDispatchWorker;
   public readonly emxIdleWorker: EmxIdleWorker;
+  public readonly reportDSNFailureToEnvelopeSenderWorker: ReportDSNFailureToEnvelopeSenderWorker;
   public readonly app: ReturnType<typeof createApp>;
   public readonly wsDeliverer: WsDeliverer;
 
@@ -404,6 +408,14 @@ export class CompositeRoot {
       jmapAdapter,
     });
 
+    const reportDSNFailureToEnvelopeSenderWorker = new ReportDSNFailureToEnvelopeSenderWorker({
+      logger,
+      accountDb,
+      exchangesDb,
+      adapters: emxAdapters,
+      sesExchange: new SesExchange(new SESClient({})),
+    });
+
     // -----------------------------------------------------------------------
     // Onboarding (Step Function task handler + account creation starter)
     // -----------------------------------------------------------------------
@@ -494,6 +506,7 @@ export class CompositeRoot {
     this.emxInboundWorker = emxInboundWorker;
     this.emxDispatchWorker = emxDispatchWorker;
     this.emxIdleWorker = emxIdleWorker;
+    this.reportDSNFailureToEnvelopeSenderWorker = reportDSNFailureToEnvelopeSenderWorker;
     this.app = app;
     this.wsDeliverer = wsDeliverer;
   }

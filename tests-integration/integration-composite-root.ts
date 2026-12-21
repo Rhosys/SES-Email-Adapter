@@ -97,6 +97,7 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
   public readonly emxInboundWorker = notWired<HandlerDependencies['emxInboundWorker']>('emxInboundWorker');
   public readonly emxDispatchWorker = notWired<HandlerDependencies['emxDispatchWorker']>('emxDispatchWorker');
   public readonly emxIdleWorker = notWired<HandlerDependencies['emxIdleWorker']>('emxIdleWorker');
+  public readonly reportDSNFailureToEnvelopeSenderWorker = notWired<HandlerDependencies['reportDSNFailureToEnvelopeSenderWorker']>('reportDSNFailureToEnvelopeSenderWorker');
   public readonly wsDeliverer = notWired<HandlerDependencies['wsDeliverer']>('wsDeliverer');
 
   constructor() {

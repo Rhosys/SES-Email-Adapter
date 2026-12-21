@@ -12,7 +12,7 @@ EMX inbound ─────────────► signals queue ─► main
                                                              │ shouldBounceDSNFailureBeSentToEnvelopeSender(...)
                                                              ▼
                                      report-dsn-failure queue ─► main Lambda (own ESM) ─► ReportDSNFailureToEnvelopeSenderWorker
-                                                                                          └─ resolveBounceAdapter(alias) .reportDSNFailureToEnvelopeSender
+                                                                                          └─ resolveInboundExchangeAdapter(alias) .reportDSNFailureToEnvelopeSender
                                                                                                ├─ no emxId / exchange inactive: SesExchange → SendBounce
                                                                                                └─ active exchange: adapters[emx.platform] → report_dsn_failure_unsupported
 ```
@@ -41,7 +41,7 @@ Sender-controlled text. AWS's own receipt-notification example contains no SES `
 
 ### 1. Adapter model — `src/external-exchanges/provider-adapter.ts`
 
-`EMX_PLATFORMS` is unchanged (`gmail`, `outlook`, `imap`, `jmap`). SES is not a platform value: it is selected by a branch in `resolveBounceAdapter`, exactly as `resolveRoute` selects the SES send route.
+`EMX_PLATFORMS` is unchanged (`gmail`, `outlook`, `imap`, `jmap`). SES is not a platform value: it is selected by a branch in `resolveInboundExchangeAdapter`, exactly as `resolveRoute` selects the SES send route.
 
 ```ts
 /** What every inbound source can do with a message it delivered to us. */
@@ -74,7 +74,7 @@ Adapter record: the existing `Record<EmxPlatform, ProviderAdapter>` (`composite-
 The adapter for a bounce is resolved the way `ReplySenderService.resolveRoute` (`reply-sender.ts:187`) already resolves the send route — from the recipient's alias, not from a field on the message:
 
 ```ts
-private async resolveBounceAdapter(accountId: string, recipient: string): Promise<Result<InboundExchangeAdapter, DbError>> {
+private async resolveInboundExchangeAdapter(accountId: string, recipient: string): Promise<Result<InboundExchangeAdapter, DbError>> {
   const aliasResult = await this.accountDb.getAlias(accountId, recipient);
   if (aliasResult.isErr()) return err(aliasResult.error);
   const emxId = aliasResult.value?.emxId;
@@ -204,7 +204,7 @@ interface ReportDSNFailureToEnvelopeSenderPayload {
 
 ```ts
 async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, unknown>> {
-  const adapter = await this.resolveBounceAdapter(p.accountId, p.recipient);
+  const adapter = await this.resolveInboundExchangeAdapter(p.accountId, p.recipient);
   if (adapter.isErr()) return err(adapter.error);
 
   const bounceSender = `MAILER-DAEMON@${p.recipient.split("@")[1]}`;
@@ -286,4 +286,4 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 - ReportDSNFailureToEnvelopeSenderWorker — sent, unsupported, window_expired TRACK, rejected TRACK, throttled/failed TRACK and `err`, Bounce_Sender is `MAILER-DAEMON@{recipient domain}`.
 - `create-handler` — SES message carries `providerMessageId`, `envelopeSender`; `report_dsn_failure_to_envelope_sender` routed before the SNS fallback.
 - Persistence — every inbound-email signal path (active, quarantine, each block path, Spoof block) persists `providerMessageId` and `envelopeSender`; `reprocessSignal` passes the stored values through.
-- `resolveBounceAdapter` — no alias, alias without `emxId`, missing exchange, inactive exchange → SES; active exchange → `adapters[emx.platform]`.
+- `resolveInboundExchangeAdapter` — no alias, alias without `emxId`, missing exchange, inactive exchange → SES; active exchange → `adapters[emx.platform]`.

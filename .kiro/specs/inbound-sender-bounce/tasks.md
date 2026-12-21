@@ -41,17 +41,17 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - [x] 7.3 Tests: each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue
   - _Requirements: 3.2, 3.3, 4.2, 4.3, 6.1_
 
-- [ ] 8. SES exchange
+- [x] 8. SES exchange
   - [x] 8.1 Add pinned `@aws-sdk/client-ses`; implement `SesExchange.reportDSNFailureToEnvelopeSender`
-  - [ ] 8.2 Construct `SesExchange` in `composite-root.ts` and inject it with the existing `emxAdapters` record into the ReportDSNFailureToEnvelopeSenderWorker (done with task 9, which creates the worker)
+  - [x] 8.2 Construct `SesExchange` in `composite-root.ts` and inject it with the existing `emxAdapters` record into the ReportDSNFailureToEnvelopeSenderWorker (done with task 9, which creates the worker)
   - [x] 8.3 Tests: error mapping
   - _Requirements: 1.3, 5.1, 5.3, 5.4_
 
 
-- [ ] 9. ReportDSNFailureToEnvelopeSenderWorker
-  - [ ] 9.1 Implement `src/processor/report-dsn-failure-to-envelope-sender-worker.ts` per design §7, including `resolveBounceAdapter` (mirrors `resolveRoute`); Bounce_Sender is `MAILER-DAEMON@{recipient domain}`
-  - [ ] 9.2 Route `report_dsn_failure_to_envelope_sender` in `processSqsRecord` before the SNS fallback
-  - [ ] 9.3 Tests per design §Testing
+- [x] 9. ReportDSNFailureToEnvelopeSenderWorker
+  - [x] 9.1 Implement `src/processor/report-dsn-failure-to-envelope-sender-worker.ts` per design §7, including `resolveInboundExchangeAdapter` (mirrors `resolveRoute`); Bounce_Sender is `MAILER-DAEMON@{recipient domain}`
+  - [x] 9.2 Route `report_dsn_failure_to_envelope_sender` in `processSqsRecord` before the SNS fallback
+  - [x] 9.3 Tests per design §Testing
   - _Requirements: 1.9, 5.2, 6.3, 7.1–7.7_
 
 - [ ] 10. Infrastructure

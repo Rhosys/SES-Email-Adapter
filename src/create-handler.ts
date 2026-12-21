@@ -1,5 +1,6 @@
 import type { APIGatewayProxyEventV2, SQSEvent, Context, APIGatewayProxyResultV2, EventBridgeEvent, APIGatewayProxyWebsocketEventV2 } from "aws-lambda";
 import { SQS_MESSAGE_TYPES } from "./types/index.js";
+import type { ReportDSNFailureToEnvelopeSenderPayload } from "./types/index.js";
 import { ok, err, processorError, errorMessage } from "./errors.js";
 import type { Result } from "./errors.js";
 import { isStepFunctionTaskEvent } from "./onboarding/types.js";
@@ -16,7 +17,7 @@ import type { Logger } from "./logger.js";
 import { isRsvpReplyAddress } from "./processor/inbound-router.js";
 import type { WsClientFrame, WsConnectedFrame } from "./notifier/types.js";
 
-const [MSG_TYPE_REINDEX, MSG_TYPE_SIDE_EFFECT, MSG_TYPE_DRAFT_SEND, MSG_TYPE_SIGNAL_FOLLOWUP, MSG_TYPE_RSVP_REMINDER, MSG_TYPE_DIGEST_DISPATCH, MSG_TYPE_DIGEST_SEND, MSG_TYPE_EMX_INBOUND, MSG_TYPE_EMX_DISPATCH, MSG_TYPE_EMX_IDLE, MSG_TYPE_CALENDAR_DAY_OF_REMINDER] = SQS_MESSAGE_TYPES;
+const [MSG_TYPE_REINDEX, MSG_TYPE_SIDE_EFFECT, MSG_TYPE_DRAFT_SEND, MSG_TYPE_SIGNAL_FOLLOWUP, MSG_TYPE_RSVP_REMINDER, MSG_TYPE_DIGEST_DISPATCH, MSG_TYPE_DIGEST_SEND, MSG_TYPE_EMX_INBOUND, MSG_TYPE_EMX_DISPATCH, MSG_TYPE_EMX_IDLE, MSG_TYPE_CALENDAR_DAY_OF_REMINDER, MSG_TYPE_REPORT_DSN_FAILURE_TO_ENVELOPE_SENDER] = SQS_MESSAGE_TYPES;
 // Not a retry limit: the signals queue has no redrive policy/DLQ, so a failing message is
 // redelivered until its 14-day retention expires. Past this receive count the failure is
 // logged at ERROR instead of INFO, because it is clearly not a transient problem.
@@ -79,7 +80,7 @@ type HttpAuthorizerResponse = {
 // ---------------------------------------------------------------------------
 
 export function createHandler(root: HandlerDependencies) {
-  const { logger, processor, rsvpProcessor, mailDomain, onboardingHandler, domainHealthJob, healthcheckJob, reindexWorker, draftSendWorker, followupHandler, calendarReminderHandler, digestDispatcher, digestWorker, sesFeedbackProcessor, authService, deviceStore, emxInboundWorker, emxDispatchWorker, emxIdleWorker, wsDeliverer, app } = root;
+  const { logger, processor, rsvpProcessor, mailDomain, onboardingHandler, domainHealthJob, healthcheckJob, reindexWorker, draftSendWorker, followupHandler, calendarReminderHandler, digestDispatcher, digestWorker, sesFeedbackProcessor, authService, deviceStore, emxInboundWorker, emxDispatchWorker, emxIdleWorker, reportDSNFailureToEnvelopeSenderWorker, wsDeliverer, app } = root;
 
   // ---------------------------------------------------------------------------
   // Lambda entry point
@@ -308,6 +309,10 @@ export function createHandler(root: HandlerDependencies) {
         return ok(undefined);
       }
       return emxIdleWorker.process(payload);
+    }
+
+    if (messageType === MSG_TYPE_REPORT_DSN_FAILURE_TO_ENVELOPE_SENDER) {
+      return reportDSNFailureToEnvelopeSenderWorker.process(body as ReportDSNFailureToEnvelopeSenderPayload);
     }
 
     // SNS envelope — validate + unwrap. Two SNS topics land on this same queue (see deploy/storage.tf):
