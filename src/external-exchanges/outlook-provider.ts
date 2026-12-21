@@ -304,7 +304,7 @@ export class OutlookProvider implements ProviderAdapter {
 
   /** Outlook delivered the message to the user's mailbox itself; there is no SMTP session of ours to refuse. */
   reportDSNFailureToEnvelopeSender(_req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>> {
-    return Promise.resolve(err({ kind: "provider_bounce_unsupported" }));
+    return Promise.resolve(err({ kind: "report_dsn_failure_unsupported" }));
   }
 
   /**

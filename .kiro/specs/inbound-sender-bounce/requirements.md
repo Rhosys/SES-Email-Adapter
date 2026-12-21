@@ -33,7 +33,7 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 1. `EMX_PLATFORMS` SHALL remain `["gmail", "outlook", "imap", "jmap"]`; SES is not a platform value.
 2. Every adapter SHALL implement `InboundExchangeAdapter.reportDSNFailureToEnvelopeSender`. `ProviderAdapter` (connected-mailbox platforms) SHALL extend `InboundExchangeAdapter`.
 3. A new `SesExchange` SHALL implement `InboundExchangeAdapter` only.
-4. Connected-mailbox adapters SHALL return `{ kind: "provider_bounce_unsupported" }` from `reportDSNFailureToEnvelopeSender`.
+4. Connected-mailbox adapters SHALL return `{ kind: "report_dsn_failure_unsupported" }` from `reportDSNFailureToEnvelopeSender`.
 5. `InboundSignalMessage` and `InboundEmailSignalData` SHALL both carry required `providerMessageId: string` and `envelopeSender: string`; `InboundEmailSignalData` SHALL also carry required `verifiedDkimDomains: string[]`, so the bounce decision runs the same on a redelivery.
 6. `create-handler.ts` SHALL set `providerMessageId: ses.mail.messageId` and `envelopeSender: ses.mail.source`.
 7. `emx-inbound-worker.ts` SHALL set `providerMessageId` from its payload and `envelopeSender` from the topmost `Return-Path` header of the fetched raw MIME (angle brackets stripped; empty string when absent).
@@ -108,7 +108,7 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 1. THE ReportDSNFailureToEnvelopeSenderWorker SHALL NOT pre-check message age; the 24-hour `SendBounce` window SHALL be enforced by SES.
 2. WHEN SES rejects the bounce and the message was received more than 24 hours ago, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.window_expired` and acknowledge.
 3. WHEN SES rejects the bounce for any other reason, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit WARN `report_dsn_failure_to_envelope_sender.rejected` and acknowledge.
-4. WHEN the adapter returns `provider_bounce_unsupported`, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit INFO `report_dsn_failure_to_envelope_sender.unsupported` and acknowledge.
+4. WHEN the adapter returns `report_dsn_failure_unsupported`, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit INFO `report_dsn_failure_to_envelope_sender.unsupported` and acknowledge.
 5. WHEN throttled, THE ReportDSNFailureToEnvelopeSenderWorker SHALL return an error so SQS redelivers.
 6. WHEN the cap is already claimed, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit INFO `report_dsn_failure_to_envelope_sender.capped` and acknowledge.
 7. WHEN the circuit breaker is open, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.circuit_open` and acknowledge.

@@ -314,11 +314,11 @@ describe("OutlookProvider.sendMessage", () => {
 describe("reportDSNFailureToEnvelopeSender — connected-mailbox adapters cannot bounce", () => {
   const BOUNCE = { providerMessageId: "msg-1", recipient: "user@example.com", bounceSender: "MAILER-DAEMON@example.com", status: "block_reject" as const };
 
-  it("Gmail returns provider_bounce_unsupported", async () => {
-    expect((await new GmailProvider(deps()).reportDSNFailureToEnvelopeSender(BOUNCE))._unsafeUnwrapErr()).toEqual({ kind: "provider_bounce_unsupported" });
+  it("Gmail returns report_dsn_failure_unsupported", async () => {
+    expect((await new GmailProvider(deps()).reportDSNFailureToEnvelopeSender(BOUNCE))._unsafeUnwrapErr()).toEqual({ kind: "report_dsn_failure_unsupported" });
   });
 
-  it("Outlook returns provider_bounce_unsupported", async () => {
-    expect((await new OutlookProvider(deps()).reportDSNFailureToEnvelopeSender(BOUNCE))._unsafeUnwrapErr()).toEqual({ kind: "provider_bounce_unsupported" });
+  it("Outlook returns report_dsn_failure_unsupported", async () => {
+    expect((await new OutlookProvider(deps()).reportDSNFailureToEnvelopeSender(BOUNCE))._unsafeUnwrapErr()).toEqual({ kind: "report_dsn_failure_unsupported" });
   });
 });

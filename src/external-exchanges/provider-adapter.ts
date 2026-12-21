@@ -34,11 +34,11 @@ export type ProviderSendError =
 
 export type ReportSendingFailureError =
   // The source delivered the message without an SMTP session of ours to refuse (a connected mailbox).
-  | { kind: "provider_bounce_unsupported" }
-  | { kind: "provider_bounce_throttled"; cause: unknown }
+  | { kind: "report_dsn_failure_unsupported" }
+  | { kind: "report_dsn_failure_throttled"; cause: unknown }
   // The provider refused to bounce this message (e.g. SES past its 24-hour window, or an id it never received).
-  | { kind: "provider_bounce_rejected"; cause: unknown }
-  | { kind: "provider_bounce_failed"; cause: unknown }
+  | { kind: "report_dsn_failure_rejected"; cause: unknown }
+  | { kind: "report_dsn_failure_failed"; cause: unknown }
 
 // ---------------------------------------------------------------------------
 // Provider adapter result types
@@ -52,7 +52,7 @@ export interface DSNEnvelopeSenderReportMessage {
 }
 
 export interface ResponseFromEnvelopeSender {
-  dsnMessageId: string
+  sesDeliveryConfirmationMessageId: string
 }
 
 export interface ActivationResult {
@@ -104,7 +104,7 @@ export interface SendResult {
 export interface InboundExchangeAdapter {
   /**
    * Refuses the message with an RFC 3464 DSN to its envelope sender. A source that cannot bounce
-   * returns `provider_bounce_unsupported` — never an absent method.
+   * returns `report_dsn_failure_unsupported` — never an absent method.
    */
   reportDSNFailureToEnvelopeSender(req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>>
 }

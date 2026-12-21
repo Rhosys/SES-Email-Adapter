@@ -16,7 +16,7 @@ EMX inbound ─────────────► signals queue ─► main
                                                                                           ├─ 24h cap claim
                                                                                           └─ resolveBounceAdapter(alias) .reportDSNFailureToEnvelopeSender
                                                                                                ├─ no emxId / exchange inactive: SesExchange → SendBounce
-                                                                                               └─ active exchange: adapters[emx.platform] → provider_bounce_unsupported
+                                                                                               └─ active exchange: adapters[emx.platform] → report_dsn_failure_unsupported
 ```
 
 SES has already answered 250 before any of this runs; the DSN is the only refusal channel. No receipt-rule changes.
@@ -60,13 +60,13 @@ export interface DSNEnvelopeSenderReportMessage {
   bounceSender: string;
   status: "block_reject" | "report_violation";
 }
-export interface ResponseFromEnvelopeSender { dsnMessageId: string }
+export interface ResponseFromEnvelopeSender { sesDeliveryConfirmationMessageId: string }
 
 export type ReportSendingFailureError =
-  | { kind: "provider_bounce_unsupported" }
-  | { kind: "provider_bounce_throttled"; cause: unknown }
-  | { kind: "provider_bounce_rejected"; cause: unknown }
-  | { kind: "provider_bounce_failed"; cause: unknown };
+  | { kind: "report_dsn_failure_unsupported" }
+  | { kind: "report_dsn_failure_throttled"; cause: unknown }
+  | { kind: "report_dsn_failure_rejected"; cause: unknown }
+  | { kind: "report_dsn_failure_failed"; cause: unknown };
 ```
 
 Unsupported is a returned failure, never an absent method — the existing `provider-adapter.ts` convention ("never as an absent method").
@@ -107,11 +107,11 @@ export class SesExchange implements InboundExchangeAdapter {
           RecipientDsnFields: { Action: "failed", Status: "5.7.1", DiagnosticCode: "smtp; 550 5.7.1 Message refused by recipient policy" },
         }],
       }));
-      return ok({ dsnMessageId: result.MessageId ?? "" });
+      return ok({ sesDeliveryConfirmationMessageId: result.MessageId ?? "" });
     } catch (e) {
-      if (isThrottling(e)) return err({ kind: "provider_bounce_throttled", cause: e });
-      if (isMessageRejected(e)) return err({ kind: "provider_bounce_rejected", cause: e });
-      return err({ kind: "provider_bounce_failed", cause: e });
+      if (isThrottling(e)) return err({ kind: "report_dsn_failure_throttled", cause: e });
+      if (isMessageRejected(e)) return err({ kind: "report_dsn_failure_rejected", cause: e });
+      return err({ kind: "report_dsn_failure_failed", cause: e });
     }
   }
 }
@@ -147,7 +147,7 @@ Persistence: every inbound-email signal built in `processInbound` copies both fi
 
 Existing signals are treated as having both fields from a type standpoint; there is no fallback, date cutoff, or optional handling. Reprocess never reads them for a decision — `shouldBounceDSNFailureBeSentToEnvelopeSender` returns false under `opts.force` before reading `envelopeSender`.
 
-`topmostReturnPath` scans the raw header block (up to the first empty line) and returns the address from the first `Return-Path:` line, angle brackets stripped, or `""` when absent. RFC 5321 §4.4 has the final delivering MTA (the provider) prepend this header from `MAIL FROM`, so the topmost one is the provider's; any sender-supplied copy sits below it. It scans the header block directly in the worker because the field is set before `processInbound` runs; a header-line scan is outside the sanitizer boundary, which contains body decoding only (ADR 011). The value never decides a bounce — connected-mailbox adapters return `provider_bounce_unsupported`.
+`topmostReturnPath` scans the raw header block (up to the first empty line) and returns the address from the first `Return-Path:` line, angle brackets stripped, or `""` when absent. RFC 5321 §4.4 has the final delivering MTA (the provider) prepend this header from `MAIL FROM`, so the topmost one is the provider's; any sender-supplied copy sits below it. It scans the header block directly in the worker because the field is set before `processInbound` runs; a header-line scan is outside the sanitizer boundary, which contains body decoding only (ADR 011). The value never decides a bounce — connected-mailbox adapters return `report_dsn_failure_unsupported`.
 
 ### 4. DKIM verification — isolated content sanitizer
 
@@ -222,22 +222,22 @@ async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, 
   if (bounceSender.isErr()) { await this.processingDb.releaseBounceSlot(p.accountId, p.recipient, p.senderETLD1); return err(bounceSender.error); }
 
   const result = await adapter.value.reportDSNFailureToEnvelopeSender({ providerMessageId: p.providerMessageId, recipient: p.recipient, bounceSender: bounceSender.value, status: p.status });
-  if (result.isOk()) { this.logger.track("Bounce sent to authenticated envelope sender.", { code: "report_dsn_failure_to_envelope_sender.sent", payload: p, bounceSender: bounceSender.value, dsnMessageId: result.value.dsnMessageId }); return ok(undefined); }
+  if (result.isOk()) { this.logger.track("Bounce sent to authenticated envelope sender.", { code: "report_dsn_failure_to_envelope_sender.sent", payload: p, bounceSender: bounceSender.value, sesDeliveryConfirmationMessageId: result.value.sesDeliveryConfirmationMessageId }); return ok(undefined); }
 
   switch (result.error.kind) {
-    case "provider_bounce_unsupported":
+    case "report_dsn_failure_unsupported":
       await this.processingDb.releaseBounceSlot(p.accountId, p.recipient, p.senderETLD1);
       this.logger.info("Bounce not supported by this exchange platform.", { code: "report_dsn_failure_to_envelope_sender.unsupported", payload: p });
       return ok(undefined);
-    case "provider_bounce_rejected":
+    case "report_dsn_failure_rejected":
       if (DateTime.fromISO(p.receivedAt).plus({ hours: 24 }) < DateTime.utc()) {
         this.logger.track(`Bounce not sent — SES bounce window expired: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.window_expired", payload: p, bounceSender: bounceSender.value, error: result.error });
       } else {
         this.logger.warn(`Bounce rejected by SES: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.rejected", payload: p, bounceSender: bounceSender.value, error: result.error });
       }
       return ok(undefined);
-    case "provider_bounce_throttled":
-    case "provider_bounce_failed":
+    case "report_dsn_failure_throttled":
+    case "report_dsn_failure_failed":
       await this.processingDb.releaseBounceSlot(p.accountId, p.recipient, p.senderETLD1);
       return err(result.error);
   }
@@ -306,7 +306,7 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 - `verifyDkimDomains` — fixtures: valid single signature, valid + forged second signature (only valid domain returned), body-modified message (none), DNS failure (none).
 - Processor — each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue; enqueue failure returns `err`.
 - `SesExchange` — error mapping (throttling, MessageRejected, other).
-- Connected-mailbox adapters — `reportDSNFailureToEnvelopeSender` returns `provider_bounce_unsupported`.
+- Connected-mailbox adapters — `reportDSNFailureToEnvelopeSender` returns `report_dsn_failure_unsupported`.
 - ReportDSNFailureToEnvelopeSenderWorker — sent, capped, circuit open, unsupported (slot released), window_expired TRACK, rejected WARN, throttled/failed (slot released, `err`), Bounce_Sender selection.
 - `create-handler` — SES message carries `providerMessageId`, `envelopeSender`; `report_dsn_failure_to_envelope_sender` routed before the SNS fallback.
 - Persistence — every inbound-email signal path (active, quarantine, each block path, Spoof block) persists `providerMessageId` and `envelopeSender`; `reprocessSignal` passes the stored values through.

@@ -342,9 +342,9 @@ describe("ImapAdapter.deactivate", () => {
 });
 
 describe("ImapAdapter.reportDSNFailureToEnvelopeSender", () => {
-  it("returns provider_bounce_unsupported without connecting, because an IMAP mailbox received the message on its own server", async () => {
+  it("returns report_dsn_failure_unsupported without connecting, because an IMAP mailbox received the message on its own server", async () => {
     const result = await createAdapter().reportDSNFailureToEnvelopeSender({ providerMessageId: "msg-1", recipient: "user@example.com", bounceSender: "MAILER-DAEMON@example.com", status: "block_reject" });
-    expect(result._unsafeUnwrapErr()).toEqual({ kind: "provider_bounce_unsupported" });
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "report_dsn_failure_unsupported" });
     expect(mockClient.connect).not.toHaveBeenCalled();
   });
 });
