@@ -504,6 +504,26 @@ export interface UnsubscribeInfo {
   url: string;
 }
 
+/**
+ * The headers an inbound email's processing relies on, read once from its raw header lines.
+ * Null when the email carries no such header (and on signals stored before these were kept).
+ */
+export interface EmailHeaderFields {
+  messageId: string | null;
+  inReplyTo: string | null;
+  /** Every msg-id in References, oldest first. */
+  references: string[] | null;
+  /** The topmost Return-Path, which the final delivering MTA prepends; "<>" for a null sender. */
+  returnPath: string | null;
+  autoSubmitted: string | null;
+  listUnsubscribe: string | null;
+  listUnsubscribePost: string | null;
+  /** X-Forwarded-To, else X-Original-To, else Resent-To. */
+  forwardedTo: string | null;
+  contentLanguage: string | null;
+  hopCount: number | null;
+}
+
 // ---------------------------------------------------------------------------
 // Shared fields across inbound and outbound email signals
 // ---------------------------------------------------------------------------
