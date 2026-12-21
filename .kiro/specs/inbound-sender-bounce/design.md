@@ -242,15 +242,15 @@ async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, 
 
 ```hcl
 # storage.tf
-resource "aws_sqs_queue" "bounces" {
-  name                       = "${var.service_name}-bounces"
+resource "aws_sqs_queue" "report_dsn_failure" {
+  name                       = "${var.service_name}-report-dsn-failure"
   visibility_timeout_seconds = 120
   message_retention_seconds  = 86400
 }
 
 # compute.tf
-resource "aws_lambda_event_source_mapping" "bounces" {
-  event_source_arn        = aws_sqs_queue.bounces.arn
+resource "aws_lambda_event_source_mapping" "report_dsn_failure" {
+  event_source_arn        = aws_sqs_queue.report_dsn_failure.arn
   function_name           = aws_lambda_alias.production.arn
   batch_size              = 1
   function_response_types = ["ReportBatchItemFailures"]
@@ -259,7 +259,7 @@ resource "aws_lambda_event_source_mapping" "bounces" {
 ```
 
 - `SESSend`: add `ses:SendBounce`.
-- `SQSSend` / `SQSConsume`: add `aws_sqs_queue.bounces.arn`.
+- `SQSSend` / `SQSConsume`: add `aws_sqs_queue.report_dsn_failure.arn`.
 - Main Lambda env: `REPORT_DSN_FAILURE_QUEUE_URL`.
 
 A second ESM on `signals` cannot be used: mappings on one queue compete for every message, and a mapping deletes messages that fail its filter criteria. `maximum_concurrency = 2` is the SQS ESM minimum; `SendBounce` is 1 TPS, and throttling is absorbed by SQS redelivery.

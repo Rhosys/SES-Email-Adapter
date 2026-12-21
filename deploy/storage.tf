@@ -80,6 +80,13 @@ resource "aws_sqs_queue" "signals" {
   message_retention_seconds  = 1209600 # 14 days (maximum)
 }
 
+# Why this is not on `signals`: see aws_lambda_event_source_mapping.report_dsn_failure.
+resource "aws_sqs_queue" "report_dsn_failure" {
+  name                       = "${var.service_name}-report-dsn-failure"
+  visibility_timeout_seconds = 120   # 2× Lambda timeout (60s)
+  message_retention_seconds  = 86400 # SES SendBounce refuses an email more than 24h after receipt
+}
+
 # SNS topic that SES notifies after storing to S3
 resource "aws_sns_topic" "ses_notifications" {
   name = "${var.service_name}-ses-notifications"

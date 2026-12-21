@@ -54,10 +54,10 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - [x] 9.3 Tests per design §Testing
   - _Requirements: 1.9, 5.2, 6.3, 7.1–7.7_
 
-- [ ] 10. Infrastructure
-  - [ ] 10.1 `aws_sqs_queue.bounces` + `aws_lambda_event_source_mapping.bounces` (same alias, `maximum_concurrency = 2`), with an OpenTofu comment explaining why the queue is dedicated
-  - [ ] 10.2 IAM: `ses:SendBounce`; bounces queue in `SQSSend` / `SQSConsume`
-  - [ ] 10.3 `REPORT_DSN_FAILURE_QUEUE_URL` env var
+- [x] 10. Infrastructure
+  - [x] 10.1 `aws_sqs_queue.report_dsn_failure` + `aws_lambda_event_source_mapping.report_dsn_failure` (same alias, `maximum_concurrency = 2`), with an OpenTofu comment explaining why the queue is dedicated
+  - [x] 10.2 IAM: `ses:SendBounce`; report-dsn-failure queue in `SQSSend` / `SQSConsume`
+  - [x] 10.3 `REPORT_DSN_FAILURE_QUEUE_URL` env var
   - _Requirements: 6.1, 6.2_
 
 - [ ] 11. Final checkpoint — `npm test` passes
