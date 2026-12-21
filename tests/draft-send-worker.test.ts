@@ -5,6 +5,7 @@ import type { IDraftSendThreadDb, IAttachmentContentStore } from "../src/process
 import type { ReplySender } from "../src/processor/incoming-email-processor.js";
 import type { DraftSendPayload } from "../src/processor/draft-send-dispatcher.js";
 import type { Signal } from "../src/types/index.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../src/types/index.js";
 import { createMockLogger } from "./helpers/mock-logger.js";
 import { validateRecipientMx, mxValidationError } from "../src/dns/mx-validator.js";
 
@@ -136,6 +137,17 @@ describe("DraftSendWorker", () => {
       gsi3pk: "ACCT#acct-001#MSGID#ses-msg-001@eu-central-1.amazonses.com",
       threadId: "thr-001",
     });
+  });
+
+  it("sends a draft replying to an inbound email without that email's hop count, so the reply restarts the loop guard at hop 1", async () => {
+    const draft = makeSignal({ data: { linkedSignalId: "sgn-inbound" } });
+    const inbound = makeSignal({ id: "sgn-inbound", source: "email", status: "active", data: { ...NO_EMAIL_HEADER_FIELDS, messageId: "<in-1@sender.org>", hopCount: 3, headers: { "message-id": ["<in-1@sender.org>"], "x-numaeel-hop-count": ["3"] } } });
+    vi.mocked(threadDb.getSignalById).mockResolvedValueOnce(ok(draft)).mockResolvedValueOnce(ok(inbound));
+
+    await worker.process(PAYLOAD);
+
+    expect(replySender.sendReply).toHaveBeenCalledWith(expect.objectContaining({ inReplyTo: "<in-1@sender.org>" }));
+    expect(vi.mocked(replySender.sendReply).mock.calls[0]![0]).not.toHaveProperty("hopCount");
   });
 
   it("resolves attachment bytes from the content store and passes them to sendReply", async () => {
