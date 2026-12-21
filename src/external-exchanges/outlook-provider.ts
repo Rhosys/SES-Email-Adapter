@@ -19,9 +19,9 @@ import type {
   ProviderDeactivationError,
   ProviderFetchError,
   ProviderSendError,
-  BounceRequest,
-  BounceResult,
-  ProviderBounceError,
+  DSNEnvelopeSenderReportMessage,
+  ResponseFromEnvelopeSender,
+  ReportSendingFailureError,
 } from "./provider-adapter.js";
 import { createVerifier } from "./jwks-verifier.js";
 import { extractMsgId } from "../processor/message-id.js";
@@ -303,7 +303,7 @@ export class OutlookProvider implements ProviderAdapter {
   }
 
   /** Outlook delivered the message to the user's mailbox itself; there is no SMTP session of ours to refuse. */
-  bounceMessage(_req: BounceRequest): Promise<Result<BounceResult, ProviderBounceError>> {
+  reportDSNFailureToEnvelopeSender(_req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>> {
     return Promise.resolve(err({ kind: "provider_bounce_unsupported" }));
   }
 

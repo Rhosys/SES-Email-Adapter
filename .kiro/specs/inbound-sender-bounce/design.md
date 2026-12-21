@@ -14,7 +14,7 @@ EMX inbound ─────────────► signals queue ─► main
                                      report-dsn-failure queue ─► main Lambda (own ESM) ─► ReportDSNFailureToEnvelopeSenderWorker
                                                                                           ├─ circuit breaker
                                                                                           ├─ 24h cap claim
-                                                                                          └─ resolveBounceAdapter(alias) .bounceMessage
+                                                                                          └─ resolveBounceAdapter(alias) .reportDSNFailureToEnvelopeSender
                                                                                                ├─ no emxId / exchange inactive: SesExchange → SendBounce
                                                                                                └─ active exchange: adapters[emx.platform] → provider_bounce_unsupported
 ```
@@ -48,21 +48,21 @@ Sender-controlled text. AWS's own receipt-notification example contains no SES `
 ```ts
 /** What every inbound source can do with a message it delivered to us. */
 export interface InboundExchangeAdapter {
-  bounceMessage(req: BounceRequest): Promise<Result<BounceResult, ProviderBounceError>>;
+  reportDSNFailureToEnvelopeSender(req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>>;
 }
 
 /** A user-connected mailbox: the inbound capabilities plus the connection lifecycle and sending. */
 export interface ProviderAdapter extends InboundExchangeAdapter { /* activate, renew, deactivate, fetchMessage, sendMessage — unchanged */ }
 
-export interface BounceRequest {
+export interface DSNEnvelopeSenderReportMessage {
   providerMessageId: string;
   recipient: string;
   bounceSender: string;
   status: "block_reject" | "report_violation";
 }
-export interface BounceResult { dsnMessageId: string }
+export interface ResponseFromEnvelopeSender { dsnMessageId: string }
 
-export type ProviderBounceError =
+export type ReportSendingFailureError =
   | { kind: "provider_bounce_unsupported" }
   | { kind: "provider_bounce_throttled"; cause: unknown }
   | { kind: "provider_bounce_rejected"; cause: unknown }
@@ -96,7 +96,7 @@ Same branches as `resolveRoute`: no `emxId` → SES; exchange missing or not act
 
 ```ts
 export class SesExchange implements InboundExchangeAdapter {
-  async bounceMessage(req: BounceRequest): Promise<Result<BounceResult, ProviderBounceError>> {
+  async reportDSNFailureToEnvelopeSender(req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>> {
     try {
       const result = await this.ses.send(new SendBounceCommand({
         OriginalMessageId: req.providerMessageId,
@@ -221,7 +221,7 @@ async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, 
   const bounceSender = await this.resolveBounceSender(p.accountId, p.recipient);
   if (bounceSender.isErr()) { await this.processingDb.releaseBounceSlot(p.accountId, p.recipient, p.senderETLD1); return err(bounceSender.error); }
 
-  const result = await adapter.value.bounceMessage({ providerMessageId: p.providerMessageId, recipient: p.recipient, bounceSender: bounceSender.value, status: p.status });
+  const result = await adapter.value.reportDSNFailureToEnvelopeSender({ providerMessageId: p.providerMessageId, recipient: p.recipient, bounceSender: bounceSender.value, status: p.status });
   if (result.isOk()) { this.logger.track("Bounce sent to authenticated envelope sender.", { code: "report_dsn_failure_to_envelope_sender.sent", payload: p, bounceSender: bounceSender.value, dsnMessageId: result.value.dsnMessageId }); return ok(undefined); }
 
   switch (result.error.kind) {
@@ -306,7 +306,7 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 - `verifyDkimDomains` — fixtures: valid single signature, valid + forged second signature (only valid domain returned), body-modified message (none), DNS failure (none).
 - Processor — each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue; enqueue failure returns `err`.
 - `SesExchange` — error mapping (throttling, MessageRejected, other).
-- Connected-mailbox adapters — `bounceMessage` returns `provider_bounce_unsupported`.
+- Connected-mailbox adapters — `reportDSNFailureToEnvelopeSender` returns `provider_bounce_unsupported`.
 - ReportDSNFailureToEnvelopeSenderWorker — sent, capped, circuit open, unsupported (slot released), window_expired TRACK, rejected WARN, throttled/failed (slot released, `err`), Bounce_Sender selection.
 - `create-handler` — SES message carries `providerMessageId`, `envelopeSender`; `report_dsn_failure_to_envelope_sender` routed before the SNS fallback.
 - Persistence — every inbound-email signal path (active, quarantine, each block path, Spoof block) persists `providerMessageId` and `envelopeSender`; `reprocessSignal` passes the stored values through.

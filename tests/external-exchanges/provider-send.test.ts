@@ -311,14 +311,14 @@ describe("OutlookProvider.sendMessage", () => {
 // A connected mailbox delivered the message from its own server, so there is no SMTP session of
 // ours to refuse and no provider API that generates a DSN for it. Bouncing is unsupported, and is
 // returned as a failure (never an absent method) so the Bounce_Worker can acknowledge it.
-describe("bounceMessage — connected-mailbox adapters cannot bounce", () => {
+describe("reportDSNFailureToEnvelopeSender — connected-mailbox adapters cannot bounce", () => {
   const BOUNCE = { providerMessageId: "msg-1", recipient: "user@example.com", bounceSender: "MAILER-DAEMON@example.com", status: "block_reject" as const };
 
   it("Gmail returns provider_bounce_unsupported", async () => {
-    expect((await new GmailProvider(deps()).bounceMessage(BOUNCE))._unsafeUnwrapErr()).toEqual({ kind: "provider_bounce_unsupported" });
+    expect((await new GmailProvider(deps()).reportDSNFailureToEnvelopeSender(BOUNCE))._unsafeUnwrapErr()).toEqual({ kind: "provider_bounce_unsupported" });
   });
 
   it("Outlook returns provider_bounce_unsupported", async () => {
-    expect((await new OutlookProvider(deps()).bounceMessage(BOUNCE))._unsafeUnwrapErr()).toEqual({ kind: "provider_bounce_unsupported" });
+    expect((await new OutlookProvider(deps()).reportDSNFailureToEnvelopeSender(BOUNCE))._unsafeUnwrapErr()).toEqual({ kind: "provider_bounce_unsupported" });
   });
 });

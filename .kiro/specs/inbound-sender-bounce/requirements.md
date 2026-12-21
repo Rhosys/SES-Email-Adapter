@@ -31,9 +31,9 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 #### Acceptance Criteria
 
 1. `EMX_PLATFORMS` SHALL remain `["gmail", "outlook", "imap", "jmap"]`; SES is not a platform value.
-2. Every adapter SHALL implement `InboundExchangeAdapter.bounceMessage`. `ProviderAdapter` (connected-mailbox platforms) SHALL extend `InboundExchangeAdapter`.
+2. Every adapter SHALL implement `InboundExchangeAdapter.reportDSNFailureToEnvelopeSender`. `ProviderAdapter` (connected-mailbox platforms) SHALL extend `InboundExchangeAdapter`.
 3. A new `SesExchange` SHALL implement `InboundExchangeAdapter` only.
-4. Connected-mailbox adapters SHALL return `{ kind: "provider_bounce_unsupported" }` from `bounceMessage`.
+4. Connected-mailbox adapters SHALL return `{ kind: "provider_bounce_unsupported" }` from `reportDSNFailureToEnvelopeSender`.
 5. `InboundSignalMessage` and `InboundEmailSignalData` SHALL both carry required `providerMessageId: string` and `envelopeSender: string`; `InboundEmailSignalData` SHALL also carry required `verifiedDkimDomains: string[]`, so the bounce decision runs the same on a redelivery.
 6. `create-handler.ts` SHALL set `providerMessageId: ses.mail.messageId` and `envelopeSender: ses.mail.source`.
 7. `emx-inbound-worker.ts` SHALL set `providerMessageId` from its payload and `envelopeSender` from the topmost `Return-Path` header of the fetched raw MIME (angle brackets stripped; empty string when absent).
@@ -84,7 +84,7 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 
 #### Acceptance Criteria
 
-1. `SesExchange.bounceMessage` SHALL call SES v1 `SendBounce` with `OriginalMessageId = providerMessageId`.
+1. `SesExchange.reportDSNFailureToEnvelopeSender` SHALL call SES v1 `SendBounce` with `OriginalMessageId = providerMessageId`.
 2. WHEN the recipient's domain is registered on the account with `senderSetupComplete = true`, THE Bounce_Sender SHALL be `MAILER-DAEMON@{recipient domain}`; OTHERWISE `MAILER-DAEMON@{MAIL_DOMAIN}`.
 3. THE DSN SHALL contain one `BouncedRecipientInfo` for the primary recipient with `RecipientDsnFields` `Action: failed`, `Status: 5.7.1`, `DiagnosticCode: smtp; 550 5.7.1 …`.
 4. THE `Explanation` SHALL differ by status: `block_reject` → refused by recipient; `report_violation` → reported as a policy violation.

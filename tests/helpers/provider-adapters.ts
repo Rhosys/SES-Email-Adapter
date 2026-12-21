@@ -10,7 +10,7 @@ export function makeMockAdapter(overrides?: Partial<ProviderAdapter>): ProviderA
     deactivate: vi.fn(),
     fetchMessage: vi.fn(),
     sendMessage: vi.fn(),
-    bounceMessage: vi.fn(),
+    reportDSNFailureToEnvelopeSender: vi.fn(),
     ...overrides,
   };
 }

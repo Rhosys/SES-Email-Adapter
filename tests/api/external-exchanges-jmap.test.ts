@@ -60,7 +60,7 @@ function makeJmapAdapter(): ProviderAdapter {
     deactivate: vi.fn().mockResolvedValue(ok(undefined)),
     fetchMessage: vi.fn().mockResolvedValue(ok({ rawMime: new Uint8Array(), receivedAt: "2025-01-01T00:00:00Z" })),
     sendMessage: vi.fn(),
-    bounceMessage: vi.fn(),
+    reportDSNFailureToEnvelopeSender: vi.fn(),
   };
 }
 

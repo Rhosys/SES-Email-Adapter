@@ -62,7 +62,7 @@ function makeExchangesDb() {
 function makeGmailAdapter(activateResult: unknown = ok({ syncCursor: "1", expiresAt: "2026-09-01T00:00:00Z", providerSubscriptionId: "watch", emailAddress: "user@gmail.com" })) {
   return {
     activate: vi.fn().mockResolvedValue(activateResult),
-    renew: vi.fn(), deactivate: vi.fn(), fetchMessage: vi.fn(), sendMessage: vi.fn(), bounceMessage: vi.fn(),
+    renew: vi.fn(), deactivate: vi.fn(), fetchMessage: vi.fn(), sendMessage: vi.fn(), reportDSNFailureToEnvelopeSender: vi.fn(),
   };
 }
 

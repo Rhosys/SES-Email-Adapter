@@ -32,7 +32,7 @@ export type ProviderSendError =
   // Retrying the identical payload will fail identically.
   | { kind: "provider_send_rejected"; cause: unknown }
 
-export type ProviderBounceError =
+export type ReportSendingFailureError =
   // The source delivered the message without an SMTP session of ours to refuse (a connected mailbox).
   | { kind: "provider_bounce_unsupported" }
   | { kind: "provider_bounce_throttled"; cause: unknown }
@@ -44,14 +44,14 @@ export type ProviderBounceError =
 // Provider adapter result types
 // ---------------------------------------------------------------------------
 
-export interface BounceRequest {
+export interface DSNEnvelopeSenderReportMessage {
   providerMessageId: string
   recipient: string
   bounceSender: string
   status: "block_reject" | "report_violation"
 }
 
-export interface BounceResult {
+export interface ResponseFromEnvelopeSender {
   dsnMessageId: string
 }
 
@@ -106,7 +106,7 @@ export interface InboundExchangeAdapter {
    * Refuses the message with an RFC 3464 DSN to its envelope sender. A source that cannot bounce
    * returns `provider_bounce_unsupported` — never an absent method.
    */
-  bounceMessage(req: BounceRequest): Promise<Result<BounceResult, ProviderBounceError>>
+  reportDSNFailureToEnvelopeSender(req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>>
 }
 
 /** A user-connected mailbox: the inbound capabilities plus the connection lifecycle and sending. */
