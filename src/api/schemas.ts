@@ -163,6 +163,7 @@ export const ConversationData = z.object({
   workflow: z.literal("conversation"),
   sentiment: z.enum(["positive", "neutral", "negative", "urgent"]),
   requiresReply: z.boolean(),
+  muteUrl: z.string().optional(),
 }).openapi("ConversationData");
 
 export const CrmData = z.object({
@@ -180,6 +181,8 @@ export const PackageData = z.object({
   trackingUrl: z.string().optional(),
   estimatedDelivery: z.string().optional(),
   items: z.array(z.object({ name: z.string(), quantity: z.number(), price: z.number().optional() })).optional(),
+  totalAmount: z.number().optional(),
+  currency: z.string().optional(),
 }).openapi("PackageData");
 
 export const TravelData = z.object({
@@ -194,6 +197,9 @@ export const TravelData = z.object({
   passengers: z.array(z.object({ name: z.string() })).optional(),
   totalAmount: z.number().optional(),
   currency: z.string().optional(),
+  flightNumber: z.string().optional(),
+  seatNumber: z.string().optional(),
+  boardingTime: z.string().optional(),
 }).openapi("TravelData");
 
 export const PaymentsData = z.object({
@@ -208,6 +214,7 @@ export const PaymentsData = z.object({
   accountLastFour: z.string().optional(),
   downloadUrl: z.string().optional(),
   managementUrl: z.string().optional(),
+  paymentUrl: z.string().optional(),
 }).openapi("PaymentsData");
 
 export const ContentData = z.object({
@@ -242,6 +249,7 @@ export const HealthcareData = z.object({
   location: z.string().optional(),
   requiresAction: z.boolean(),
   portalUrl: z.string().optional(),
+  patientName: z.string().optional(),
 }).openapi("HealthcareData");
 
 export const JobData = z.object({
@@ -253,6 +261,9 @@ export const JobData = z.object({
   salary: z.string().optional(),
   interviewDate: z.string().optional(),
   applicationStatus: z.enum(["submitted", "reviewing", "interview", "offer", "rejected"]).optional(),
+  contactName: z.string().optional(),
+  contactEmail: z.string().optional(),
+  actionUrl: z.string().optional(),
 }).openapi("JobData");
 
 export const SupportData = z.object({
@@ -279,6 +290,7 @@ export const EventsData = z.object({
   venueAddress: z.string().optional(),
   eventDate: z.string().optional(),
   eventStartDatetime: z.string().optional(),
+  eventEndDate: z.string().optional(),
   eventEndDatetime: z.string().optional(),
   description: z.string().optional(),
   performer: z.string().optional(),
