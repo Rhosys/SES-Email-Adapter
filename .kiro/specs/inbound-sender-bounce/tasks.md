@@ -43,26 +43,26 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
 
 - [ ] 8. SES exchange
   - [x] 8.1 Add pinned `@aws-sdk/client-ses`; implement `SesExchange.reportDSNFailureToEnvelopeSender`
-  - [ ] 8.2 Construct `SesExchange` in `composite-root.ts` and inject it with the existing `emxAdapters` record into the ReportDSNFailureToEnvelopeSenderWorker (done with task 10, which creates the worker)
+  - [ ] 8.2 Construct `SesExchange` in `composite-root.ts` and inject it with the existing `emxAdapters` record into the ReportDSNFailureToEnvelopeSenderWorker (done with task 9, which creates the worker)
   - [x] 8.3 Tests: error mapping
   - _Requirements: 1.3, 5.1, 5.3, 5.4_
 
-- [ ] 9. Circuit breaker
-  - [ ] 9.1 `SesAccountBounceRate.isBelowDSNFailureReportThreshold` (cached `Reputation.BounceRate`); resolve design §Open items 1
-  - [ ] 9.2 Tests: breaker open/closed/cached
-  - _Requirements: 6.3_
 
-- [ ] 10. ReportDSNFailureToEnvelopeSenderWorker
-  - [ ] 10.1 Implement `src/processor/report-dsn-failure-to-envelope-sender-worker.ts` per design §7, including `resolveBounceAdapter` (mirrors `resolveRoute`) and `resolveBounceSender`
-  - [ ] 10.2 Route `report_dsn_failure_to_envelope_sender` in `processSqsRecord` before the SNS fallback
-  - [ ] 10.3 Tests per design §Testing
-  - _Requirements: 1.9, 5.2, 6.4, 7.1–7.8_
+- [ ] 9. ReportDSNFailureToEnvelopeSenderWorker
+  - [ ] 9.1 Implement `src/processor/report-dsn-failure-to-envelope-sender-worker.ts` per design §7, including `resolveBounceAdapter` (mirrors `resolveRoute`) and `resolveBounceSender`
+  - [ ] 9.2 Route `report_dsn_failure_to_envelope_sender` in `processSqsRecord` before the SNS fallback
+  - [ ] 9.3 Tests per design §Testing
+  - _Requirements: 1.9, 5.2, 6.3, 7.1–7.7_
 
-- [ ] 11. Infrastructure
-  - [ ] 11.1 `aws_sqs_queue.bounces` + `aws_lambda_event_source_mapping.bounces` (same alias, `maximum_concurrency = 2`)
-  - [ ] 11.2 IAM: `ses:SendBounce`, `cloudwatch:GetMetricData`; bounces queue in `SQSSend` / `SQSConsume`
-  - [ ] 11.3 `REPORT_DSN_FAILURE_QUEUE_URL` env var
-  - [ ] 11.4 Integration infra transform handles the new resources
+- [ ] 10. Infrastructure
+  - [ ] 10.1 `aws_sqs_queue.bounces` + `aws_lambda_event_source_mapping.bounces` (same alias, `maximum_concurrency = 2`), with an OpenTofu comment explaining why the queue is dedicated
+  - [ ] 10.2 IAM: `ses:SendBounce`; bounces queue in `SQSSend` / `SQSConsume`
+  - [ ] 10.3 `REPORT_DSN_FAILURE_QUEUE_URL` env var
+  - [ ] 10.4 Integration infra transform handles the new resources
   - _Requirements: 6.1, 6.2_
 
-- [ ] 12. Final checkpoint — `npm test` passes
+- [ ] 11. Final checkpoint — `npm test` passes
+
+## Follow-ups (after this spec is complete)
+
+- Track the SES account's reputation (bounce and complaint rates). Separate from DSN reporting: DSNs are not gated on it.

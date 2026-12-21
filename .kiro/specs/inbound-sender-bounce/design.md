@@ -12,7 +12,6 @@ EMX inbound ─────────────► signals queue ─► main
                                                              │ shouldBounceDSNFailureBeSentToEnvelopeSender(...)
                                                              ▼
                                      report-dsn-failure queue ─► main Lambda (own ESM) ─► ReportDSNFailureToEnvelopeSenderWorker
-                                                                                          ├─ circuit breaker
                                                                                           └─ resolveBounceAdapter(alias) .reportDSNFailureToEnvelopeSender
                                                                                                ├─ no emxId / exchange inactive: SesExchange → SendBounce
                                                                                                └─ active exchange: adapters[emx.platform] → report_dsn_failure_unsupported
@@ -205,10 +204,6 @@ interface ReportDSNFailureToEnvelopeSenderPayload {
 
 ```ts
 async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, unknown>> {
-  const belowThreshold = await this.sesAccountBounceRate.isBelowDSNFailureReportThreshold();
-  if (belowThreshold.isErr()) return err(belowThreshold.error);
-  if (!belowThreshold.value) { this.logger.track("Bounce suppressed — bounce-rate circuit breaker open.", { code: "report_dsn_failure_to_envelope_sender.circuit_open", payload: p }); return ok(undefined); }
-
   const adapter = await this.resolveBounceAdapter(p.accountId, p.recipient);
   if (adapter.isErr()) return err(adapter.error);
 
@@ -240,10 +235,6 @@ async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, 
 - Age is never a gate; it only labels an SES rejection.
 - No per-sender cap and no record of sent DSNs: `SendBounce` documents only a 1-per-second account rate and the 24-hour window, and no RFC limits DSNs per sender (RFC 3834's per-period limit covers personal/group responders and excludes DSNs, §1.1). An SQS redelivery after a successful send sends a duplicate DSN; that is accepted.
 
-### 8. Circuit breaker — `SesAccountBounceRate`
-
-Reads CloudWatch `AWS/SES` `Reputation.BounceRate` via `GetMetricData`, cached per container for 5 minutes. Open when above the threshold (§Open items 1). Requires `cloudwatch:GetMetricData`.
-
 ## Infrastructure — `deploy/`
 
 ```hcl
@@ -265,7 +256,6 @@ resource "aws_lambda_event_source_mapping" "bounces" {
 ```
 
 - `SESSend`: add `ses:SendBounce`.
-- New statement: `cloudwatch:GetMetricData`.
 - `SQSSend` / `SQSConsume`: add `aws_sqs_queue.bounces.arn`.
 - Main Lambda env: `REPORT_DSN_FAILURE_QUEUE_URL`.
 - `tests-integration/infrastructure/transform-tf.ts`: handle the new queue and ESM.
@@ -274,13 +264,9 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 
 ## Risks
 
-- **Account reputation**: `SendBounce` has no tenant/configuration set; DSNs count against the account shared with all customer outbound mail. Mitigated by the envelope gate and the circuit breaker. Not verified: the `SendBounce` reference does not say whether DSNs count toward the account bounce rate.
+- **Account reputation**: `SendBounce` has no tenant/configuration set, and its reference does not say whether DSNs count toward the account bounce rate. RFC 5321 §4.5.5 sends a DSN with a null (`<>`) reverse-path and generates no notification for a message with a null reverse-path, so a DSN that fails to deliver produces no bounce back to us. Tracking account reputation is a follow-up (tasks.md §Follow-ups).
 - **Bounce classification at the provider**: a `5.7.1` policy DSN may be classified as transient/content-rejected and not count toward the sender's hard-bounce rate. Not verified for SES or SendGrid.
 - **1 TPS**: bursts above ~1/s queue up; anything still queued after 24h surfaces as `window_expired`.
-
-## Open items
-
-1. **Circuit-breaker threshold** — value not chosen; SES publication of `Reputation.BounceRate` for this account not verified.
 
 ## Related defects (out of scope)
 
@@ -294,7 +280,7 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 - Processor — each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue; enqueue failure returns `err`.
 - `SesExchange` — error mapping (throttling, MessageRejected, other).
 - Connected-mailbox adapters — `reportDSNFailureToEnvelopeSender` returns `report_dsn_failure_unsupported`.
-- ReportDSNFailureToEnvelopeSenderWorker — sent, circuit open, unsupported, window_expired TRACK, rejected WARN, throttled/failed (`err`), Bounce_Sender selection.
+- ReportDSNFailureToEnvelopeSenderWorker — sent, unsupported, window_expired TRACK, rejected WARN, throttled/failed (`err`), Bounce_Sender selection.
 - `create-handler` — SES message carries `providerMessageId`, `envelopeSender`; `report_dsn_failure_to_envelope_sender` routed before the SNS fallback.
 - Persistence — every inbound-email signal path (active, quarantine, each block path, Spoof block) persists `providerMessageId` and `envelopeSender`; `reprocessSignal` passes the stored values through.
 - `resolveBounceAdapter` — no alias, alias without `emxId`, missing exchange, inactive exchange → SES; active exchange → `adapters[emx.platform]`.
