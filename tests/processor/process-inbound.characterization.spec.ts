@@ -1210,7 +1210,7 @@ describe("processInbound — reports the DSN failure to an authenticated envelop
   const ALIGNED_DKIM_DOMAINS = ["sender.org"];
 
   function expectedPayload(status: "block_reject" | "report_violation") {
-    return { accountId: ACCOUNT_ID, providerMessageId: PROVIDER_MESSAGE_ID, recipient: RECIPIENT, senderETLD1: SENDER_ETLD1, status, receivedAt: TIMESTAMP };
+    return { accountId: ACCOUNT_ID, providerMessageId: PROVIDER_MESSAGE_ID, recipient: RECIPIENT, status, receivedAt: TIMESTAMP };
   }
 
   function withAlignedDkim(h: Harness): void {

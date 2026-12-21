@@ -194,7 +194,6 @@ interface ReportDSNFailureToEnvelopeSenderPayload {
   accountId: string;
   providerMessageId: string;
   recipient: string;
-  senderETLD1: string;     // header From org domain
   status: "block_reject" | "report_violation";
   receivedAt: string;      // only to classify a rejection as window_expired
 }

@@ -14,7 +14,7 @@ vi.mock("@aws-sdk/client-sqs", () => ({
 import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 
-const PAYLOAD = { accountId: "acct-1", providerMessageId: "ses-1", recipient: "user@example.com", senderETLD1: "sender.org", status: "block_reject" as const, receivedAt: "2026-12-01T00:00:00.000Z" };
+const PAYLOAD = { accountId: "acct-1", providerMessageId: "ses-1", recipient: "user@example.com", status: "block_reject" as const, receivedAt: "2026-12-01T00:00:00.000Z" };
 
 describe("SignalQueue.sendToReportDSNFailureQueue", () => {
   it("sends to the dedicated report-dsn-failure queue with its message type", async () => {

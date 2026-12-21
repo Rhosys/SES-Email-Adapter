@@ -23,8 +23,6 @@ export interface ReportDSNFailureToEnvelopeSenderPayload {
   accountId: string;
   providerMessageId: string;
   recipient: string;
-  /** Header From organisational domain: the 24h cap key, the same key sender policies use. */
-  senderETLD1: string;
   status: "block_reject" | "report_violation";
   /** Only used to classify an SES rejection as the bounce window having expired. */
   receivedAt: string;
