@@ -297,6 +297,31 @@ describe("JS rule context — Property 2: context preparation produces exactly t
     expect(ctx.signal).not.toHaveProperty("attachments");
   });
 
+  it("executionContext.signal carries the email's unsubscribe info when it has one", async () => {
+    const mockExecutor = { invoke: vi.fn().mockResolvedValue(ok({ value: false })), validateAst: vi.fn(), validateAstBatch: vi.fn() };
+    const evaluator = new JsonLogicRuleEvaluator(createMockLogger(), mockExecutor, { annotateRuleError: vi.fn().mockResolvedValue(ok(undefined)) });
+    const unsubscribe = { type: "server" as const, url: "https://list.example/u" };
+    const signal = makeSignal({ data: { unsubscribe } });
+    const rule: Rule = { id: "r-1", accountId: "acc-1", name: "test", condition: "return false", conditionType: "js", actions: [], status: "enabled", priorityOrder: 1, createdAt: "", updatedAt: "" };
+
+    await evaluator.evaluate(rule, { signal, thread: makeThread({}), isMatchedThread: false });
+
+    expect(mockExecutor.invoke.mock.calls[0]![0].executionContext.signal.unsubscribe).toEqual(unsubscribe);
+  });
+
+  it.each([
+    { label: "matches an email that has unsubscribe info", unsubscribe: { type: "website" as const, url: "https://list.example/u" }, matched: true },
+    { label: "does not match an email without unsubscribe info", unsubscribe: undefined, matched: false },
+  ])("a JSON-logic rule on signal.unsubscribe $label", async ({ unsubscribe, matched }) => {
+    const evaluator = new JsonLogicRuleEvaluator(createMockLogger(), { invoke: vi.fn(), validateAst: vi.fn(), validateAstBatch: vi.fn() }, { annotateRuleError: vi.fn().mockResolvedValue(ok(undefined)) });
+    const signal = makeSignal({ data: unsubscribe ? { unsubscribe } : {} });
+    const rule: Rule = { id: "r-1", accountId: "acc-1", name: "test", condition: '{"!!":{"var":"signal.unsubscribe"}}', conditionType: "json_logic", actions: [], status: "enabled", priorityOrder: 1, createdAt: "", updatedAt: "" };
+
+    const result = await evaluator.evaluate(rule, { signal, thread: makeThread({}), isMatchedThread: false });
+
+    expect(result.matched).toBe(matched);
+  });
+
   it("executionContext.thread has exactly {id, labels, urgency, summary, workflow, status}", async () => {
     const mockExecutor = { invoke: vi.fn().mockResolvedValue(ok({ value: false })), validateAst: vi.fn(), validateAstBatch: vi.fn() };
     const evaluator = new JsonLogicRuleEvaluator(createMockLogger(), mockExecutor, { annotateRuleError: vi.fn().mockResolvedValue(ok(undefined)) });

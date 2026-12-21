@@ -1,7 +1,7 @@
 import type { Signal, Thread } from "../types/index.js";
 
 import { isInboundEmailSignalData } from "../types/index.js";
-import type { EmailAddress, Workflow, WorkflowData } from "../types/index.js";
+import type { EmailAddress, UnsubscribeInfo, Workflow, WorkflowData } from "../types/index.js";
 import { hasCalendarAttachment } from "./calendar/ics-parser.js";
 
 // Curated signal/thread shape exposed to rule conditions and template functions.
@@ -25,6 +25,7 @@ export interface RuleSignalContext {
   // This message's own labels (e.g. system:sender:untrusted for THIS sender), as opposed to the
   // thread's labels, which accumulate every message's labels and are never removed.
   labels: string[];
+  unsubscribe?: UnsubscribeInfo;
 }
 export type RuleThreadContext = Pick<Thread, "id" | "labels" | "urgency" | "summary" | "workflow" | "status">;
 
@@ -40,6 +41,7 @@ export function toRuleSignalContext(signal: Signal): RuleSignalContext {
     recipientAddress: data.recipientAddress,
     hasCalendarInvite: hasCalendarAttachment(data.attachments ?? []),
     labels: signal.labels,
+    ...(data.unsubscribe !== undefined ? { unsubscribe: data.unsubscribe } : {}),
     ...(isInboundEmailSignalData(data) ? { workflow: data.workflow, workflowData: data.workflowData } : {}),
   };
 }
