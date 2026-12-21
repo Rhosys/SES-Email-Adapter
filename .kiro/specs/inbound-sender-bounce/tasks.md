@@ -42,9 +42,9 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - _Requirements: 3.2, 3.3, 4.2, 4.3, 6.1_
 
 - [ ] 8. SES exchange
-  - [ ] 8.1 Add pinned `@aws-sdk/client-ses`; implement `SesExchange.reportDSNFailureToEnvelopeSender`
-  - [ ] 8.2 Construct `SesExchange` in `composite-root.ts` and inject it with the existing `emxAdapters` record into the ReportDSNFailureToEnvelopeSenderWorker
-  - [ ] 8.3 Tests: error mapping
+  - [x] 8.1 Add pinned `@aws-sdk/client-ses`; implement `SesExchange.reportDSNFailureToEnvelopeSender`
+  - [ ] 8.2 Construct `SesExchange` in `composite-root.ts` and inject it with the existing `emxAdapters` record into the ReportDSNFailureToEnvelopeSenderWorker (done with task 10, which creates the worker)
+  - [x] 8.3 Tests: error mapping
   - _Requirements: 1.3, 5.1, 5.3, 5.4_
 
 - [ ] 9. Cap and circuit breaker
