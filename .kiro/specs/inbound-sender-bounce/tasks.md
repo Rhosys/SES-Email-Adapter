@@ -47,17 +47,16 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - [x] 8.3 Tests: error mapping
   - _Requirements: 1.3, 5.1, 5.3, 5.4_
 
-- [ ] 9. Cap and circuit breaker
-  - [ ] 9.1 `ProcessingDatabase.claimBounceSlot` / `releaseBounceSlot` (conditional put, 24h TTL)
-  - [ ] 9.2 `reputationGuard` (cached `Reputation.BounceRate`); resolve design §Open items 1
-  - [ ] 9.3 Tests: claim/already_claimed/release; breaker open/closed/cached
-  - _Requirements: 6.3, 6.4_
+- [ ] 9. Circuit breaker
+  - [ ] 9.1 `SesAccountBounceRate.isBelowDSNFailureReportThreshold` (cached `Reputation.BounceRate`); resolve design §Open items 1
+  - [ ] 9.2 Tests: breaker open/closed/cached
+  - _Requirements: 6.3_
 
 - [ ] 10. ReportDSNFailureToEnvelopeSenderWorker
   - [ ] 10.1 Implement `src/processor/report-dsn-failure-to-envelope-sender-worker.ts` per design §7, including `resolveBounceAdapter` (mirrors `resolveRoute`) and `resolveBounceSender`
   - [ ] 10.2 Route `report_dsn_failure_to_envelope_sender` in `processSqsRecord` before the SNS fallback
   - [ ] 10.3 Tests per design §Testing
-  - _Requirements: 1.9, 5.2, 6.5, 7.1–7.9_
+  - _Requirements: 1.9, 5.2, 6.4, 7.1–7.8_
 
 - [ ] 11. Infrastructure
   - [ ] 11.1 `aws_sqs_queue.bounces` + `aws_lambda_event_source_mapping.bounces` (same alias, `maximum_concurrency = 2`)

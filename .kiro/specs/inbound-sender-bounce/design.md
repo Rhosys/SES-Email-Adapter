@@ -13,7 +13,6 @@ EMX inbound ─────────────► signals queue ─► main
                                                              ▼
                                      report-dsn-failure queue ─► main Lambda (own ESM) ─► ReportDSNFailureToEnvelopeSenderWorker
                                                                                           ├─ circuit breaker
-                                                                                          ├─ 24h cap claim
                                                                                           └─ resolveBounceAdapter(alias) .reportDSNFailureToEnvelopeSender
                                                                                                ├─ no emxId / exchange inactive: SesExchange → SendBounce
                                                                                                └─ active exchange: adapters[emx.platform] → report_dsn_failure_unsupported
@@ -195,7 +194,7 @@ interface ReportDSNFailureToEnvelopeSenderPayload {
   accountId: string;
   providerMessageId: string;
   recipient: string;
-  senderETLD1: string;     // header From org domain — cap key, same key sender policies use
+  senderETLD1: string;     // header From org domain
   status: "block_reject" | "report_violation";
   receivedAt: string;      // only to classify a rejection as window_expired
 }
@@ -207,26 +206,21 @@ interface ReportDSNFailureToEnvelopeSenderPayload {
 
 ```ts
 async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, unknown>> {
-  const breaker = await this.reputationGuard.isBounceSendingAllowed();
-  if (breaker.isErr()) return err(breaker.error);
-  if (!breaker.value) { this.logger.track("Bounce suppressed — bounce-rate circuit breaker open.", { code: "report_dsn_failure_to_envelope_sender.circuit_open", payload: p }); return ok(undefined); }
-
-  const claim = await this.processingDb.claimBounceSlot(p.accountId, p.recipient, p.senderETLD1);
-  if (claim.isErr() && claim.error.kind === "already_claimed") { this.logger.info("Bounce skipped — already sent to this sender within 24h.", { code: "report_dsn_failure_to_envelope_sender.capped", payload: p }); return ok(undefined); }
-  if (claim.isErr()) return err(claim.error);
+  const belowThreshold = await this.sesAccountBounceRate.isBelowDSNFailureReportThreshold();
+  if (belowThreshold.isErr()) return err(belowThreshold.error);
+  if (!belowThreshold.value) { this.logger.track("Bounce suppressed — bounce-rate circuit breaker open.", { code: "report_dsn_failure_to_envelope_sender.circuit_open", payload: p }); return ok(undefined); }
 
   const adapter = await this.resolveBounceAdapter(p.accountId, p.recipient);
-  if (adapter.isErr()) { await this.processingDb.releaseBounceSlot(p.accountId, p.recipient, p.senderETLD1); return err(adapter.error); }
+  if (adapter.isErr()) return err(adapter.error);
 
   const bounceSender = await this.resolveBounceSender(p.accountId, p.recipient);
-  if (bounceSender.isErr()) { await this.processingDb.releaseBounceSlot(p.accountId, p.recipient, p.senderETLD1); return err(bounceSender.error); }
+  if (bounceSender.isErr()) return err(bounceSender.error);
 
   const result = await adapter.value.reportDSNFailureToEnvelopeSender({ providerMessageId: p.providerMessageId, recipient: p.recipient, bounceSender: bounceSender.value, status: p.status });
   if (result.isOk()) { this.logger.track("Bounce sent to authenticated envelope sender.", { code: "report_dsn_failure_to_envelope_sender.sent", payload: p, bounceSender: bounceSender.value, sesDeliveryConfirmationMessageId: result.value.sesDeliveryConfirmationMessageId }); return ok(undefined); }
 
   switch (result.error.kind) {
     case "report_dsn_failure_unsupported":
-      await this.processingDb.releaseBounceSlot(p.accountId, p.recipient, p.senderETLD1);
       this.logger.info("Bounce not supported by this exchange platform.", { code: "report_dsn_failure_to_envelope_sender.unsupported", payload: p });
       return ok(undefined);
     case "report_dsn_failure_rejected":
@@ -238,7 +232,6 @@ async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, 
       return ok(undefined);
     case "report_dsn_failure_throttled":
     case "report_dsn_failure_failed":
-      await this.processingDb.releaseBounceSlot(p.accountId, p.recipient, p.senderETLD1);
       return err(result.error);
   }
 }
@@ -246,14 +239,9 @@ async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, 
 
 - `resolveBounceSender`: `getDomainByName(accountId, recipientDomain).senderSetupComplete` → `MAILER-DAEMON@{recipientDomain}`, else `MAILER-DAEMON@{MAIL_DOMAIN}` (same check as `reply-sender.ts:230`).
 - Age is never a gate; it only labels an SES rejection.
-- The cap claim is also the idempotency guard — SQS redelivery after a successful send hits `already_claimed`.
-- Cap keyed on `senderETLD1`, not the envelope: provider envelopes share one domain across all their customers.
+- No per-sender cap and no record of sent DSNs: `SendBounce` documents only a 1-per-second account rate and the 24-hour window, and no RFC limits DSNs per sender (RFC 3834's per-period limit covers personal/group responders and excludes DSNs, §1.1). An SQS redelivery after a successful send sends a duplicate DSN; that is accepted.
 
-### 8. Cap — `src/database/processing-database.ts`
-
-`claimBounceSlot`: `PutCommand` on the processing table, key `(accountId, recipient, senderETLD1)`, `ConditionExpression: attribute_not_exists(pk)`, `ttl = now + 24h`; `ConditionalCheckFailedException` → `{ kind: "already_claimed" }`. `releaseBounceSlot`: `DeleteCommand`. Exact key layout follows the processing table's existing conventions.
-
-### 9. Circuit breaker — `reputationGuard`
+### 8. Circuit breaker — `SesAccountBounceRate`
 
 Reads CloudWatch `AWS/SES` `Reputation.BounceRate` via `GetMetricData`, cached per container for 5 minutes. Open when above the threshold (§Open items 1). Requires `cloudwatch:GetMetricData`.
 
@@ -287,7 +275,7 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 
 ## Risks
 
-- **Account reputation**: `SendBounce` has no tenant/configuration set; DSNs count against the account shared with all customer outbound mail. Mitigated by the envelope gate, the 24h cap, and the circuit breaker.
+- **Account reputation**: `SendBounce` has no tenant/configuration set; DSNs count against the account shared with all customer outbound mail. Mitigated by the envelope gate and the circuit breaker. Not verified: the `SendBounce` reference does not say whether DSNs count toward the account bounce rate.
 - **Bounce classification at the provider**: a `5.7.1` policy DSN may be classified as transient/content-rejected and not count toward the sender's hard-bounce rate. Not verified for SES or SendGrid.
 - **1 TPS**: bursts above ~1/s queue up; anything still queued after 24h surfaces as `window_expired`.
 
@@ -307,7 +295,7 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 - Processor — each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue; enqueue failure returns `err`.
 - `SesExchange` — error mapping (throttling, MessageRejected, other).
 - Connected-mailbox adapters — `reportDSNFailureToEnvelopeSender` returns `report_dsn_failure_unsupported`.
-- ReportDSNFailureToEnvelopeSenderWorker — sent, capped, circuit open, unsupported (slot released), window_expired TRACK, rejected WARN, throttled/failed (slot released, `err`), Bounce_Sender selection.
+- ReportDSNFailureToEnvelopeSenderWorker — sent, circuit open, unsupported, window_expired TRACK, rejected WARN, throttled/failed (`err`), Bounce_Sender selection.
 - `create-handler` — SES message carries `providerMessageId`, `envelopeSender`; `report_dsn_failure_to_envelope_sender` routed before the SNS fallback.
 - Persistence — every inbound-email signal path (active, quarantine, each block path, Spoof block) persists `providerMessageId` and `envelopeSender`; `reprocessSignal` passes the stored values through.
 - `resolveBounceAdapter` — no alias, alias without `emxId`, missing exchange, inactive exchange → SES; active exchange → `adapters[emx.platform]`.

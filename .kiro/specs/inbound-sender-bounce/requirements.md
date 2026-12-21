@@ -97,9 +97,8 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 
 1. Bounce requests SHALL go to a dedicated Report_DSN_Failure_Queue, not the shared `signals` queue.
 2. THE Report_DSN_Failure_Queue SHALL be consumed by the existing main Lambda alias via its own event source mapping; no new Lambda function SHALL be created.
-3. THE ReportDSNFailureToEnvelopeSenderWorker SHALL send at most one bounce per (accountId, recipient, sender organizational domain) per 24 hours, claimed by a conditional write before sending.
-4. THE ReportDSNFailureToEnvelopeSenderWorker SHALL NOT send when the bounce circuit breaker is open (account bounce rate above threshold — design §Open items 1).
-5. IF the adapter returns a retryable error, THEN THE ReportDSNFailureToEnvelopeSenderWorker SHALL release the claim and return an error so SQS redelivers.
+3. THE ReportDSNFailureToEnvelopeSenderWorker SHALL NOT send when the bounce circuit breaker is open (account bounce rate above threshold — design §Open items 1).
+4. IF the adapter returns a retryable error, THEN THE ReportDSNFailureToEnvelopeSenderWorker SHALL return an error so SQS redelivers.
 
 ### Requirement 7: Failure handling and observability
 
@@ -110,7 +109,6 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 3. WHEN SES rejects the bounce for any other reason, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit WARN `report_dsn_failure_to_envelope_sender.rejected` and acknowledge.
 4. WHEN the adapter returns `report_dsn_failure_unsupported`, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit INFO `report_dsn_failure_to_envelope_sender.unsupported` and acknowledge.
 5. WHEN throttled, THE ReportDSNFailureToEnvelopeSenderWorker SHALL return an error so SQS redelivers.
-6. WHEN the cap is already claimed, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit INFO `report_dsn_failure_to_envelope_sender.capped` and acknowledge.
-7. WHEN the circuit breaker is open, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.circuit_open` and acknowledge.
-8. WHEN sent, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.sent` including the DSN `MessageId`.
-9. Every TRACK/WARN log SHALL carry the full payload, Bounce_Sender, and error in scope (030-LOG).
+6. WHEN the circuit breaker is open, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.circuit_open` and acknowledge.
+7. WHEN sent, THE ReportDSNFailureToEnvelopeSenderWorker SHALL emit TRACK `report_dsn_failure_to_envelope_sender.sent` including the DSN `MessageId`.
+8. Every TRACK/WARN log SHALL carry the full payload, Bounce_Sender, and error in scope (030-LOG).
