@@ -261,7 +261,6 @@ resource "aws_lambda_event_source_mapping" "bounces" {
 - `SESSend`: add `ses:SendBounce`.
 - `SQSSend` / `SQSConsume`: add `aws_sqs_queue.bounces.arn`.
 - Main Lambda env: `REPORT_DSN_FAILURE_QUEUE_URL`.
-- `tests-integration/infrastructure/transform-tf.ts`: handle the new queue and ESM.
 
 A second ESM on `signals` cannot be used: mappings on one queue compete for every message, and a mapping deletes messages that fail its filter criteria. `maximum_concurrency = 2` is the SQS ESM minimum; `SendBounce` is 1 TPS, and throttling is absorbed by SQS redelivery.
 

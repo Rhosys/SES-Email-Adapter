@@ -58,7 +58,6 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
   - [ ] 10.1 `aws_sqs_queue.bounces` + `aws_lambda_event_source_mapping.bounces` (same alias, `maximum_concurrency = 2`), with an OpenTofu comment explaining why the queue is dedicated
   - [ ] 10.2 IAM: `ses:SendBounce`; bounces queue in `SQSSend` / `SQSConsume`
   - [ ] 10.3 `REPORT_DSN_FAILURE_QUEUE_URL` env var
-  - [ ] 10.4 Integration infra transform handles the new resources
   - _Requirements: 6.1, 6.2_
 
 - [ ] 11. Final checkpoint — `npm test` passes
