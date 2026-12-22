@@ -87,7 +87,7 @@ describe("content-sanitizer — bounce/DSN detection", () => {
       accountId: "acct-test",
       senderEtld1: "mindstone.com",
       keyPrefix: "emails/msg-bounce/",
-      retentionTag: null,
+      retentionTag: null, verifyNewestArcSeal: false,
     });
 
     expect(result.success).toBe(true);
@@ -111,7 +111,7 @@ describe("content-sanitizer — bounce/DSN detection", () => {
       accountId: "acct-test",
       senderEtld1: "mindstone.com",
       keyPrefix: "emails/msg-bounce/",
-      retentionTag: null,
+      retentionTag: null, verifyNewestArcSeal: false,
     });
 
     expect(result.success).toBe(true);
@@ -140,7 +140,7 @@ describe("content-sanitizer — bounce/DSN detection", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-normal/",
-      retentionTag: null,
+      retentionTag: null, verifyNewestArcSeal: false,
     });
 
     expect(result.success).toBe(true);
@@ -158,7 +158,7 @@ describe("content-sanitizer — bounce/DSN detection", () => {
       accountId: "acct-test",
       senderEtld1: "mindstone.com",
       keyPrefix: "emails/msg-bounce-ics/",
-      retentionTag: null,
+      retentionTag: null, verifyNewestArcSeal: false,
     });
 
     expect(result.success).toBe(true);

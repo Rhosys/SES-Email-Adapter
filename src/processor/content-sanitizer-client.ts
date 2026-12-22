@@ -4,7 +4,8 @@ import type { DbError, Result } from "../errors.js";
 import type { S3RetentionTag } from "./retention.js";
 import type { Logger } from "../logger.js";
 import type { PresignedPost, UploadField } from "../s3-object-storage.js";
-import type { EmailHeaderFields } from "../types/index.js";
+import type { EmailHeaderFields, NewestArcSeal } from "../types/index.js";
+
 
 // ---------------------------------------------------------------------------
 // Types (mirror the Content Sanitizer Lambda's request/response)
@@ -47,6 +48,8 @@ export interface ContentSanitizeRequest {
   keyPrefix: string;
   retentionTag: S3RetentionTag;
   invocationId?: string;
+  /** Verify the newest ARC seal; asked only for connected-mailbox mail, where it is the provider's signed record of its checks. */
+  verifyNewestArcSeal: boolean;
 }
 
 /** Mirrors QrScanIssue in src/isolated/asset-extractor.ts. */
@@ -95,6 +98,8 @@ export interface ContentSanitizeResponse {
     attachments: AttachmentRef[];
     headers: Record<string, string[]>;
     headerFields: EmailHeaderFields;
+    /** Present only when the request asked for it. */
+    newestArcSeal?: NewestArcSeal;
     sentAt?: string;
     assets?: ExtractedAsset[];
     links?: ExtractedLink[];

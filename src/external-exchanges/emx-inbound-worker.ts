@@ -110,6 +110,7 @@ export class EmxInboundWorker {
       dmarcVerdict: "PASS",
       providerMessageId,
       envelopeSender: topmostReturnPath(fetchResult.value.rawMime),
+      connectedMailboxPlatform: source,
     };
 
     const processResult = await this.processor.processInbound(message, receiveCount);

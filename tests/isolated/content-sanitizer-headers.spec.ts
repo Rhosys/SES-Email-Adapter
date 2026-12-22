@@ -35,7 +35,7 @@ async function parse(headerLines: string[]) {
     accountId: "acct-test",
     senderEtld1: "example.com",
     keyPrefix: "emails/msg-001/",
-    retentionTag: null,
+    retentionTag: null, verifyNewestArcSeal: false,
   });
   if (!result.success) throw new Error("expected successful parse");
   return result.parsed;

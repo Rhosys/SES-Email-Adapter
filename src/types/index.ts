@@ -524,6 +524,15 @@ export interface EmailHeaderFields {
   hopCount: number | null;
 }
 
+/**
+ * The newest ARC set on a message: the one the last handler, for connected-mailbox mail the
+ * mailbox provider, added. `pass` proves only that whoever controls `sealDomain`'s DNS signed it;
+ * whether that domain is the provider is for the caller to decide.
+ */
+export type NewestArcSeal =
+  | { result: "none" }
+  | { result: "pass" | "fail"; instance: number; sealDomain: string | null; authenticationResults: string | null };
+
 export const NO_EMAIL_HEADER_FIELDS: EmailHeaderFields = {
   messageId: null, inReplyTo: null, references: null, returnPath: null, autoSubmitted: null,
   listUnsubscribe: null, listUnsubscribePost: null, forwardedTo: null, contentLanguage: null, hopCount: null,
