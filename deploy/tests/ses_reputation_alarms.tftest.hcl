@@ -154,3 +154,24 @@ run "bounce_rate_alarm_evaluates_every_five_minutes" {
     error_message = "Bounce-rate alarm must evaluate every 300 seconds"
   }
 }
+
+run "complaint_rate_alarm_at_one_tenth_percent_to_feedback_topic" {
+  command = plan
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.ses_complaint_rate.metric_name == "Reputation.ComplaintRate"
+    error_message = "Complaint-rate alarm must watch Reputation.ComplaintRate"
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.ses_complaint_rate.threshold == 0.001
+    error_message = "Complaint-rate alarm must fire at 0.1%"
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.ses_complaint_rate.period == 300
+    error_message = "Complaint-rate alarm must evaluate every 300 seconds"
+  }
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.ses_complaint_rate.alarm_actions) == 1 && length(aws_cloudwatch_metric_alarm.ses_complaint_rate.ok_actions) == 1
+    error_message = "Complaint-rate alarm must notify on both ALARM and OK"
+  }
+}

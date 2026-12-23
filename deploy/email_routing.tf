@@ -270,6 +270,22 @@ resource "aws_cloudwatch_metric_alarm" "ses_bounce_rate" {
   ok_actions          = [aws_sns_topic.ses_feedback.arn]
 }
 
+# Same pause risk as the bounce rate; AWS recommends keeping the complaint rate below 0.1%.
+resource "aws_cloudwatch_metric_alarm" "ses_complaint_rate" {
+  alarm_name          = "${var.service_name}-ses-complaint-rate"
+  alarm_description   = "SES account complaint rate at or above 0.1%."
+  namespace           = "AWS/SES"
+  metric_name         = "Reputation.ComplaintRate"
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 0.001
+  treat_missing_data  = "ignore"
+  alarm_actions       = [aws_sns_topic.ses_feedback.arn]
+  ok_actions          = [aws_sns_topic.ses_feedback.arn]
+}
+
 # ---------------------------------------------------------------------------
 # SES Dedicated IP Pool (managed) — SES auto-provisions and scales IPs based
 # on sending volume. Associated with the configuration set above so all

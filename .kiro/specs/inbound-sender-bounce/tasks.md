@@ -65,4 +65,4 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
 ## Follow-ups (after this spec is complete)
 
 - [x] Track the SES account's bounce rate: `aws_cloudwatch_metric_alarm.ses_bounce_rate` (`deploy/email_routing.tf`, ≥ 1%) publishes ALARM and OK to `aws_sns_topic.ses_feedback`; `create-handler.ts` TRACKs it as `handler.ses_reputation_alarm`, told apart from SES feedback by `AlarmArn`. Separate from DSN reporting: DSNs are not gated on it.
-- [ ] Track the SES account's complaint rate (`Reputation.ComplaintRate`) the same way.
+- [x] Track the SES account's complaint rate: `aws_cloudwatch_metric_alarm.ses_complaint_rate` (≥ 0.1%) on the same topic and route.

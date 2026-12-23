@@ -358,7 +358,7 @@ export function createHandler(root: HandlerDependencies) {
     //   `notificationType` (older format) or `eventType` (newer format), no `receipt.action`
     const notification = inner as Partial<SESMessage> & { notificationType?: string; eventType?: string };
 
-    // The SES bounce-rate alarm (deploy/email_routing.tf) publishes to the SES feedback topic too;
+    // The SES bounce- and complaint-rate alarms (deploy/email_routing.tf) publish to the SES feedback topic too;
     // only a CloudWatch alarm notification carries AlarmArn.
     const alarm = inner as { AlarmArn?: unknown; AlarmName?: string; NewStateValue?: string; OldStateValue?: string; NewStateReason?: string };
     if (typeof alarm.AlarmArn === "string") {
