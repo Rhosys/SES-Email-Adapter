@@ -14,7 +14,7 @@ import type { ProviderSendError } from "../external-exchanges/provider-adapter.j
 import type { Signal, SignalStatus, Thread, Rule, Workflow, WorkflowData, Alias, AliasSender, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
 import { deriveGroupingKey } from "../grouping-key.js";
 import { DEFAULT_UNKNOWN_SENDER_POLICY, NO_EMAIL_HEADER_FIELDS, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData, THREAD_URGENCIES } from "../types/index.js";
-import type { EmailHeaderFields, EmxPlatform, SuppressionReason } from "../types/index.js";
+import type { EmailHeaderFields, SuppressionReason } from "../types/index.js";
 import type { ParsedMime } from "./mime.js";
 import type { ContentSanitizerClient, BounceInfo, ExtractedAsset } from "./content-sanitizer-client.js";
 import type { UserCodeExecutorClient, TemplateParameterResult } from "./user-code-client.js";
@@ -198,8 +198,6 @@ export interface InboundSignalMessage {
   providerMessageId: string;
   /** The SMTP MAIL FROM the message was delivered with — where a bounce goes. Empty when unknown. */
   envelopeSender: string;
-  /** Set when the message was fetched from a connected mailbox rather than received by SES. */
-  connectedMailboxPlatform?: EmxPlatform;
 }
 
 export interface ProcessInboundOptions {
@@ -227,18 +225,6 @@ export interface ProcessInboundOptions {
    */
   skipAllMatchedRuleStatusActions?: boolean;
 }
-
-/**
- * The domain each mailbox provider is expected to ARC-seal its received mail with. Neither value has
- * been confirmed against real mail, and a provider can change its signing domain at any time; the
- * connected_mailbox_arc_seal TRACKs record the domain actually seen.
- */
-const EXPECTED_ARC_SEAL_DOMAIN: Record<EmxPlatform, string | null> = {
-  gmail: "google.com",
-  outlook: "microsoft.com",
-  imap: null,
-  jmap: null,
-};
 
 /**
  * RFC 3834 §5: true when a message is itself automated — a non-"no" Auto-Submitted header, or a
@@ -1300,25 +1286,11 @@ export class IncomingEmailProcessor {
       senderEtld1: "",
       keyPrefix,
       retentionTag: s3Tag,
-      verifyNewestArcSeal: msg.connectedMailboxPlatform !== undefined,
     });
 
     if (sanitizeResult.isErr()) return err(sanitizeResult.error);
     const { parsed: sanitizedParsed } = sanitizeResult.value;
     const sanitizerAssets = sanitizedParsed.assets ?? [];
-
-    if (msg.connectedMailboxPlatform && sanitizedParsed.newestArcSeal) {
-      const platform = msg.connectedMailboxPlatform;
-      const expectedSealDomain = EXPECTED_ARC_SEAL_DOMAIN[platform];
-      const newestArcSeal = sanitizedParsed.newestArcSeal;
-      const sealDomainMatchesExpected = newestArcSeal.result !== "none" && expectedSealDomain !== null && newestArcSeal.sealDomain === expectedSealDomain;
-      const context = { platform, expectedSealDomain, newestArcSeal, sealDomainMatchesExpected, msg, receiveCount, opts };
-      if (newestArcSeal.result === "pass") {
-        this.logger.reportToDevTeam(`Connected-mailbox (${platform}) email's newest ARC seal verified, signed by ${newestArcSeal.sealDomain ?? "an unnamed domain"}.`, { code: "processor.connected_mailbox_arc_seal.verified", ...context });
-      } else {
-        this.logger.reportToDevTeam(`Connected-mailbox (${platform}) email's newest ARC seal did not verify (${newestArcSeal.result}).`, { code: "processor.connected_mailbox_arc_seal.not_verified", ...context });
-      }
-    }
 
     // 2a. External bounce/DSN detection — see processDSNBounceReportFromRecipientInboxProvider for what this covers and why.
     const bounceInfo = sanitizedParsed.bounce;

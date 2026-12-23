@@ -35,7 +35,7 @@ describe("content sanitizer — verifiedDkimDomains", () => {
   it("returns verifiedDkimDomains alongside the parse, empty for an unsigned message", async () => {
     const buf = Buffer.from(MESSAGE);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) }));
-    const result = await handler({ presignedGetUrl: "https://example.com/get", presignedPost: { url: "https://example.com/post", fields: {} }, accountId: "acct-test", senderEtld1: "sender.org", keyPrefix: "emails/m1/", retentionTag: null, verifyNewestArcSeal: false });
+    const result = await handler({ presignedGetUrl: "https://example.com/get", presignedPost: { url: "https://example.com/post", fields: {} }, accountId: "acct-test", senderEtld1: "sender.org", keyPrefix: "emails/m1/", retentionTag: null });
     expect(result.success && result.parsed.verifiedDkimDomains).toEqual([]);
   });
 });

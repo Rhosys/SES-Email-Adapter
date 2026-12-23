@@ -48,7 +48,7 @@ describe("content-sanitizer — Gmail CID on non-inline attachments", () => {
       accountId: "acct-test",
       senderEtld1: "gmail.com",
       keyPrefix: "content/accounts/acct-test/extracted/msg-gmail-fwd/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -92,7 +92,7 @@ describe("content-sanitizer — Gmail CID on non-inline attachments", () => {
       accountId: "acct-test",
       senderEtld1: "gmail.com",
       keyPrefix: "content/accounts/acct-test/extracted/msg-gmail-fwd/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);

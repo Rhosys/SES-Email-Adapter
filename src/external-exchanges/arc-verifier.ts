@@ -1,7 +1,15 @@
 import { arc, dkimVerify } from "mailauth";
 import type { DNSResolver } from "mailauth";
 import type { Logger } from "../logger.js";
-import type { NewestArcSeal } from "../types/index.js";
+
+/**
+ * The newest ARC set on a message: the one the last handler, for connected-mailbox mail the
+ * mailbox provider, added. `pass` proves only that whoever controls `sealDomain`'s DNS signed it;
+ * whether that domain is the provider is for the caller to decide.
+ */
+export type NewestArcSeal =
+  | { result: "none" }
+  | { result: "pass" | "fail"; instance: number; sealDomain: string | null; authenticationResults: string | null };
 
 export async function verifyNewestArcSeal(rawMime: Buffer, resolver?: DNSResolver, logger?: Logger): Promise<NewestArcSeal> {
   try {
@@ -21,7 +29,7 @@ export async function verifyNewestArcSeal(rawMime: Buffer, resolver?: DNSResolve
       authenticationResults: line ? line.slice(line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim() : null,
     };
   } catch (e) {
-    logger?.warn(`ARC verification threw — treating the newest ARC set as unverified: ${e instanceof Error ? e.message : e}`, { code: "content_sanitizer.arc_verify_failed", error: e });
+    logger?.warn(`ARC verification threw — treating the newest ARC set as unverified: ${e instanceof Error ? e.message : e}`, { code: "emx.inbound.arc_verify_failed", error: e });
     return { result: "fail", instance: 0, sealDomain: null, authenticationResults: null };
   }
 }

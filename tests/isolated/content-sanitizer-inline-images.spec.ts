@@ -67,7 +67,7 @@ describe("content-sanitizer — inline image size/count cap", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-small-inline/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -86,7 +86,7 @@ describe("content-sanitizer — inline image size/count cap", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-big-inline/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -132,7 +132,7 @@ describe("content-sanitizer — inline image size/count cap", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-orphan-inline/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -159,7 +159,7 @@ describe("content-sanitizer — inline image size/count cap", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-many-inline/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -246,7 +246,7 @@ describe("content-sanitizer — orphaned inline image disposition", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-dup-inline/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -277,7 +277,7 @@ describe("content-sanitizer — orphaned inline image disposition", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-unique-orphan/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -310,7 +310,7 @@ describe("content-sanitizer — orphaned inline image disposition", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-multi-dup/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -340,7 +340,7 @@ describe("content-sanitizer — orphaned inline image disposition", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-orphan-only/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -369,7 +369,7 @@ describe("content-sanitizer — orphaned inline image disposition", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-bytedup/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -398,7 +398,7 @@ describe("content-sanitizer — orphaned inline image disposition", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-diffbytes/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);

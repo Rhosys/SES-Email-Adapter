@@ -43,7 +43,7 @@ describe("content-sanitizer — text/plain-only email", () => {
       accountId: "acct-test",
       senderEtld1: "zurichai.club",
       keyPrefix: "emails/msg-001/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -78,7 +78,7 @@ describe("content-sanitizer — text/plain-only email", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-002/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);

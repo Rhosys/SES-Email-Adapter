@@ -16,7 +16,6 @@ const REQUEST: ContentSanitizeRequest = {
   senderEtld1: "example.com",
   keyPrefix: "prefix/",
   retentionTag: "365",
-  verifyNewestArcSeal: false,
 };
 
 // InvokeCommandOutput's Payload is typed as IUint8ArrayBlobAdapter (adds transformToString());

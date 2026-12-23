@@ -1318,42 +1318,6 @@ describe("processInbound — reports the DSN failure to an authenticated envelop
   });
 });
 
-// Connected-mailbox mail is fetched after the provider accepted it, so the provider's own ARC seal
-// is the only signed record of its SPF/DKIM/DMARC results. Until real Gmail and Outlook mail shows
-// what the providers seal, every result is TRACKed against the domain expected for the platform.
-describe("processInbound — connected-mailbox ARC seal is verified and tracked", () => {
-  const GOOGLE_SEAL = { result: "pass" as const, instance: 1, sealDomain: "google.com", authenticationResults: "i=1; mx.google.com; spf=pass smtp.mailfrom=sender.org" };
-
-  function trackCall(h: Harness, code: string) {
-    return h.logger.calls.find((c) => c.method === "track" && c.context?.["code"] === code);
-  }
-
-  it("asks the sanitizer to verify the newest ARC seal only for connected-mailbox mail", async () => {
-    const h = makeHarness();
-    await run(h, makeMessage({ connectedMailboxPlatform: "gmail" }));
-    expect(h.contentSanitizer.invoke).toHaveBeenCalledWith(expect.objectContaining({ verifyNewestArcSeal: true }));
-
-    const ses = makeHarness();
-    await run(ses);
-    expect(ses.contentSanitizer.invoke).toHaveBeenCalledWith(expect.objectContaining({ verifyNewestArcSeal: false }));
-    expect(logCodes(ses).filter((code) => code.startsWith("processor.connected_mailbox_arc_seal"))).toEqual([]);
-  });
-
-  it.each([
-    { label: "a verified seal by the platform's expected domain", platform: "gmail" as const, seal: GOOGLE_SEAL, code: "processor.connected_mailbox_arc_seal.verified", expectedSealDomain: "google.com", sealDomainMatchesExpected: true },
-    { label: "a verified seal by another domain", platform: "outlook" as const, seal: GOOGLE_SEAL, code: "processor.connected_mailbox_arc_seal.verified", expectedSealDomain: "microsoft.com", sealDomainMatchesExpected: false },
-    { label: "a seal that does not verify", platform: "gmail" as const, seal: { ...GOOGLE_SEAL, result: "fail" as const }, code: "processor.connected_mailbox_arc_seal.not_verified", expectedSealDomain: "google.com", sealDomainMatchesExpected: true },
-    { label: "no ARC set", platform: "gmail" as const, seal: { result: "none" as const }, code: "processor.connected_mailbox_arc_seal.not_verified", expectedSealDomain: "google.com", sealDomainMatchesExpected: false },
-    { label: "an IMAP mailbox, which has no expected seal domain", platform: "imap" as const, seal: GOOGLE_SEAL, code: "processor.connected_mailbox_arc_seal.verified", expectedSealDomain: null, sealDomainMatchesExpected: false },
-  ])("TRACKs $label", async ({ platform, seal, code, expectedSealDomain, sealDomainMatchesExpected }) => {
-    const h = makeHarness();
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ newestArcSeal: seal }) }));
-    const msg = makeMessage({ connectedMailboxPlatform: platform });
-    await run(h, msg);
-    expect(trackCall(h, code)?.context).toEqual({ code, platform, expectedSealDomain, newestArcSeal: seal, sealDomainMatchesExpected, msg, receiveCount: 1, opts: undefined });
-  });
-});
-
 // ===========================================================================
 // 2c. Auto-unsubscribe from user-blocked senders (sender fast path only)
 // ===========================================================================

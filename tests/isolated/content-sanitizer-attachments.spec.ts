@@ -67,7 +67,7 @@ describe("content-sanitizer — oversized attachments", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-oversized/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -89,7 +89,7 @@ describe("content-sanitizer — oversized attachments", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-oversized/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
       invocationId: "inv-attachments-dropped",
     });
 
@@ -111,7 +111,7 @@ describe("content-sanitizer — oversized attachments", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-small/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -152,7 +152,7 @@ describe("content-sanitizer — upload failures", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-upload-failed/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
       invocationId: "inv-upload-failed",
     });
 

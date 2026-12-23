@@ -2,7 +2,8 @@ import { ok, err } from "../errors.js";
 import type { Result } from "../errors.js";
 import type { ProcessorError } from "../errors.js";
 import type { ProviderAdapter, ProviderFetchError } from "./provider-adapter.js";
-import type { EmxPlatform } from "../types/index.js";
+import type { EmxPlatform, ExternalMailExchange } from "../types/index.js";
+import { verifyNewestArcSeal } from "./arc-verifier.js";
 import type { InboundSignalMessage } from "../processor/incoming-email-processor.js";
 import type { Logger } from "../logger.js";
 import type { EmailContentStore } from "../content-store.js";
@@ -20,6 +21,46 @@ export function topmostReturnPath(rawMime: Uint8Array): string {
   const headerBlock = headerEnd === -1 ? text : text.slice(0, headerEnd);
   const line = headerBlock.split(/\r?\n/).find(l => /^return-path:/i.test(l));
   return line ? line.slice(line.indexOf(":") + 1).trim().replace(/^<|>$/g, "").trim() : "";
+}
+
+/**
+ * The domain each known mail server ARC-seals the mail it receives with. Nothing publishes this
+ * mapping, so each one is added by hand from what the emx.inbound.arc_seal TRACKs show. An entry
+ * for a mailbox address's domain (a Google Workspace or Microsoft 365 tenant) takes precedence over
+ * the platform's; IMAP and JMAP servers are listed by the host the user configured.
+ */
+export interface ArcSealDomains {
+  byMailboxDomain: Record<string, string>;
+  byPlatform: Partial<Record<EmxPlatform, string>>;
+  byHost: Record<string, string>;
+}
+
+export const ARC_SEAL_DOMAINS: ArcSealDomains = {
+  byMailboxDomain: {},
+  byPlatform: { gmail: "google.com", outlook: "microsoft.com" },
+  byHost: {},
+};
+
+export type MailServer =
+  | { kind: "mailbox_domain"; value: string }
+  | { kind: "platform"; value: EmxPlatform }
+  | { kind: "host"; value: string };
+
+function configuredHost(emx: ExternalMailExchange): string {
+  if (emx.platform === "imap") return emx.imapConfig?.host.toLowerCase() ?? "";
+  const sessionUrl = emx.jmapConfig?.sessionUrl;
+  return sessionUrl && URL.canParse(sessionUrl) ? new URL(sessionUrl).host.toLowerCase() : "";
+}
+
+export function expectedArcSealDomain(emx: ExternalMailExchange, domains: ArcSealDomains = ARC_SEAL_DOMAINS): { mailServer: MailServer; expectedSealDomain: string | null } {
+  const mailboxDomain = emx.emailAddress.split("@")[1]?.toLowerCase() ?? "";
+  const forMailboxDomain = domains.byMailboxDomain[mailboxDomain];
+  if (forMailboxDomain) return { mailServer: { kind: "mailbox_domain", value: mailboxDomain }, expectedSealDomain: forMailboxDomain };
+  if (emx.platform === "gmail" || emx.platform === "outlook") {
+    return { mailServer: { kind: "platform", value: emx.platform }, expectedSealDomain: domains.byPlatform[emx.platform] ?? null };
+  }
+  const host = configuredHost(emx);
+  return { mailServer: { kind: "host", value: host }, expectedSealDomain: domains.byHost[host] ?? null };
 }
 
 export interface EmxInboundPayload {
@@ -99,6 +140,17 @@ export class EmxInboundWorker {
 
     await this.emailContentStore.saveRawEmail(s3Key, fetchResult.value.rawMime);
 
+    const newestArcSeal = await verifyNewestArcSeal(Buffer.from(fetchResult.value.rawMime), undefined, this.logger);
+    const { mailServer, expectedSealDomain } = expectedArcSealDomain(emx);
+    const arcContext = { mailServer, expectedSealDomain, newestArcSeal, emx, providerMessageId };
+    if (expectedSealDomain === null) {
+      this.logger.reportToDevTeam(`Connected mailbox mail server ${mailServer.value} (${mailServer.kind}) has no listed ARC sealing domain; this email's newest seal is ${newestArcSeal.result === "none" ? "absent" : `${newestArcSeal.result} by ${newestArcSeal.sealDomain ?? "an unnamed domain"}`}. [Action Required] Add the mail server's sealing domain to ARC_SEAL_DOMAINS once the seals it sends confirm it.`, { code: "emx.inbound.arc_seal.unmapped_mail_server", ...arcContext });
+    } else if (newestArcSeal.result === "pass" && newestArcSeal.sealDomain === expectedSealDomain) {
+      this.logger.info(`Connected mailbox email sealed and verified by ${expectedSealDomain}, as listed for ${mailServer.value}.`, { code: "emx.inbound.arc_seal.matched", ...arcContext });
+    } else {
+      this.logger.reportToDevTeam(`Connected mailbox email's newest ARC seal does not match ${expectedSealDomain}, listed for ${mailServer.value}: ${newestArcSeal.result === "none" ? "it has no seal" : `${newestArcSeal.result} by ${newestArcSeal.sealDomain ?? "an unnamed domain"}`}. Either the email did not come through that mail server as sealed, or the mail server changed its sealing domain and ARC_SEAL_DOMAINS needs updating.`, { code: "emx.inbound.arc_seal.mismatch", ...arcContext });
+    }
+
     const message: InboundSignalMessage = {
       expectedAccountId: accountId,
       s3Key,
@@ -110,7 +162,6 @@ export class EmxInboundWorker {
       dmarcVerdict: "PASS",
       providerMessageId,
       envelopeSender: topmostReturnPath(fetchResult.value.rawMime),
-      connectedMailboxPlatform: source,
     };
 
     const processResult = await this.processor.processInbound(message, receiveCount);

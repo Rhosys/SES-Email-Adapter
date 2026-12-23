@@ -42,7 +42,7 @@ describe("content-sanitizer — PCEHQ real email", () => {
       accountId: "acct-test",
       senderEtld1: "gmail.com",
       keyPrefix: "content/accounts/acct-test/extracted/msg-pcehq/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);

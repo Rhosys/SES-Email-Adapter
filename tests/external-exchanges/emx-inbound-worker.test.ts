@@ -32,21 +32,4 @@ describe("EmxInboundWorker — inbound message", () => {
 
     expect(processInbound.mock.calls[0]![0]).toMatchObject({ providerMessageId: "gm-123", envelopeSender: "bounces@em.sender.org" });
   });
-
-  it("names the connected-mailbox platform the message was fetched from", async () => {
-    const rawMime = new TextEncoder().encode("From: a@sender.org\r\n\r\nBody");
-    const processInbound = vi.fn().mockResolvedValue(ok(undefined));
-    const worker = new EmxInboundWorker({
-      logger: createMockLogger(),
-      emailContentStore: { saveRawEmail: vi.fn().mockResolvedValue(undefined) } as unknown as EmailContentStore,
-      adapters: makeMockAdapters({ gmail: makeMockAdapter({ fetchMessage: vi.fn().mockResolvedValue(ok({ rawMime, receivedAt: "2026-01-02T00:00:00Z" })) }) }),
-      accountDb: {} as AccountDatabase,
-      exchangesDb: { getExternalExchange: vi.fn().mockResolvedValue(ok(EMX)) } as unknown as ExchangesDatabase,
-      processor: { processInbound },
-    });
-
-    await worker.process({ source: "gmail", providerMessageId: "gm-123", emxId: "emx-1", accountId: "acct-1" }, "sqs-1", 1);
-
-    expect(processInbound.mock.calls[0]![0]).toMatchObject({ connectedMailboxPlatform: "gmail" });
-  });
 });

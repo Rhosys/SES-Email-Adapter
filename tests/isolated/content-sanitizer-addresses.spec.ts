@@ -39,7 +39,7 @@ async function parse(headers: string[]) {
     accountId: "acct-test",
     senderEtld1: "example.com",
     keyPrefix: "emails/msg-001/",
-    retentionTag: null, verifyNewestArcSeal: false,
+    retentionTag: null,
   });
 
   expect(result.success).toBe(true);
@@ -158,7 +158,7 @@ describe("content-sanitizer — address parsing", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-002/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(false);

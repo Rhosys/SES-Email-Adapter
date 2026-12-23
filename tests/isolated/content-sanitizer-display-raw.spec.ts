@@ -62,7 +62,7 @@ describe("content-sanitizer — display-safe raw email upload", () => {
       accountId: "acct-test",
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-display-raw/",
-      retentionTag: null, verifyNewestArcSeal: false,
+      retentionTag: null,
     });
 
     expect(result.success).toBe(true);
@@ -92,7 +92,6 @@ describe("content-sanitizer — display-safe raw email upload", () => {
       senderEtld1: "example.com",
       keyPrefix: "emails/msg-display-raw-tag/",
       retentionTag: "365",
-      verifyNewestArcSeal: false,
     });
 
     expect(result.success).toBe(true);

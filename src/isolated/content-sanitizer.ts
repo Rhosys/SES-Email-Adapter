@@ -10,8 +10,7 @@ import { type Result } from "neverthrow";
 import { resolveContentType, ensureFilenameExtension, buildContentDisposition } from "./mime.js";
 import { verifyDkimDomains } from "./dkim-verifier.js";
 import { parseHeaderLines, toEmailHeaderFields } from "./email-headers.js";
-import { verifyNewestArcSeal } from "./arc-verifier.js";
-import type { EmailHeaderFields, NewestArcSeal } from "../types/index.js";
+import type { EmailHeaderFields } from "../types/index.js";
 
 // Lambda timeout is 60s (see deploy/compute.tf). Emitting a TRACK log past this
 // threshold surfaces invocations that are close to timing out, before they start
@@ -125,7 +124,6 @@ interface ContentSanitizeRequest {
   keyPrefix: string;
   retentionTag: "365" | "3650" | null;
   invocationId?: string;
-  verifyNewestArcSeal: boolean;
 }
 
 interface ExtractedLink {
@@ -175,8 +173,6 @@ interface ContentSanitizeResponse {
     attachments: AttachmentRef[];
     headers: Record<string, string[]>;
     headerFields: EmailHeaderFields;
-    /** Present only when the request asked for it. */
-    newestArcSeal?: NewestArcSeal;
     sentAt?: string;
     assets?: ExtractedAsset[];
     links?: ExtractedLink[];
@@ -768,7 +764,6 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
       headers,
       headerFields: toEmailHeaderFields(headers),
       verifiedDkimDomains: await verifyDkimDomains(rawMime, undefined, logger),
-      ...(event.verifyNewestArcSeal ? { newestArcSeal: await verifyNewestArcSeal(rawMime, undefined, logger) } : {}),
     },
   };
 

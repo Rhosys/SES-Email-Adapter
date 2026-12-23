@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
 import { sealMessage } from "mailauth";
-import { verifyNewestArcSeal } from "../../src/isolated/arc-verifier.js";
+import { verifyNewestArcSeal } from "../../src/external-exchanges/arc-verifier.js";
 
 // Real RSA keys and real ARC seals; only DNS is stubbed, serving google.com's public key.
 
