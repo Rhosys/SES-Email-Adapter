@@ -11,7 +11,7 @@ import type { AccountDatabase } from "../database/account-database.js";
 import type { ExchangesDatabase } from "../database/exchanges-database.js";
 
 /**
- * The envelope sender of a message a connected mailbox received: the address in the topmost
+ * The envelope sender of a message an EMX exchange received: the address in the topmost
  * Return-Path header, which the final delivering MTA prepends from MAIL FROM (RFC 5321 §4.4).
  * A sender-supplied copy sits below it. Only the header block is read. "" when absent or null (<>).
  */
@@ -144,11 +144,11 @@ export class EmxInboundWorker {
     const { mailServer, expectedSealDomain } = expectedArcSealDomain(emx);
     const arcContext = { mailServer, expectedSealDomain, newestArcSeal, emx, providerMessageId };
     if (expectedSealDomain === null) {
-      this.logger.reportToDevTeam(`Connected mailbox mail server ${mailServer.value} (${mailServer.kind}) has no listed ARC sealing domain; this email's newest seal is ${newestArcSeal.result === "none" ? "absent" : `${newestArcSeal.result} by ${newestArcSeal.sealDomain ?? "an unnamed domain"}`}. [Action Required] Add the mail server's sealing domain to ARC_SEAL_DOMAINS once the seals it sends confirm it.`, { code: "emx.inbound.arc_seal.unmapped_mail_server", ...arcContext });
+      this.logger.reportToDevTeam(`EMX exchange mail server ${mailServer.value} (${mailServer.kind}) has no listed ARC sealing domain; this email's newest seal is ${newestArcSeal.result === "none" ? "absent" : `${newestArcSeal.result} by ${newestArcSeal.sealDomain ?? "an unnamed domain"}`}. [Action Required] Add the mail server's sealing domain to ARC_SEAL_DOMAINS once the seals it sends confirm it.`, { code: "emx.inbound.arc_seal.unmapped_mail_server", ...arcContext });
     } else if (newestArcSeal.result === "pass" && newestArcSeal.sealDomain === expectedSealDomain) {
-      this.logger.info(`Connected mailbox email sealed and verified by ${expectedSealDomain}, as listed for ${mailServer.value}.`, { code: "emx.inbound.arc_seal.matched", ...arcContext });
+      this.logger.info(`EMX exchange email sealed and verified by ${expectedSealDomain}, as listed for ${mailServer.value}.`, { code: "emx.inbound.arc_seal.matched", ...arcContext });
     } else {
-      this.logger.reportToDevTeam(`Connected mailbox email's newest ARC seal does not match ${expectedSealDomain}, listed for ${mailServer.value}: ${newestArcSeal.result === "none" ? "it has no seal" : `${newestArcSeal.result} by ${newestArcSeal.sealDomain ?? "an unnamed domain"}`}. Either the email did not come through that mail server as sealed, or the mail server changed its sealing domain and ARC_SEAL_DOMAINS needs updating.`, { code: "emx.inbound.arc_seal.mismatch", ...arcContext });
+      this.logger.reportToDevTeam(`EMX exchange email's newest ARC seal does not match ${expectedSealDomain}, listed for ${mailServer.value}: ${newestArcSeal.result === "none" ? "it has no seal" : `${newestArcSeal.result} by ${newestArcSeal.sealDomain ?? "an unnamed domain"}`}. Either the email did not come through that mail server as sealed, or the mail server changed its sealing domain and ARC_SEAL_DOMAINS needs updating.`, { code: "emx.inbound.arc_seal.mismatch", ...arcContext });
     }
 
     const message: InboundSignalMessage = {

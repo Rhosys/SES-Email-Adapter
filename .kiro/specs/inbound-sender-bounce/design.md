@@ -49,7 +49,7 @@ export interface InboundExchangeAdapter {
   reportDSNFailureToEnvelopeSender(req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>>;
 }
 
-/** A user-connected mailbox: the inbound capabilities plus the connection lifecycle and sending. */
+/** An EMX exchange: the inbound capabilities plus the connection lifecycle and sending. */
 export interface ProviderAdapter extends InboundExchangeAdapter { /* activate, renew, deactivate, fetchMessage, sendMessage — unchanged */ }
 
 export interface DSNEnvelopeSenderReportMessage {
@@ -273,7 +273,7 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 ## Related defects (out of scope)
 
 - `content-sanitizer.ts:725` drops every header that occurs more than once (mailparser returns arrays; only strings are kept) — `Received`, `DKIM-Signature`, `Authentication-Results` are lost.
-- `emx-inbound-worker.ts:96-98` hard-codes `dkimVerdict`/`dmarcVerdict` `PASS` for connected-mailbox mail.
+- `emx-inbound-worker.ts:96-98` hard-codes `dkimVerdict`/`dmarcVerdict` `PASS` for EMX exchange mail.
 
 ## Testing
 
@@ -281,7 +281,7 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 - `verifyDkimDomains` — fixtures: valid single signature, valid + forged second signature (only valid domain returned), body-modified message (none), DNS failure (none).
 - Processor — each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue; enqueue failure returns `err`.
 - `SesExchange` — error mapping (throttling, MessageRejected, other).
-- Connected-mailbox adapters — `reportDSNFailureToEnvelopeSender` returns `report_dsn_failure_unsupported`.
+- EMX exchange adapters — `reportDSNFailureToEnvelopeSender` returns `report_dsn_failure_unsupported`.
 - ReportDSNFailureToEnvelopeSenderWorker — sent, unsupported, window_expired TRACK, rejected TRACK, throttled/failed TRACK and `err`, Bounce_Sender is `MAILER-DAEMON@{recipient domain}`.
 - `create-handler` — SES message carries `providerMessageId`, `envelopeSender`; `report_dsn_failure_to_envelope_sender` routed before the SNS fallback.
 - Persistence — every inbound-email signal path (active, quarantine, each block path, Spoof block) persists `providerMessageId` and `envelopeSender`; `reprocessSignal` passes the stored values through.

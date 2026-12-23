@@ -14,7 +14,7 @@ const EMX: ExternalMailExchange = {
 };
 
 describe("EmxInboundWorker — inbound message", () => {
-  // A connected mailbox gives us no SMTP envelope, so the envelope sender is the topmost
+  // An EMX exchange gives us no SMTP envelope, so the envelope sender is the topmost
   // Return-Path the delivering provider prepended to the raw message.
   it("sets providerMessageId from the payload and envelopeSender from the topmost Return-Path of the fetched message", async () => {
     const rawMime = new TextEncoder().encode("Return-Path: <bounces@em.sender.org>\r\nFrom: a@sender.org\r\n\r\nBody");

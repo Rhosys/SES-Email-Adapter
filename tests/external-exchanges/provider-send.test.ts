@@ -308,10 +308,10 @@ describe("OutlookProvider.sendMessage", () => {
   });
 });
 
-// A connected mailbox delivered the message from its own server, so there is no SMTP session of
+// An EMX exchange delivered the message from its own server, so there is no SMTP session of
 // ours to refuse and no provider API that generates a DSN for it. Bouncing is unsupported, and is
-// returned as a failure (never an absent method) so the Bounce_Worker can acknowledge it.
-describe("reportDSNFailureToEnvelopeSender — connected-mailbox adapters cannot bounce", () => {
+// returned as a failure (never an absent method) so the ReportDSNFailureToEnvelopeSenderWorker can acknowledge it.
+describe("reportDSNFailureToEnvelopeSender — EMX exchange adapters cannot bounce", () => {
   const BOUNCE = { providerMessageId: "msg-1", recipient: "user@example.com", bounceSender: "MAILER-DAEMON@example.com", status: "block_reject" as const };
 
   it("Gmail returns report_dsn_failure_unsupported", async () => {

@@ -3,8 +3,8 @@ import type { DNSResolver } from "mailauth";
 import type { Logger } from "../logger.js";
 
 /**
- * The newest ARC set on a message: the one the last handler, for connected-mailbox mail the
- * mailbox provider, added. `pass` proves only that whoever controls `sealDomain`'s DNS signed it;
+ * The newest ARC set on a message: the one the last handler, for EMX exchange mail the
+ * exchange's own mail server, added. `pass` proves only that whoever controls `sealDomain`'s DNS signed it;
  * whether that domain is the provider is for the caller to decide.
  */
 export type NewestArcSeal =

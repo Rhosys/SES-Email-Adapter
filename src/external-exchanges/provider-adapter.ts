@@ -33,7 +33,7 @@ export type ProviderSendError =
   | { kind: "provider_send_rejected"; cause: unknown }
 
 export type ReportSendingFailureError =
-  // The source delivered the message without an SMTP session of ours to refuse (a connected mailbox).
+  // The source delivered the message without an SMTP session of ours to refuse (an EMX exchange).
   | { kind: "report_dsn_failure_unsupported" }
   | { kind: "report_dsn_failure_throttled"; cause: unknown }
   // The provider refused to bounce this message (e.g. SES past its 24-hour window, or an id it never received).
@@ -100,7 +100,7 @@ export interface SendResult {
 // Provider adapter interface
 // ---------------------------------------------------------------------------
 
-/** What every inbound source (SES and each connected-mailbox platform) can do with a message it delivered to us. */
+/** What every inbound source (SES and each EMX platform) can do with a message it delivered to us. */
 export interface InboundExchangeAdapter {
   /**
    * Refuses the message with an RFC 3464 DSN to its envelope sender. A source that cannot bounce
@@ -109,7 +109,7 @@ export interface InboundExchangeAdapter {
   reportDSNFailureToEnvelopeSender(req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>>
 }
 
-/** A user-connected mailbox: the inbound capabilities plus the connection lifecycle and sending. */
+/** An EMX exchange: the inbound capabilities plus the connection lifecycle and sending. */
 export interface ProviderAdapter extends InboundExchangeAdapter {
   /**
    * Verifies the mailbox is reachable and returns what the exchange record needs to store.

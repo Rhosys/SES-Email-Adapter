@@ -194,7 +194,7 @@ export interface InboundSignalMessage {
   primaryRecipient: string;
   dkimVerdict: SESReceiptStatus["status"];
   dmarcVerdict: SESReceiptStatus["status"];
-  /** The delivering provider's id for this message (SES mail.messageId, or the connected mailbox's id). A bounce names it. */
+  /** The delivering provider's id for this message (SES mail.messageId, or the EMX exchange's id). A bounce names it. */
   providerMessageId: string;
   /** The SMTP MAIL FROM the message was delivered with — where a bounce goes. Empty when unknown. */
   envelopeSender: string;

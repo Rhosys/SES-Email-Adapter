@@ -6,7 +6,7 @@
 
 The goal is that **senders who spam our recipients (type II) have the refusal registered at their envelope sender** — typically their sending provider (SES, SendGrid, Postmark, …), which attributes it to its customer. The constraint is that **we never send a DSN to an address the sender forged (type I / backscatter)**. The two are separated by one test: is the envelope sender's domain proven by a DKIM signature we verified ourselves. A type II sender with a forged envelope is indistinguishable from type I and is not bounced; its mail is still blocked.
 
-The bounce is an exchange capability: every inbound exchange adapter (SES and each connected-mailbox platform) implements it, and the adapter is resolved from the recipient's alias the same way outbound sends are routed — never from a source check on the message.
+The bounce is an exchange capability: every inbound exchange adapter (SES and each EMX platform) implements it, and the adapter is resolved from the recipient's alias the same way outbound sends are routed — never from a source check on the message.
 
 ## Glossary
 
@@ -14,7 +14,7 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 - **Receipt-time block path**: a Processor branch that persists an inbound signal with a block status — sender policy pre-classify (`:1270`), sender policy post-classify (`:1530`), and the `outcome.blockDisposition` branch (`:1647`, fed by user rules and the unknown-sender fallback).
 - **Spoof block**: the DKIM/DMARC FAIL branch (`:1107`).
 - **Envelope_Sender**: the SMTP `MAIL FROM` address. The address a DSN is delivered to.
-- **Connected-mailbox platform**: a member of `EMX_PLATFORMS` (unchanged: `gmail`, `outlook`, `imap`, `jmap`) — a user-connected mailbox with an `ExternalMailExchange` record.
+- **EMX platform**: a member of `EMX_PLATFORMS` (unchanged: `gmail`, `outlook`, `imap`, `jmap`) — a user-connected EMX exchange with an `ExternalMailExchange` record.
 - **Verified_DKIM_Domains**: the `d=` domains of the message's `DKIM-Signature` headers whose signatures we verified cryptographically against DNS. Never read from any results header.
 - **Organizational domain**: the eTLD+1 of a domain (`getETLD1`).
 - **Report_DSN_Failure_Queue**: a new SQS queue dedicated to bounce requests.
@@ -31,9 +31,9 @@ The bounce is an exchange capability: every inbound exchange adapter (SES and ea
 #### Acceptance Criteria
 
 1. `EMX_PLATFORMS` SHALL remain `["gmail", "outlook", "imap", "jmap"]`; SES is not a platform value.
-2. Every adapter SHALL implement `InboundExchangeAdapter.reportDSNFailureToEnvelopeSender`. `ProviderAdapter` (connected-mailbox platforms) SHALL extend `InboundExchangeAdapter`.
+2. Every adapter SHALL implement `InboundExchangeAdapter.reportDSNFailureToEnvelopeSender`. `ProviderAdapter` (EMX platforms) SHALL extend `InboundExchangeAdapter`.
 3. A new `SesExchange` SHALL implement `InboundExchangeAdapter` only.
-4. Connected-mailbox adapters SHALL return `{ kind: "report_dsn_failure_unsupported" }` from `reportDSNFailureToEnvelopeSender`.
+4. EMX exchange adapters SHALL return `{ kind: "report_dsn_failure_unsupported" }` from `reportDSNFailureToEnvelopeSender`.
 5. `InboundSignalMessage` and `InboundEmailSignalData` SHALL both carry required `providerMessageId: string` and `envelopeSender: string`; `InboundEmailSignalData` SHALL also carry required `verifiedDkimDomains: string[]`, so the bounce decision runs the same on a redelivery.
 6. `create-handler.ts` SHALL set `providerMessageId: ses.mail.messageId` and `envelopeSender: ses.mail.source`.
 7. `emx-inbound-worker.ts` SHALL set `providerMessageId` from its payload and `envelopeSender` from the topmost `Return-Path` header of the fetched raw MIME (angle brackets stripped; empty string when absent).

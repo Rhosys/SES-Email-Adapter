@@ -13,7 +13,7 @@ vi.mock("../../src/external-exchanges/arc-verifier.js", () => ({ verifyNewestArc
 
 const { EmxInboundWorker, expectedArcSealDomain } = await import("../../src/external-exchanges/emx-inbound-worker.js");
 
-// The mail server a connected mailbox receives through seals what it checked into an ARC set signed
+// The mail server an EMX exchange receives through seals what it checked into an ARC set signed
 // with a domain of its own. Nothing maps a mail server to that domain, so each one we know is listed
 // by hand. Every email shows whether its newest seal matches the list, so the list can be kept right.
 

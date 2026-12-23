@@ -9,7 +9,7 @@ Bounce type II senders at their authenticated envelope sender when inbound mail 
 - [x] 1. Adapter model
   - [x] 1.1 Split `InboundExchangeAdapter` out of `ProviderAdapter`; add `DSNEnvelopeSenderReportMessage`, `ResponseFromEnvelopeSender`, `ReportSendingFailureError`
   - [x] 1.2 `reportDSNFailureToEnvelopeSender` on Gmail/Outlook/IMAP/JMAP returns `report_dsn_failure_unsupported`
-  - [x] 1.3 Tests: each connected-mailbox adapter returns unsupported
+  - [x] 1.3 Tests: each EMX exchange adapter returns unsupported
   - _Requirements: 1.1, 1.2, 1.4_
 
 - [x] 2. Message plumbing and persistence
