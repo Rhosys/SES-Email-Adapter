@@ -145,7 +145,7 @@ Persistence: every inbound-email signal built in `processInbound` copies both fi
 
 Existing signals are treated as having both fields from a type standpoint; there is no fallback, date cutoff, or optional handling. Reprocess never reads them for a decision — `shouldBounceDSNFailureBeSentToEnvelopeSender` returns false under `opts.force` before reading `envelopeSender`.
 
-`topmostReturnPath` scans the raw header block (up to the first empty line) and returns the address from the first `Return-Path:` line, angle brackets stripped, or `""` when absent. RFC 5321 §4.4 has the final delivering MTA (the provider) prepend this header from `MAIL FROM`, so the topmost one is the provider's; any sender-supplied copy sits below it. It scans the header block directly in the worker because the field is set before `processInbound` runs; a header-line scan is outside the sanitizer boundary, which contains body decoding only (ADR 011). The value never decides a bounce — connected-mailbox adapters return `report_dsn_failure_unsupported`.
+`topmostReturnPath` scans the raw header block (up to the first empty line) and returns the address from the first `Return-Path:` line, angle brackets stripped, or `""` when absent. RFC 5321 §4.4 has the final delivering MTA (the provider) prepend this header from `MAIL FROM`, so the topmost one is the provider's; any sender-supplied copy sits below it. It scans the header block directly in the worker because the field is set before `processInbound` runs; a header-line scan is outside the sanitizer boundary, which contains body decoding only (ADR 011). The value never decides a bounce — EMX exchange adapters return `report_dsn_failure_unsupported`.
 
 ### 4. DKIM verification — isolated content sanitizer
 
