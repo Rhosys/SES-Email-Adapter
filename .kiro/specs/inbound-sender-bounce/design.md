@@ -270,10 +270,10 @@ A second ESM on `signals` cannot be used: mappings on one queue compete for ever
 - **Bounce classification at the provider**: a `5.7.1` policy DSN may be classified as transient/content-rejected and not count toward the sender's hard-bounce rate. Not verified for SES or SendGrid.
 - **1 TPS**: bursts above ~1/s queue up; anything still queued after 24h surfaces as `window_expired`.
 
-## Related defects (out of scope)
+## Related defects (fixed after this spec)
 
-- `content-sanitizer.ts:725` drops every header that occurs more than once (mailparser returns arrays; only strings are kept) — `Received`, `DKIM-Signature`, `Authentication-Results` are lost.
-- `emx-inbound-worker.ts:96-98` hard-codes `dkimVerdict`/`dmarcVerdict` `PASS` for EMX exchange mail.
+- Fixed in `c4afde8`: the content sanitizer dropped every header mailparser did not return as a plain string (repeated headers, `Return-Path`, `References`, `List-*`). Headers are now read from the raw header lines.
+- Fixed in this change: `emx-inbound-worker.ts` hard-coded `dkimVerdict`/`dmarcVerdict` `PASS` for EMX exchange mail. The verdicts now come from DKIM we verify, else from the mail server's ARC seal when it matches `ARC_SEAL_DOMAINS`, else `GRAY`.
 
 ## Testing
 

@@ -4,6 +4,11 @@ import type { ProcessorError } from "../errors.js";
 import type { ProviderAdapter, ProviderFetchError } from "./provider-adapter.js";
 import type { EmxPlatform, ExternalMailExchange } from "../types/index.js";
 import { verifyNewestArcSeal } from "./arc-verifier.js";
+import type { NewestArcSeal } from "./arc-verifier.js";
+import { verifyDkimDomains } from "../isolated/dkim-verifier.js";
+import { parseHeaderLines } from "../isolated/email-headers.js";
+import { extractAddress } from "../email/address.js";
+import { getETLD1 } from "../processor/filter.js";
 import type { InboundSignalMessage } from "../processor/incoming-email-processor.js";
 import type { Logger } from "../logger.js";
 import type { EmailContentStore } from "../content-store.js";
@@ -61,6 +66,42 @@ export function expectedArcSealDomain(emx: ExternalMailExchange, domains: ArcSea
   }
   const host = configuredHost(emx);
   return { mailServer: { kind: "host", value: host }, expectedSealDomain: domains.byHost[host] ?? null };
+}
+
+type Verdict = InboundSignalMessage["dmarcVerdict"];
+
+/** The address in the From header of the raw header block, "" when absent. */
+function headerFromAddress(rawMime: Uint8Array): string {
+  const text = new TextDecoder().decode(rawMime);
+  const headerEnd = text.search(/\r?\n\r?\n/);
+  const headerBlock = headerEnd === -1 ? text : text.slice(0, headerEnd);
+  const lines = headerBlock.split(/\r?\n(?![ \t])/).map(line => ({ key: line.slice(0, line.indexOf(":")).trim().toLowerCase(), line }));
+  const from = parseHeaderLines(lines)["from"]?.[0];
+  return from ? extractAddress(from) : "";
+}
+
+/** The overall result of one method in an Authentication-Results value: pass if any entry passed, else fail if any failed, else GRAY. */
+function sealedVerdict(authenticationResults: string, method: "dkim" | "dmarc"): Verdict {
+  const withoutComments = authenticationResults.replace(/\([^)]*\)/g, "");
+  const results = [...withoutComments.matchAll(new RegExp(`(?:^|;)\\s*${method}=([a-z]+)`, "gi"))].map(m => m[1]!.toLowerCase());
+  if (results.includes("pass")) return "PASS";
+  if (results.includes("fail")) return "FAIL";
+  return "GRAY";
+}
+
+/**
+ * The SES-style verdicts for an EMX exchange email, which never passed through SES. A DKIM signature
+ * we verify ourselves that aligns with the From domain proves both. Otherwise the email's own mail
+ * server's results are used, but only from an ARC set sealed by the domain listed for that server
+ * and verified; anything else carries nothing trustworthy and is GRAY.
+ */
+export async function emxVerdicts(rawMime: Uint8Array, newestArcSeal: NewestArcSeal, expectedSealDomain: string | null, logger: Logger): Promise<{ dkimVerdict: Verdict; dmarcVerdict: Verdict }> {
+  const fromOrganisation = getETLD1(headerFromAddress(rawMime));
+  const verifiedDkimDomains = await verifyDkimDomains(Buffer.from(rawMime), undefined, logger);
+  if (fromOrganisation && verifiedDkimDomains.some(domain => getETLD1(domain) === fromOrganisation)) return { dkimVerdict: "PASS", dmarcVerdict: "PASS" };
+  const trusted = expectedSealDomain !== null && newestArcSeal.result === "pass" && newestArcSeal.sealDomain === expectedSealDomain && newestArcSeal.authenticationResults;
+  if (!trusted) return { dkimVerdict: "GRAY", dmarcVerdict: "GRAY" };
+  return { dkimVerdict: sealedVerdict(newestArcSeal.authenticationResults!, "dkim"), dmarcVerdict: sealedVerdict(newestArcSeal.authenticationResults!, "dmarc") };
 }
 
 export interface EmxInboundPayload {
@@ -158,8 +199,7 @@ export class EmxInboundWorker {
       idempotencyKey: sqsMessageId,
       timestamp: fetchResult.value.receivedAt,
       primaryRecipient: emx.emailAddress,
-      dkimVerdict: "PASS",
-      dmarcVerdict: "PASS",
+      ...(await emxVerdicts(fetchResult.value.rawMime, newestArcSeal, expectedSealDomain, this.logger)),
       providerMessageId,
       envelopeSender: topmostReturnPath(fetchResult.value.rawMime),
     };

@@ -1344,6 +1344,9 @@ export class IncomingEmailProcessor {
     const gsi3pk = msgId ? buildSignalGsi3pk(accountId, msgId) : undefined;
 
     const senderETLD1 = getETLD1(parsed.from.address);
+    if (msg.dmarcVerdict === "GRAY") {
+      this.logger.warn(`Sender ${senderETLD1} is not DMARC-verified (GRAY): the email is processed, but its sender is never trusted for auto-unsubscribe.`, { code: "processor.sender_dmarc_unverified", levelThreshold: 10, senderETLD1, dkimVerdict: msg.dkimVerdict, dmarcVerdict: msg.dmarcVerdict, msg, receiveCount, opts });
+    }
 
     // 2b. Early sender block — skip classify/embed when sender is explicitly blocked for this alias
     // (aliasConfig comes from the recipient resolution at the top of this method)

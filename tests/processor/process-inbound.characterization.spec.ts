@@ -776,6 +776,23 @@ describe("processInbound — DKIM/DMARC spoof block", () => {
     expect(onlySavedEmailSignal(h).status).toBe("active");
   });
 
+  it("warns, naming the sender domain, when the sender's DMARC verdict is GRAY", async () => {
+    const h = makeHarness();
+    const msg = makeMessage({ dmarcVerdict: "GRAY" });
+    await run(h, msg);
+    const warning = h.logger.calls.find((c) => c.context?.["code"] === "processor.sender_dmarc_unverified");
+    expect(warning).toEqual({ method: "warn", message: expect.stringContaining(SENDER_ETLD1), context: expect.objectContaining({ code: "processor.sender_dmarc_unverified", levelThreshold: 10, senderETLD1: SENDER_ETLD1, dkimVerdict: "PASS", dmarcVerdict: "GRAY", msg }) });
+  });
+
+  it.each([
+    { label: "PASS", verdict: "PASS" as const },
+    { label: "PROCESSING_FAILED", verdict: "PROCESSING_FAILED" as const },
+  ])("does not warn about the sender when the DMARC verdict is $label", async ({ verdict }) => {
+    const h = makeHarness();
+    await run(h, makeMessage({ dmarcVerdict: verdict }));
+    expect(logCodes(h)).not.toContain("processor.sender_dmarc_unverified");
+  });
+
   it("bypasses the spoof block under unsafeSkipDmarc", async () => {
     const h = makeHarness();
     const result = await run(h, makeMessage({ dkimVerdict: "FAIL" }), 1, { unsafeSkipDmarc: true });
