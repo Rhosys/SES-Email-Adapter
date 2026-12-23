@@ -358,6 +358,14 @@ export function createHandler(root: HandlerDependencies) {
     //   `notificationType` (older format) or `eventType` (newer format), no `receipt.action`
     const notification = inner as Partial<SESMessage> & { notificationType?: string; eventType?: string };
 
+    // The SES bounce-rate alarm (deploy/email_routing.tf) publishes to the SES feedback topic too;
+    // only a CloudWatch alarm notification carries AlarmArn.
+    const alarm = inner as { AlarmArn?: unknown; AlarmName?: string; NewStateValue?: string; OldStateValue?: string; NewStateReason?: string };
+    if (typeof alarm.AlarmArn === "string") {
+      logger.reportToDevTeam(`SES account alarm ${alarm.AlarmName ?? alarm.AlarmArn} changed ${alarm.OldStateValue ?? "?"} → ${alarm.NewStateValue ?? "?"}: ${alarm.NewStateReason ?? ""}`, { code: "handler.ses_reputation_alarm", sqsMessageId, alarm: inner });
+      return ok(undefined);
+    }
+
     if (!notification.receipt?.action || !notification.mail) {
       if (!notification.notificationType && !notification.eventType) {
         logger.error("Parsed SNS Message is not a recognized SES notification shape. Dropping.", {

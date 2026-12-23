@@ -252,6 +252,24 @@ resource "aws_sesv2_configuration_set_event_destination" "feedback" {
   }
 }
 
+# SES can pause the account's sending, which all customer outbound mail depends on, when the bounce
+# rate stays high; AWS recommends staying below 2%. Alerting at 1% leaves time to act. The alarm
+# reuses the SES feedback topic: the handler tells its notification apart by AlarmArn.
+resource "aws_cloudwatch_metric_alarm" "ses_bounce_rate" {
+  alarm_name          = "${var.service_name}-ses-bounce-rate"
+  alarm_description   = "SES account bounce rate at or above 1%."
+  namespace           = "AWS/SES"
+  metric_name         = "Reputation.BounceRate"
+  statistic           = "Average"
+  period              = 3600
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 0.01
+  treat_missing_data  = "ignore"
+  alarm_actions       = [aws_sns_topic.ses_feedback.arn]
+  ok_actions          = [aws_sns_topic.ses_feedback.arn]
+}
+
 # ---------------------------------------------------------------------------
 # SES Dedicated IP Pool (managed) — SES auto-provisions and scales IPs based
 # on sending volume. Associated with the configuration set above so all
