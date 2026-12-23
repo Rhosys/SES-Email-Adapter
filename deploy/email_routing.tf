@@ -261,7 +261,7 @@ resource "aws_cloudwatch_metric_alarm" "ses_bounce_rate" {
   namespace           = "AWS/SES"
   metric_name         = "Reputation.BounceRate"
   statistic           = "Average"
-  period              = 3600
+  period              = 300
   evaluation_periods  = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 0.01
