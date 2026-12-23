@@ -264,7 +264,7 @@ export class SignalClassifier {
         workflowData[field] = null;
         // mailto: links are intentionally unsupported — nullify silently, nothing to report.
         if (/^mailto:/i.test(value.trim())) continue;
-        this.logger.track("Classifier returned non-URL value for URL field — nullified.", { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
+        this.logger.track(`Classifier returned non-URL value [${value}] for URL field [${raw.workflow}.${field}] — nullified.`, { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
       }
     }
 
@@ -294,18 +294,18 @@ export class SignalClassifier {
 
     // Validate currency fields — must be a valid ISO 4217 code (3 uppercase letters)
     if (typeof coercedWorkflowData.currency === "string") {
-      const raw = coercedWorkflowData.currency as string;
-      if (!isValidCurrencyCode(raw)) {
-        this.logger.track("Classifier returned invalid currency code — nullified.", {
+      const currency = coercedWorkflowData.currency as string;
+      if (!isValidCurrencyCode(currency)) {
+        this.logger.track(`Classifier returned invalid currency code [${currency}] for [${raw.workflow}.currency] — nullified.`, {
           code: "classifier.invalid_currency",
-          value: raw,
+          value: currency,
           signalId: input.signalId,
           accountId: input.accountId,
-          workflow: raw,
+          workflow: raw.workflow,
         });
         coercedWorkflowData.currency = null;
       } else {
-        coercedWorkflowData.currency = raw.trim().toUpperCase();
+        coercedWorkflowData.currency = currency.trim().toUpperCase();
       }
     }
 

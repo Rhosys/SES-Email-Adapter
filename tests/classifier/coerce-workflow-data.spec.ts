@@ -272,6 +272,7 @@ describe("coerceWorkflowData", () => {
       expect(result.paymentType).toBeNull();
       expect(logger.calls).toContainEqual(expect.objectContaining({
         method: "track",
+        message: "Classifier returned invalid enum value [barter] for [payments.paymentType] — nullified.",
         context: expect.objectContaining({ code: "classifier.coercion_failed", field: "paymentType" }),
       }));
     });

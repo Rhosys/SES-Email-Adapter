@@ -713,7 +713,7 @@ export type ResourceStatus = (typeof RESOURCE_STATUSES)[number];
 
 // The only workflows whose WorkflowData carries a forward-looking date field.
 // The other WORKFLOWS values never produce a Resource.
-export const RESOURCE_WORKFLOWS = ["package", "travel", "payments", "healthcare", "job", "events", "notice"] as const;
+export const RESOURCE_WORKFLOWS = ["package", "travel", "payments", "healthcare", "job", "events"] as const;
 export type ResourceWorkflow = (typeof RESOURCE_WORKFLOWS)[number];
 
 export const RESOURCE_ASSET_TYPES = ["qr_code", "barcode", "pkpass"] as const;
