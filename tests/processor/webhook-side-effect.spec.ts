@@ -444,4 +444,20 @@ describe("processSideEffect — pong eligibility (sender ownership)", () => {
     expect(result.isOk()).toBe(true);
     expect(replySender.sendReply).not.toHaveBeenCalled();
   });
+
+  it("puts the failure kind and message in the pong-eligibility log text, not only in context", async () => {
+    const store = makeStore("Paid");
+    vi.mocked(store.accountDb.listDomains).mockResolvedValue(ok([]));
+    const accessService = {
+      listUsers: vi.fn().mockResolvedValue(err({ kind: "authress_service_error", message: "Authress unavailable", cause: new Error("Authress unavailable") })),
+      getUserProfile: vi.fn().mockResolvedValue(ok({})),
+    };
+    const processor = makeProcessorWithAccess({ store, replySender: makeReplySenderSpy(), accessService, logger: mockLogger });
+
+    await processor.processSideEffect({ signal: makeImapTestSignal("owner@personal.com"), thread: makeThread() });
+
+    const logged = mockLogger.calls.find((c) => c.context?.code === "processor.side_effect.pong_eligibility_failed");
+    expect(logged?.message).toContain("authress_service_error");
+    expect(logged?.message).toContain("Authress unavailable");
+  });
 });

@@ -1,19 +1,39 @@
 import { describe, it, expect, afterAll } from "vitest";
 import { Window } from "happy-dom";
-import { sanitizeHtml, estimateHtmlHeight, MAX_ESTIMATED_HEIGHT_PX } from "../../src/isolated/html-sanitizer.js";
+import { sanitizeHtml, estimateHtmlHeights, ESTIMATE_WIDTHS_PX, MAX_ESTIMATED_HEIGHT_PX } from "../../src/isolated/html-sanitizer.js";
 
 const testWindow = new Window({ url: "about:blank" });
 afterAll(() => testWindow.happyDOM.close());
 
-const height = (html: string): number => {
-  const h = sanitizeHtml(html, testWindow).estimatedHeightPx;
+const heightAt = (html: string, width: number): number => {
+  const h = sanitizeHtml(html, testWindow).estimatedHeights?.find((e) => e.width === width)?.height;
   expect(h).toBeDefined();
   return h as number;
 };
+// Most cases don't depend on the frame width; use the md breakpoint.
+const height = (html: string): number => heightAt(html, 768);
 
 describe("html-sanitizer height estimate", () => {
-  it("is returned with the sanitized html", () => {
-    expect(sanitizeHtml("<p>Hello</p>", testWindow).estimatedHeightPx).toBeGreaterThan(0);
+  it("is returned for every reference width, ascending", () => {
+    const estimates = sanitizeHtml("<p>Hello</p>", testWindow).estimatedHeights;
+    expect(estimates?.map((e) => e.width)).toEqual([...ESTIMATE_WIDTHS_PX]);
+    for (const e of estimates ?? []) expect(e.height).toBeGreaterThan(0);
+  });
+
+  it("reference widths follow the UI breakpoints", () => {
+    expect(ESTIMATE_WIDTHS_PX).toEqual([360, 640, 768, 1024]);
+  });
+
+  it("is taller on narrower frames for wrapping text", () => {
+    const html = `<p>${"word ".repeat(1500)}</p>`;
+    const heights = ESTIMATE_WIDTHS_PX.map((w) => heightAt(html, w));
+    for (let i = 1; i < heights.length; i++) expect(heights[i - 1]).toBeGreaterThan(heights[i]!);
+  });
+
+  it("is the same at every width for fixed-height content", () => {
+    const html = '<img src="a.png" width="100" height="50">';
+    const heights = new Set(ESTIMATE_WIDTHS_PX.map((w) => heightAt(html, w)));
+    expect(heights.size).toBe(1);
   });
 
   it("grows with the amount of text", () => {
@@ -58,6 +78,13 @@ describe("html-sanitizer height estimate", () => {
     expect(withHidden).toBe(visible);
   });
 
+  it("ignores width/height attributes on elements that don't support them", () => {
+    // Mailing-list trackers like <div width="1"> must not squeeze their text to one char per line.
+    const plain = height("<div>_._,_._,_</div>");
+    const withAttr = height('<div width="1" height="1">_._,_._,_</div>');
+    expect(withAttr).toBe(plain);
+  });
+
   it("never exceeds the cap", () => {
     const h = height(`<table><tr><td height="999999">x</td></tr></table>`);
     expect(h).toBe(MAX_ESTIMATED_HEIGHT_PX);
@@ -68,8 +95,9 @@ describe("html-sanitizer height estimate", () => {
     expect(Number.isFinite(h)).toBe(true);
   });
 
-  it("estimateHtmlHeight works on a plain-text fallback body", () => {
-    const h = estimateHtmlHeight(`<pre style="white-space:pre-wrap;">${"line\n".repeat(30)}</pre>`, testWindow);
-    expect(h).toBeGreaterThan(30 * 16);
+  it("estimateHtmlHeights works on a plain-text fallback body", () => {
+    const hs = estimateHtmlHeights(`<pre style="white-space:pre-wrap;">${"line\n".repeat(30)}</pre>`, testWindow);
+    expect(hs?.map((e) => e.width)).toEqual([...ESTIMATE_WIDTHS_PX]);
+    expect(hs?.[0]?.height).toBeGreaterThan(30 * 16);
   });
 });

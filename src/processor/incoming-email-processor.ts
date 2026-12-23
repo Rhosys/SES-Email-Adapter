@@ -6,7 +6,7 @@ import { generateId } from "../utils/id.js";
 import type { Logger } from "../logger.js";
 import type { Result } from "neverthrow";
 import type { IForwardingService } from "../forwarding/forwarding-service.js";
-import { ok, err, dbError, processorError, noAccountError } from "../errors.js";
+import { ok, err, dbError, processorError, noAccountError, errorMessage } from "../errors.js";
 import type { AuroraQueryError, DbError, InvalidResponseError, ProcessorError, NoAccountError, AuthressServiceError, ThreadIdCollisionError } from "../errors.js";
 import type { AccessService } from "../api/accountsApi.js";
 import type { EmailServiceError } from "../email/email-service.js";
@@ -827,7 +827,7 @@ export class IncomingEmailProcessor {
     // "test", or the account is new with no threads yet, or onboarding hasn't seen a test).
     const pongResult = await this.shouldPong(accountId, signal);
     if (pongResult.isErr()) {
-      this.logger.reportToDevTeam("Failed to evaluate pong eligibility — skipping pong.", { code: "processor.side_effect.pong_eligibility_failed", accountId, signalId: signal.id, error: pongResult.error, receiveCount });
+      this.logger.reportToDevTeam(`Failed to evaluate pong eligibility (${pongResult.error.kind}) — skipping pong: ${errorMessage(pongResult.error)}`, { code: "processor.side_effect.pong_eligibility_failed", accountId, signalId: signal.id, error: pongResult.error, receiveCount });
     }
     if (pongResult.isOk() && pongResult.value) {
       try {
@@ -1332,7 +1332,7 @@ export class IncomingEmailProcessor {
       ...(sanitizedParsed.replyTo ? { replyTo: sanitizedParsed.replyTo } : {}),
       ...(sanitizedParsed.textBody !== undefined ? { textBody: sanitizedParsed.textBody } : {}),
       ...(sanitizedParsed.htmlBody !== undefined ? { htmlBody: sanitizedParsed.htmlBody } : {}),
-      ...(sanitizedParsed.htmlBodyHeight !== undefined ? { htmlBodyHeight: sanitizedParsed.htmlBodyHeight } : {}),
+      ...(sanitizedParsed.htmlBodyHeights !== undefined ? { htmlBodyHeights: sanitizedParsed.htmlBodyHeights } : {}),
       ...(sanitizedParsed.sentAt !== undefined ? { sentAt: sanitizedParsed.sentAt } : {}),
       ...(sanitizedParsed.inlineImages ? { inlineImages: sanitizedParsed.inlineImages } : {}),
     };
@@ -2553,8 +2553,8 @@ function buildSignal(opts: {
       ...(parsed.replyTo !== undefined ? { replyTo: parsed.replyTo } : {}),
       ...(htmlBody !== undefined ? { htmlBody } : {}),
       ...(htmlBodyTruncated ? { htmlBodyTruncated: true } : {}),
-      // The estimate describes the full body; once truncated it no longer matches what is stored.
-      ...(parsed.htmlBodyHeight !== undefined && !htmlBodyTruncated ? { htmlBodyHeight: parsed.htmlBodyHeight } : {}),
+      // The estimates describe the full body; once truncated they no longer match what is stored.
+      ...(parsed.htmlBodyHeights !== undefined && !htmlBodyTruncated ? { htmlBodyHeights: parsed.htmlBodyHeights } : {}),
       ...(parsed.sentAt !== undefined ? { sentAt: parsed.sentAt } : {}),
       ...(unsubscribe !== undefined ? { unsubscribe } : {}),
       ...(parsed.inlineImages && parsed.inlineImages.length > 0 ? { inlineImages: parsed.inlineImages } : {}),

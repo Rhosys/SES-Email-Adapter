@@ -1,10 +1,11 @@
 import { simpleParser } from "mailparser";
 import { createHash } from "node:crypto";
 import { Window } from "happy-dom";
-import { sanitizeHtml, estimateHtmlHeight } from "./html-sanitizer.js";
+import { sanitizeHtml, estimateHtmlHeights } from "./html-sanitizer.js";
 import { extractAssets, type ExtractedAsset, type QrScanIssue } from "./asset-extractor.js";
 import { buildDisplayRawEmail } from "./raw-email-display.js";
 import type { Logger } from "../logger.js";
+import type { BodyHeightEstimate } from "../types/index.js";
 import { S3ObjectStorage, type PresignedPost, type UploadField, type S3UploadError } from "../s3-object-storage.js";
 import { type Result } from "neverthrow";
 import { resolveContentType, ensureFilenameExtension, buildContentDisposition } from "./mime.js";
@@ -168,8 +169,8 @@ interface ContentSanitizeResponse {
     subject: string;
     textBody?: string;
     htmlBody?: string;
-    /** Estimated rendered height (px) of htmlBody — a layout-free heuristic, see estimateBodyHeight. */
-    htmlBodyHeight?: number;
+    /** Estimated rendered height (px) of htmlBody at several frame widths — a layout-free heuristic, see estimateBodyHeights. */
+    htmlBodyHeights?: BodyHeightEstimate[];
     attachments: AttachmentRef[];
     headers: Record<string, string[]>;
     headerFields: EmailHeaderFields;
@@ -625,7 +626,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
 
   // 6. Sanitize HTML and inline CID images
   let htmlBody: string | undefined;
-  let htmlBodyHeight: number | undefined;
+  let htmlBodyHeights: BodyHeightEstimate[] | undefined;
   const extractedLinks: Array<{ url: string; text: string | null }> = [];
 
   if (parsed.html) {
@@ -637,7 +638,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
       if (inlineImageContentIds.has(id)) return match; // resolved to a CDN url at API read time
       return "";
     });
-    htmlBodyHeight = sanitized.estimatedHeightPx;
+    htmlBodyHeights = sanitized.estimatedHeights;
     logger?.trackPoint("html_sanitized", { htmlLength: htmlInput.length });
 
     // Extract links from raw HTML using a DOM parser (before sanitization strips tracking pixels etc.)
@@ -681,7 +682,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
     // message would be stored with no visible body at all. Render the plain text as
     // escaped, pre-formatted HTML so it flows through the existing display pipeline.
     htmlBody = textToHtml(parsed.text);
-    htmlBodyHeight = estimateHtmlHeight(htmlBody, window);
+    htmlBodyHeights = estimateHtmlHeights(htmlBody, window);
     logger?.trackPoint("links_extracted_from_text_fallback", { linkCount: extractedLinks.length });
   }
 
@@ -776,7 +777,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
   }
   if (htmlBody) {
     result.parsed.htmlBody = htmlBody;
-    if (htmlBodyHeight !== undefined) result.parsed.htmlBodyHeight = htmlBodyHeight;
+    if (htmlBodyHeights !== undefined) result.parsed.htmlBodyHeights = htmlBodyHeights;
   }
   if (parsed.date) {
     result.parsed.sentAt = parsed.date.toISOString();
