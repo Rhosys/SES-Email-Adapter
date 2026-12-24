@@ -11,6 +11,7 @@ import { UpdateAccountRequest, InviteUserRequest, UpdateUserRequest } from "./re
 import { Account as AccountSchema, Pagination as PaginationSchema } from "./schemas.js";
 import type * as Api from "./schemas.js";
 import { timezoneAllowlist } from "./timezone-allowlist.js";
+import { PRODUCT_NAME } from "../constants.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import type { Logger } from "../logger.js";
 import type { Account as DbAccount, Account, Pagination } from "../types/index.js";
@@ -285,7 +286,7 @@ export class AccountsApi {
       const profiles = await Promise.all(users.map(async (u) => {
         const profileResult = await access.getUserProfile(u.userId);
         if (profileResult.isErr()) {
-          logger.track(`Failed to fetch user profile from Authress — returning user without profile data: ${profileResult.error.message}`, { code: "accounts.authress_profile_fetch_failed", userId: u.userId, error: profileResult.error });
+          logger.reportToDevTeam(`Failed to fetch user profile from Authress — returning user without profile data: ${profileResult.error.message}`, { code: "accounts.authress_profile_fetch_failed", userId: u.userId, error: profileResult.error });
           return u;
         }
         const { name, email, picture } = profileResult.value;
@@ -311,7 +312,7 @@ export class AccountsApi {
       }
       const inviteResult = await access.createInvite(accountId, body.email, body.role);
       if (inviteResult.isErr()) {
-        logger.track(`Authress invite creation failed. The Authress API rejected the invite request: ${inviteResult.error.message}`, { code: "invite.authress_creation_failed", accountId, email: body.email, error: inviteResult.error });
+        logger.reportToDevTeam(`Authress invite creation failed. The Authress API rejected the invite request: ${inviteResult.error.message}`, { code: "invite.authress_creation_failed", accountId, email: body.email, error: inviteResult.error });
         return err(c, 422, "Failed to create invite", "INVITE_CREATION_FAILED");
       }
       const { inviteId } = inviteResult.value;
@@ -324,8 +325,8 @@ export class AccountsApi {
       const triggerId = `invite-${inviteId}`;
       const htmlBody = await renderTemplate("team-invite", { accountName, inviteUrl, domain: emailService.appDomain, emailType: "team-invite" });
       const tags = buildEmailTags({ accountId, fullDate, invocationId: logger.getInvocationId(), triggerId });
-      const textBody = `You've been invited to join ${accountName} on Numaeel.\n\nAccept your invite: ${inviteUrl}\n\nView your account: ${emailService.appBaseUrl}/a/`;
-      const sendResult = await emailService.send({ to: [body.email], subject: `You've been invited to join ${accountName} on Numaeel`, textBody, htmlBody, sendType: "account-invite", tags, fromSender: platformFromAddress("notifications", MAIL_DOMAIN), accountId: emailService.platformTenant });
+      const textBody = `You've been invited to join ${accountName} on ${PRODUCT_NAME}.\n\nAccept your invite: ${inviteUrl}\n\nView your account: ${emailService.appBaseUrl}/a/`;
+      const sendResult = await emailService.send({ to: [body.email], subject: `You've been invited to join ${accountName} on ${PRODUCT_NAME}`, textBody, htmlBody, sendType: "account-invite", tags, fromSender: platformFromAddress("notifications", MAIL_DOMAIN), accountId: emailService.platformTenant });
       if (sendResult.isErr()) {
         if (sendResult.error.kind === "permanent_ses_error") {
           logger.warn("Team invite email permanently rejected by SES — will not retry.", { code: "invite.email_send_permanent", accountId, email: body.email, inviteId, error: sendResult.error });
@@ -361,7 +362,7 @@ export class AccountsApi {
       // untracked AccessRecord — this change wouldn't reach it, so their effective
       // permissions could silently diverge from what this endpoint reports. TRACK so this
       // is investigable if a discrepancy is ever reported.
-      logger.track("Role changed on canonical Authress record only — if user reports the change didn't take effect, check Authress directly for a separate AccessRecord granting them access to this account and reconcile manually.", { code: "accounts.user_role_updated", accountId, userId: targetUserId, role: body.role });
+      logger.reportToDevTeam("Role changed on canonical Authress record only — if user reports the change didn't take effect, check Authress directly for a separate AccessRecord granting them access to this account and reconcile manually.", { code: "accounts.user_role_updated", accountId, userId: targetUserId, role: body.role });
       logger.info("User role updated", { code: "api.users.role_updated", accountId, targetUserId, role: body.role });
       return c.json({ userId: targetUserId, role: body.role }, 200);
     });

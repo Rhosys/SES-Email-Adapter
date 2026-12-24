@@ -279,8 +279,7 @@ function extractReturnPathAddress(headerValue: string): string {
  * Reuses existing MIME parser; ensures from / reply-to / return-path / subject / text body extraction.
  */
 export function extractEmbedTextInput(parsed: ParsedMime, accountId: string, recipientAddress: string): EmbedTextInput {
-  const rawReturnPath = parsed.headers["return-path"] ?? parsed.headers["Return-Path"] ?? "";
-  const returnPath = extractReturnPathAddress(rawReturnPath);
+  const returnPath = extractReturnPathAddress(parsed.headerFields.returnPath ?? "");
 
   return {
     accountId,

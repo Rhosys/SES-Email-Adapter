@@ -1,3 +1,4 @@
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { IForwardingService } from "../../src/forwarding/forwarding-service.js";
 import { mock } from "vitest-mock-extended";
 import type { Notifier } from "../../src/notifier/types.js";
@@ -6,7 +7,9 @@ import { CalendarForwarder } from "../../src/processor/calendar/calendar-forward
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ok, err } from "neverthrow";
 import { IncomingEmailProcessor, SYSTEM_RULES } from "../../src/processor/incoming-email-processor.js";
-import type { ThreadMatcherPort, InboundSignalMessage, SqsDispatcher, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import type { ThreadMatcherPort, InboundSignalMessage, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { makeSharedNewDeps, makeRuleEvaluator3 } from "./_shared-new-deps.js";
 import { makeThreadDbMock, makeAccountDbMock, makeProcessingDbMock, applyCtx } from "./_helpers.js";
@@ -101,7 +104,7 @@ function makeContentSanitizer(): ContentSanitizerClient {
         textBody: "Hello from integration test",
         htmlBody: "<p>Hello from integration test</p>",
         attachments: [],
-        headers: { "authentication-results": "spf=pass dkim=pass" },
+        headers: { "authentication-results": ["spf=pass dkim=pass"] }, headerFields: NO_EMAIL_HEADER_FIELDS,
         sentAt: "2024-01-15T09:00:00Z",
       },
       urlMapping: {},
@@ -137,11 +140,6 @@ function makeArcMatcher(): ThreadMatcherPort {
   };
 }
 
-function makeSqsDispatcher(): SqsDispatcher {
-  return {
-    sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))),
-  };
-}
 
 function makeNotifier(): Notifier {
   return mock<Notifier>();
@@ -175,6 +173,8 @@ function makeMessage(opts: {
     primaryRecipient: "user@example.com",
     dkimVerdict: "PASS",
     dmarcVerdict: "PASS",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
   };
 }
 
@@ -272,14 +272,17 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
     embeddingGenerator = makeEmbeddingGenerator();
     auroraWriter = makeAuroraWriter();
     threadMatcher = makeArcMatcher();
-    sqsDispatcher = makeSqsDispatcher();
+    sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     notifier = makeNotifier();
     forwardingService = makeForwarder();
     replySender = makeReplySender();
     resourceDb = { saveResource: vi.fn().mockResolvedValue(ok({ status: "active" })) };
     processor = new IncomingEmailProcessor({ resourceDb: resourceDb as never, ...makeSharedNewDeps(),
       threadDb, accountDb, processingDb,
-      contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://signed-url"), getContent: vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3])), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://signed-url") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://signed-url"), getContent: vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3])), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://signed-url") } as never,
+      contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://signed-url"), getContent: vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3])), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://signed-url") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://signed-url"), getContent: vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3])), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://signed-url") } as never,
       classifier,
       embeddingGenerator,
       auroraWriter,
@@ -287,6 +290,7 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
       sqsDispatcher,
+      signalQueue,
       notifier,
       forwardingService,
       replySender,

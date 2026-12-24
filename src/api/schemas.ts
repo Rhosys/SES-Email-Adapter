@@ -1,5 +1,5 @@
 import { z } from "@hono/zod-openapi";
-import { AMBIGUOUS_DATE_FORMATS } from "../types/index.js";
+import { AMBIGUOUS_DATE_FORMATS, RULE_ACTION_TYPES } from "../types/index.js";
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -25,8 +25,7 @@ export const SignalSource = z.enum(["system", "user"]);
 
 export const SignalType = z.enum([
   "email", "deliverability", "invalid_rule_function", "invalid_template_function",
-  "auto_send_blocked", "calendar_event",
-  "calendar_invite_invalid", "domain_misconfiguration",
+  "auto_send_blocked", "calendar_event", "domain_misconfiguration",
 ]);
 
 export const UnknownSenderPolicy = z.enum([
@@ -36,12 +35,7 @@ export const UnknownSenderPolicy = z.enum([
 
 export const SenderPolicy = z.enum(["allow", "block_hidden", "block_reject", "report_violation"]);
 
-export const RuleActionType = z.enum([
-  "assign_label", "assign_workflow", "archive", "forward",
-  "block_hidden", "block_reject", "quarantine_visible", "quarantine_hidden",
-  "set_urgency", "suppress_notification", "approve_sender",
-  "auto_draft", "forwardCalendarInvite",
-]);
+export const RuleActionType = z.enum(RULE_ACTION_TYPES);
 
 export const RuleStatus = z.enum(["enabled", "disabled"]);
 export const SortField = z.enum(["lastSignalAt", "createdAt"]);
@@ -72,6 +66,8 @@ export const ErrorCode = z.enum([
   "INVALID_CONDITION",
   "INVALID_EMAIL",
   "INVALID_RECIPIENT_DOMAIN",
+  // Request body failed schema validation; also what zParse returns for every route.
+  "INVALID_REQUEST",
   "INVALID_STATUS",
   "INVALID_STATUS_TRANSITION",
   "INVALID_TOKEN",
@@ -167,6 +163,7 @@ export const ConversationData = z.object({
   workflow: z.literal("conversation"),
   sentiment: z.enum(["positive", "neutral", "negative", "urgent"]),
   requiresReply: z.boolean(),
+  muteUrl: z.string().optional(),
 }).openapi("ConversationData");
 
 export const CrmData = z.object({
@@ -184,6 +181,8 @@ export const PackageData = z.object({
   trackingUrl: z.string().optional(),
   estimatedDelivery: z.string().optional(),
   items: z.array(z.object({ name: z.string(), quantity: z.number(), price: z.number().optional() })).optional(),
+  totalAmount: z.number().optional(),
+  currency: z.string().optional(),
 }).openapi("PackageData");
 
 export const TravelData = z.object({
@@ -198,6 +197,9 @@ export const TravelData = z.object({
   passengers: z.array(z.object({ name: z.string() })).optional(),
   totalAmount: z.number().optional(),
   currency: z.string().optional(),
+  flightNumber: z.string().optional(),
+  seatNumber: z.string().optional(),
+  boardingTime: z.string().optional(),
 }).openapi("TravelData");
 
 export const PaymentsData = z.object({
@@ -212,6 +214,7 @@ export const PaymentsData = z.object({
   accountLastFour: z.string().optional(),
   downloadUrl: z.string().optional(),
   managementUrl: z.string().optional(),
+  paymentUrl: z.string().optional(),
 }).openapi("PaymentsData");
 
 export const ContentData = z.object({
@@ -246,6 +249,7 @@ export const HealthcareData = z.object({
   location: z.string().optional(),
   requiresAction: z.boolean(),
   portalUrl: z.string().optional(),
+  patientName: z.string().optional(),
 }).openapi("HealthcareData");
 
 export const JobData = z.object({
@@ -257,6 +261,9 @@ export const JobData = z.object({
   salary: z.string().optional(),
   interviewDate: z.string().optional(),
   applicationStatus: z.enum(["submitted", "reviewing", "interview", "offer", "rejected"]).optional(),
+  contactName: z.string().optional(),
+  contactEmail: z.string().optional(),
+  actionUrl: z.string().optional(),
 }).openapi("JobData");
 
 export const SupportData = z.object({
@@ -283,6 +290,7 @@ export const EventsData = z.object({
   venueAddress: z.string().optional(),
   eventDate: z.string().optional(),
   eventStartDatetime: z.string().optional(),
+  eventEndDate: z.string().optional(),
   eventEndDatetime: z.string().optional(),
   description: z.string().optional(),
   performer: z.string().optional(),
@@ -338,7 +346,7 @@ export const InboundEmailSignalData = z.object({
     height: z.number().int().positive().describe("Estimated rendered height of `body` in CSS pixels at that width."),
   })).optional().describe("Estimated rendered height of `body` at several frame widths (the UI's CSS breakpoints), ascending by width. A heuristic hint for sizing the display frame; pick the largest width that fits your frame and apply your own minimum."),
   attachments: z.array(Attachment),
-  headers: z.record(z.string(), z.string()),
+  headers: z.record(z.string(), z.array(z.string())).describe("Every header line of the email, by lowercased name, values in the order they appear (topmost first)."),
   recipientAddress: z.string(),
   workflow: Workflow,
   workflowData: WorkflowData.optional(),
@@ -438,10 +446,6 @@ export const CalendarEventData = z.object({
   }).optional(),
 }).openapi("CalendarEventData");
 
-export const CalendarInviteInvalidData = z.object({
-  reason: z.string(),
-  linkedSignalId: z.string(),
-}).openapi("CalendarInviteInvalidData");
 
 export const DomainMisconfigurationData = z.object({
   reason: z.string(),
@@ -504,11 +508,6 @@ export const CalendarEventSignal = z.object({
   data: CalendarEventData,
 }).openapi("CalendarEventSignal");
 
-export const CalendarInviteInvalidSignal = z.object({
-  ...SignalBase,
-  type: z.literal("calendar_invite_invalid"),
-  data: CalendarInviteInvalidData,
-}).openapi("CalendarInviteInvalidSignal");
 
 export const DomainMisconfigurationSignal = z.object({
   ...SignalBase,
@@ -524,7 +523,6 @@ export const Signal = z.union([
   InvalidTemplateFunctionSignal,
   AutoSendBlockedSignal,
   CalendarEventSignal,
-  CalendarInviteInvalidSignal,
   DomainMisconfigurationSignal,
 ]).openapi("Signal");
 

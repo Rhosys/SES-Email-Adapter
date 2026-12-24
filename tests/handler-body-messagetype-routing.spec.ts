@@ -13,7 +13,7 @@ process.env["SES_CONFIGURATION_SET_ARN"] = "arn:aws:ses:eu-west-1:123456789012:c
 // ---------------------------------------------------------------------------
 
 const mockFollowupProcess = vi.fn();
-const mockRsvpReminderProcess = vi.fn();
+const mockCalendarReminderProcess = vi.fn();
 const mockDigestDispatch = vi.fn();
 const mockEmxDispatch = vi.fn();
 
@@ -21,8 +21,8 @@ vi.mock("../src/scheduler/followup-handler.js", () => ({
   FollowupHandler: vi.fn().mockImplementation(() => ({ process: mockFollowupProcess })),
 }));
 
-vi.mock("../src/scheduler/rsvp-reminder-handler.js", () => ({
-  RsvpReminderHandler: vi.fn().mockImplementation(() => ({ process: mockRsvpReminderProcess })),
+vi.mock("../src/scheduler/calendar-reminder-handler.js", () => ({
+  CalendarReminderHandler: vi.fn().mockImplementation(() => ({ process: mockCalendarReminderProcess })),
 }));
 
 vi.mock("../src/digest/digest-dispatcher.js", () => ({
@@ -31,6 +31,11 @@ vi.mock("../src/digest/digest-dispatcher.js", () => ({
 
 vi.mock("../src/external-exchanges/emx-dispatch-worker.js", () => ({
   EmxDispatchWorker: vi.fn().mockImplementation(() => ({ dispatch: mockEmxDispatch })),
+}));
+
+const mockReportDSNFailureProcess = vi.fn();
+vi.mock("../src/processor/report-dsn-failure-to-envelope-sender-worker.js", () => ({
+  ReportDSNFailureToEnvelopeSenderWorker: vi.fn().mockImplementation(() => ({ process: mockReportDSNFailureProcess })),
 }));
 
 vi.mock("../src/onboarding/onboarding-task-handler.js", () => ({
@@ -80,7 +85,7 @@ vi.mock("../src/processor/incoming-email-processor.js", () => ({
 }));
 
 vi.mock("../src/processor/sqs-dispatcher.js", () => ({
-  SqsDispatcherImpl: vi.fn().mockImplementation(() => ({})),
+  SqsDispatcher: vi.fn().mockImplementation(() => ({})),
 }));
 
 vi.mock("../src/processor/mime.js", () => ({
@@ -183,7 +188,7 @@ const mockLogger = {
   getInvocationId: vi.fn().mockReturnValue("test-invocation-id"),
   trackPoint: vi.fn(),
   info: vi.fn(),
-  track: vi.fn(),
+  reportToDevTeam: vi.fn(),
   warn: vi.fn(),
   error: vi.fn(),
   critical: vi.fn(),
@@ -282,16 +287,48 @@ describe("Handler: body.sqsMessageAttributeMessageType fallback routing (EventBr
     expect(result.batchItemFailures).toHaveLength(0);
   });
 
-  it("routes body.sqsMessageAttributeMessageType 'rsvp_reminder' to RsvpReminderHandler.process()", async () => {
-    const body = { sqsMessageAttributeMessageType: "rsvp_reminder", accountId: "acc-123", calendarSignalId: "sig-456", threadId: "arc-789" };
-    mockRsvpReminderProcess.mockResolvedValue(ok(undefined));
+  it.each(["rsvp_reminder", "calendar_day_of_reminder"])("routes body.sqsMessageAttributeMessageType '%s' to CalendarReminderHandler.process()", async (purpose) => {
+    const body = { sqsMessageAttributeMessageType: purpose, accountId: "acc-123", signalLookupId: "sgn-meeting", sortKey: "000000#REQUEST#~", threadId: "arc-789" };
+    mockCalendarReminderProcess.mockResolvedValue(ok(undefined));
 
     const event = makeSqsEvent([makeSchedulerSqsRecord(body)]);
     const result = await handler(event, dummyContext) as { batchItemFailures: Array<{ itemIdentifier: string }> };
 
-    expect(mockRsvpReminderProcess).toHaveBeenCalledOnce();
-    expect(mockRsvpReminderProcess).toHaveBeenCalledWith(body);
+    expect(mockCalendarReminderProcess).toHaveBeenCalledOnce();
+    expect(mockCalendarReminderProcess).toHaveBeenCalledWith(body);
     expect(result.batchItemFailures).toHaveLength(0);
+  });
+
+  it("drops a calendar reminder without its calendar event signal's keys and logs ERROR", async () => {
+    const body = { sqsMessageAttributeMessageType: "rsvp_reminder", accountId: "acc-123", threadId: "arc-789" };
+
+    const event = makeSqsEvent([makeSchedulerSqsRecord(body)]);
+    const result = await handler(event, dummyContext) as { batchItemFailures: Array<{ itemIdentifier: string }> };
+
+    expect(mockCalendarReminderProcess).not.toHaveBeenCalled();
+    expect(result.batchItemFailures).toHaveLength(0);
+  });
+
+  it("routes the 'report_dsn_failure_to_envelope_sender' message attribute to ReportDSNFailureToEnvelopeSenderWorker.process(), before the SNS fallback", async () => {
+    const body = { accountId: "acc-123", providerMessageId: "ses-1", recipient: "user@customer.com", status: "block_reject", receivedAt: "2026-12-21T11:00:00.000Z" };
+    const record = { ...makeSchedulerSqsRecord(body), messageAttributes: { messageType: { stringValue: "report_dsn_failure_to_envelope_sender", dataType: "String" } } };
+    mockReportDSNFailureProcess.mockResolvedValue(ok(undefined));
+
+    const result = await handler(makeSqsEvent([record]), dummyContext) as { batchItemFailures: Array<{ itemIdentifier: string }> };
+
+    expect(mockReportDSNFailureProcess).toHaveBeenCalledWith(body);
+    expect(result.batchItemFailures).toHaveLength(0);
+    expect(mockLogger.error).not.toHaveBeenCalled();
+  });
+
+  it("a 'report_dsn_failure_to_envelope_sender' failure is a batch item failure so SQS redelivers", async () => {
+    const body = { accountId: "acc-123", providerMessageId: "ses-1", recipient: "user@customer.com", status: "block_reject", receivedAt: "2026-12-21T11:00:00.000Z" };
+    const record = { ...makeSchedulerSqsRecord(body), messageAttributes: { messageType: { stringValue: "report_dsn_failure_to_envelope_sender", dataType: "String" } } };
+    mockReportDSNFailureProcess.mockResolvedValue(err({ kind: "report_dsn_failure_throttled", cause: new Error("Throttling") }));
+
+    const result = await handler(makeSqsEvent([record]), dummyContext) as { batchItemFailures: Array<{ itemIdentifier: string }> };
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: record.messageId }]);
   });
 
   it("a message attribute takes precedence over body.sqsMessageAttributeMessageType when both are present", async () => {

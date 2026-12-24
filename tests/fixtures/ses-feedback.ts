@@ -1,5 +1,5 @@
 import type { MessageTag } from "@aws-sdk/client-sesv2";
-import type { SesFeedback } from "../../src/types/index.js";
+import type { SesBounceFeedback, SesComplaintFeedback, SesEventType, SesFeedback, SesFeedbackDiscriminator, SesMail, SesUnactionedFeedback } from "../../src/types/index.js";
 
 /**
  * Real SES event-publishing payloads (SNS `Message` of a configuration-set event destination),
@@ -36,7 +36,7 @@ export function sesPublishedTags(messageTags: MessageTag[] = [], source = "sende
   return tags;
 }
 
-function sesMail(opts: SesMailOptions): SesFeedback["mail"] {
+function sesMail(opts: SesMailOptions): SesMail {
   const source = opts.source ?? "sender@example.net";
   const destination = opts.destination ?? ["recipient@example.com"];
   const messageId = opts.messageId ?? "010701a2663156e5-8f02f6e2-e859-4f5c-8135-584ca0bddbff-000000";
@@ -72,10 +72,13 @@ export interface SesBounceOptions extends SesMailOptions {
   bouncedRecipients?: Array<{ emailAddress: string; status?: string; diagnosticCode?: string }>;
 }
 
-export function sesBounceEvent(opts: SesBounceOptions = {}): SesFeedback {
+/** The configuration-set event-publishing shape, which carries its type in `eventType`. */
+type EventPublished<F extends SesFeedback> = Extract<F, { eventType: SesEventType }>;
+
+export function sesBounceEvent(opts: SesBounceOptions = {}): EventPublished<SesBounceFeedback> {
   const bounceType = opts.bounceType ?? "Permanent";
   const recipients = opts.bouncedRecipients ?? [{ emailAddress: "recipient@example.com", status: "5.1.1" }];
-  return roundTrip({
+  return roundTrip<EventPublished<SesBounceFeedback>>({
     eventType: "Bounce",
     bounce: {
       feedbackId: "010701a2663157ef-ce8a8bf8-1186-4637-acce-0180daae4cb9-000000",
@@ -98,9 +101,9 @@ export interface SesComplaintOptions extends SesMailOptions {
   complainedRecipients?: string[];
 }
 
-export function sesComplaintEvent(opts: SesComplaintOptions = {}): SesFeedback {
+export function sesComplaintEvent(opts: SesComplaintOptions = {}): EventPublished<SesComplaintFeedback> {
   const recipients = opts.complainedRecipients ?? ["recipient@example.com"];
-  return roundTrip({
+  return roundTrip<EventPublished<SesComplaintFeedback>>({
     eventType: "Complaint",
     complaint: {
       feedbackId: "010701a2663157ef-11111111-2222-3333-4444-555555555555-000000",
@@ -115,10 +118,10 @@ export function sesComplaintEvent(opts: SesComplaintOptions = {}): SesFeedback {
   });
 }
 
-export function sesDeliveryEvent(opts: SesMailOptions = {}): SesFeedback {
+export function sesDeliveryEvent(opts: SesMailOptions = {}): EventPublished<SesUnactionedFeedback> {
   const destination = opts.destination ?? ["recipient@example.com"];
   return roundTrip({
-    eventType: "Delivery",
+    eventType: "Delivery" as const,
     delivery: {
       timestamp: "2026-12-11T17:40:40.123Z",
       processingTimeMillis: 854,
@@ -136,7 +139,7 @@ export function sesEventOfType(eventType: string, opts: SesMailOptions = {}): un
 }
 
 /** Older identity-notification format: same body, discriminator in `notificationType`. */
-export function asIdentityNotification(event: SesFeedback): SesFeedback {
+export function asIdentityNotification<T extends SesEventType, F extends { eventType: T; mail: SesMail }>(event: F): Omit<F, "eventType"> & SesFeedbackDiscriminator<T> {
   const { eventType, ...rest } = event;
-  return roundTrip({ ...rest, notificationType: eventType! });
+  return roundTrip({ ...rest, notificationType: eventType });
 }

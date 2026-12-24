@@ -116,11 +116,23 @@ describe("AccountDatabase", () => {
 
       const result = await db.deleteAlias("acct-1", "me@example.com");
 
-      expect(result.isOk()).toBe(true);
+      expect(result._unsafeUnwrap()).toBe(true);
       expect(ddbMock.commandCalls(BatchWriteCommand)).toHaveLength(0);
       const deleteCalls = ddbMock.commandCalls(DeleteCommand);
       expect(deleteCalls).toHaveLength(1);
       expect(deleteCalls[0]!.args[0]!.input.Key).toEqual({ pk: "ACCT#acct-1", sk: "ALIAS#example.com#me@example.com" });
+      expect(deleteCalls[0]!.args[0]!.input.ConditionExpression).toBe("attribute_exists(pk)");
+    });
+
+    // Only the request that actually removes the alias reports it removed, so two concurrent
+    // deletes cannot both decrement totalAliases.
+    it("returns false when the alias was already gone, so the caller knows it removed nothing", async () => {
+      ddbMock.on(QueryCommand).resolves({ Items: [] });
+      const conditionFailed = new Error("The conditional request failed");
+      conditionFailed.name = "ConditionalCheckFailedException";
+      ddbMock.on(DeleteCommand).rejects(conditionFailed);
+      const result = await db.deleteAlias("acct-1", "me@example.com");
+      expect(result._unsafeUnwrap()).toBe(false);
     });
 
     it("paginates sender lookup and batch-deletes all senders across chunks in parallel", async () => {
@@ -519,7 +531,7 @@ describe("ThreadDatabase", () => {
       const result = await db.getSignalByMessageId("acct-1", "msg-123");
 
       expect(result.isOk()).toBe(true);
-      expect(result._unsafeUnwrap()).toEqual({ id: "SES#msg-123", labels: [] });
+      expect(result._unsafeUnwrap()).toEqual({ id: "SES#msg-123", labels: [], threadId: null });
     });
 
     it("returns ok(null) when the signal does not exist", async () => {
@@ -587,7 +599,7 @@ describe("ThreadDatabase", () => {
       const result = await db.getSignalById("acct-1", "sgn-abc123", "thr-001");
 
       expect(result.isOk()).toBe(true);
-      expect(result._unsafeUnwrap()).toEqual({ ...signal, labels: [] });
+      expect(result._unsafeUnwrap()).toEqual({ ...signal, labels: [], threadId: null });
     });
 
     it("returns ok(null) when the signal does not exist", async () => {

@@ -1,6 +1,6 @@
 import { DateTime } from "luxon";
 import type { AnySignal, Signal } from "../types/index.js";
-import { isEmailSignal } from "../types/index.js";
+import { isEmailSignal, isInboundEmailSignalData } from "../types/index.js";
 import type { DbError, Result } from "../errors.js";
 import { ok, err } from "../errors.js";
 import type { Logger } from "../logger.js";
@@ -223,10 +223,10 @@ export class DraftSendWorker {
     }
     const linked = linkedResult.value;
     if (!linked || !isEmailSignal(linked)) {
-      this.logger.track("Draft send: linked signal missing or not an email — In-Reply-To will be omitted.", { code: "draft_send.linked_signal_not_found", signalId: signal.id, accountId, linkedSignalId });
+      this.logger.reportToDevTeam("Draft send: linked signal missing or not an email — In-Reply-To will be omitted.", { code: "draft_send.linked_signal_not_found", signalId: signal.id, accountId, linkedSignalId });
       return undefined;
     }
-    const messageId = linked.data.headers["message-id"];
+    const messageId = isInboundEmailSignalData(linked.data) ? linked.data.messageId : null;
     if (!messageId) {
       this.logger.warn("Draft send: linked signal has no Message-ID header — In-Reply-To will be omitted.", { code: "draft_send.linked_signal_no_message_id", signalId: signal.id, accountId, linkedSignalId });
       return undefined;

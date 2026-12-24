@@ -1,12 +1,13 @@
 import type { APIGatewayProxyEventV2, SQSEvent, Context, APIGatewayProxyResultV2, EventBridgeEvent, APIGatewayProxyWebsocketEventV2 } from "aws-lambda";
 import { SQS_MESSAGE_TYPES } from "./types/index.js";
+import type { ReportDSNFailureToEnvelopeSenderPayload } from "./types/index.js";
 import { ok, err, processorError, errorMessage } from "./errors.js";
 import type { Result } from "./errors.js";
 import { isStepFunctionTaskEvent } from "./onboarding/types.js";
 import type { InboundSignalMessage, SideEffectPayload } from "./processor/incoming-email-processor.js";
 import type { SESMessage, SESReceiptS3Action } from "aws-lambda";
 import type { FollowupMessage } from "./scheduler/followup-handler.js";
-import type { RsvpReminderMessage } from "./scheduler/rsvp-reminder.js";
+import type { CalendarReminderMessage } from "./scheduler/calendar-reminder.js";
 import type { IDigestSendMessage } from "./digest/digest-worker.js";
 import type { ReindexSegmentMessage } from "./jobs/reindex/reindex-dispatcher.js";
 import type { DraftSendPayload } from "./processor/draft-send-dispatcher.js";
@@ -16,7 +17,7 @@ import type { Logger } from "./logger.js";
 import { isRsvpReplyAddress } from "./processor/inbound-router.js";
 import type { WsClientFrame, WsConnectedFrame } from "./notifier/types.js";
 
-const [MSG_TYPE_REINDEX, MSG_TYPE_SIDE_EFFECT, MSG_TYPE_DRAFT_SEND, MSG_TYPE_SIGNAL_FOLLOWUP, MSG_TYPE_RSVP_REMINDER, MSG_TYPE_DIGEST_DISPATCH, MSG_TYPE_DIGEST_SEND, MSG_TYPE_EMX_INBOUND, MSG_TYPE_EMX_DISPATCH, MSG_TYPE_EMX_IDLE] = SQS_MESSAGE_TYPES;
+const [MSG_TYPE_REINDEX, MSG_TYPE_SIDE_EFFECT, MSG_TYPE_DRAFT_SEND, MSG_TYPE_SIGNAL_FOLLOWUP, MSG_TYPE_RSVP_REMINDER, MSG_TYPE_DIGEST_DISPATCH, MSG_TYPE_DIGEST_SEND, MSG_TYPE_EMX_INBOUND, MSG_TYPE_EMX_DISPATCH, MSG_TYPE_EMX_IDLE, MSG_TYPE_CALENDAR_DAY_OF_REMINDER, MSG_TYPE_REPORT_DSN_FAILURE_TO_ENVELOPE_SENDER] = SQS_MESSAGE_TYPES;
 // Not a retry limit: the signals queue has no redrive policy/DLQ, so a failing message is
 // redelivered until its 14-day retention expires. Past this receive count the failure is
 // logged at ERROR instead of INFO, because it is clearly not a transient problem.
@@ -79,7 +80,7 @@ type HttpAuthorizerResponse = {
 // ---------------------------------------------------------------------------
 
 export function createHandler(root: HandlerDependencies) {
-  const { logger, processor, rsvpProcessor, mailDomain, onboardingHandler, domainHealthJob, healthcheckJob, reindexWorker, draftSendWorker, followupHandler, rsvpReminderHandler, digestDispatcher, digestWorker, sesFeedbackProcessor, authService, deviceStore, emxInboundWorker, emxDispatchWorker, emxIdleWorker, wsDeliverer, app } = root;
+  const { logger, processor, rsvpProcessor, mailDomain, onboardingHandler, domainHealthJob, healthcheckJob, reindexWorker, draftSendWorker, followupHandler, calendarReminderHandler, digestDispatcher, digestWorker, sesFeedbackProcessor, authService, deviceStore, emxInboundWorker, emxDispatchWorker, emxIdleWorker, reportDSNFailureToEnvelopeSenderWorker, wsDeliverer, app } = root;
 
   // ---------------------------------------------------------------------------
   // Lambda entry point
@@ -266,13 +267,13 @@ export function createHandler(root: HandlerDependencies) {
       return followupHandler.process(message);
     }
 
-    if (messageType === MSG_TYPE_RSVP_REMINDER) {
-      const message = body as RsvpReminderMessage;
-      if (!message.accountId || !message.calendarSignalId || !message.threadId) {
-        logger.error("Malformed rsvp_reminder payload — missing required fields. Dropping message.", { code: "handler.sqs.malformed_rsvp_reminder", sqsMessageId });
+    if (messageType === MSG_TYPE_RSVP_REMINDER || messageType === MSG_TYPE_CALENDAR_DAY_OF_REMINDER) {
+      const message = body as CalendarReminderMessage;
+      if (!message.accountId || !message.signalLookupId || !message.sortKey || !message.threadId) {
+        logger.error(`Malformed ${messageType} payload — missing required fields. Dropping message.`, { code: "handler.sqs.malformed_calendar_reminder", sqsMessageId, messageType, body });
         return ok(undefined);
       }
-      return rsvpReminderHandler.process(message);
+      return calendarReminderHandler.process(message);
     }
 
     if (messageType === MSG_TYPE_DIGEST_DISPATCH) {
@@ -308,6 +309,10 @@ export function createHandler(root: HandlerDependencies) {
         return ok(undefined);
       }
       return emxIdleWorker.process(payload);
+    }
+
+    if (messageType === MSG_TYPE_REPORT_DSN_FAILURE_TO_ENVELOPE_SENDER) {
+      return reportDSNFailureToEnvelopeSenderWorker.process(body as ReportDSNFailureToEnvelopeSenderPayload);
     }
 
     // SNS envelope — validate + unwrap. Two SNS topics land on this same queue (see deploy/storage.tf):
@@ -352,6 +357,14 @@ export function createHandler(root: HandlerDependencies) {
     // - SES sending configuration set feedback (Bounce/Complaint/Delivery): has
     //   `notificationType` (older format) or `eventType` (newer format), no `receipt.action`
     const notification = inner as Partial<SESMessage> & { notificationType?: string; eventType?: string };
+
+    // The SES bounce- and complaint-rate alarms (deploy/email_routing.tf) publish to the SES feedback topic too;
+    // only a CloudWatch alarm notification carries AlarmArn.
+    const alarm = inner as { AlarmArn?: unknown; AlarmName?: string; NewStateValue?: string; OldStateValue?: string; NewStateReason?: string };
+    if (typeof alarm.AlarmArn === "string") {
+      logger.reportToDevTeam(`SES account alarm ${alarm.AlarmName ?? alarm.AlarmArn} changed ${alarm.OldStateValue ?? "?"} → ${alarm.NewStateValue ?? "?"}: ${alarm.NewStateReason ?? ""}`, { code: "handler.ses_reputation_alarm", sqsMessageId, alarm: inner });
+      return ok(undefined);
+    }
 
     if (!notification.receipt?.action || !notification.mail) {
       if (!notification.notificationType && !notification.eventType) {
@@ -402,6 +415,8 @@ export function createHandler(root: HandlerDependencies) {
       dkimVerdict: ses.receipt.dkimVerdict.status,
       dmarcVerdict: ses.receipt.dmarcVerdict.status,
       sender: ses.mail.commonHeaders?.from?.[0] ?? ses.mail.source,
+      providerMessageId: ses.mail.messageId,
+      envelopeSender: ses.mail.source,
     };
 
     // A message to {aliasLocalPart}@{accountId}.{mailDomain} is a calendar RSVP coming back
@@ -448,7 +463,7 @@ export function createHandler(root: HandlerDependencies) {
     const pathMatch = /\/accounts\/([^/?]+)/.exec(event.requestContext?.path ?? event.headers?.["x-forwarded-path"] ?? "");
     const accountId = pathMatch?.[1] ?? event.queryStringParameters?.["accountId"] ?? "";
     if (!accountId) {
-      logger.track("WS authorizer denied: accountId missing from both path and query string", { code: "handler.ws_authorizer.missing_account_id", event });
+      logger.reportToDevTeam("WS authorizer denied: accountId missing from both path and query string", { code: "handler.ws_authorizer.missing_account_id", event });
       return wsDeny(event.methodArn);
     }
 
@@ -546,7 +561,7 @@ export function createHandler(root: HandlerDependencies) {
           if (confirmResult.isErr()) {
             // "gone" is a benign race: the client disconnected between its frame and our reply.
             if (confirmResult.error.kind === "gone") {
-              logger.track(`WS connection closed before connect confirmation could be sent for account ${accountId}.`, { code: "handler.ws.confirm_gone", accountId, connectionId });
+              logger.reportToDevTeam(`WS connection closed before connect confirmation could be sent for account ${accountId}.`, { code: "handler.ws.confirm_gone", accountId, connectionId });
             } else {
               logger.error(`Failed to send WS connect confirmation for account ${accountId} to a connection that just sent us a frame.`, { code: "handler.ws.confirm_failed", accountId, connectionId }, confirmResult.error);
             }
@@ -563,7 +578,7 @@ export function createHandler(root: HandlerDependencies) {
       const parsed = JSON.parse(event.body) as { type?: unknown };
       return parsed.type === "ping" ? { type: "ping" } : undefined;
     } catch (error) {
-      logger.track("Received a WebSocket frame that is not valid JSON.", { code: "handler.ws.invalid_frame", body: event.body, requestContext: event.requestContext }, error);
+      logger.reportToDevTeam("Received a WebSocket frame that is not valid JSON.", { code: "handler.ws.invalid_frame", body: event.body, requestContext: event.requestContext }, error);
       return undefined;
     }
   }

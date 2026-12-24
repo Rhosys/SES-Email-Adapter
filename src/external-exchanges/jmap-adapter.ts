@@ -15,6 +15,9 @@ import {
   type ProviderFetchError,
   type ProviderSendError,
   type SendResult,
+  type DSNEnvelopeSenderReportMessage,
+  type ResponseFromEnvelopeSender,
+  type ReportSendingFailureError,
 } from "./provider-adapter.js";
 import type { EncryptionManager } from "../secrets/encryption-manager.js";
 import type { ExchangesDatabase } from "../database/exchanges-database.js";
@@ -364,14 +367,14 @@ export class JmapAdapter implements ProviderAdapter {
     const deviceClientId = body["deviceClientId"] as string | undefined;
 
     if (!deviceClientId || !token) {
-      this.logger.track("JMAP webhook: missing deviceClientId or token", { code: "emx.jmap.webhook.missing_params" });
+      this.logger.reportToDevTeam("JMAP webhook: missing deviceClientId or token", { code: "emx.jmap.webhook.missing_params" });
       return ok(undefined);
     }
 
     // Parse compound deviceClientId → [accountId, emxId]
     const colonIdx = deviceClientId.indexOf(":");
     if (colonIdx < 1) {
-      this.logger.track("JMAP webhook: malformed deviceClientId", { code: "emx.jmap.webhook.unknown_device", deviceClientId });
+      this.logger.reportToDevTeam("JMAP webhook: malformed deviceClientId", { code: "emx.jmap.webhook.unknown_device", deviceClientId });
       return ok(undefined);
     }
     const accountId = deviceClientId.slice(0, colonIdx);
@@ -387,7 +390,7 @@ export class JmapAdapter implements ProviderAdapter {
     const tokenBuf = Buffer.from(token);
     const expectedBuf = Buffer.from(expectedToken);
     if (tokenBuf.length !== expectedBuf.length || !timingSafeEqual(tokenBuf, expectedBuf)) {
-      this.logger.track("JMAP webhook: invalid HMAC token", { code: "emx.jmap.webhook.invalid_hmac", deviceClientId });
+      this.logger.reportToDevTeam("JMAP webhook: invalid HMAC token", { code: "emx.jmap.webhook.invalid_hmac", deviceClientId });
       return ok(undefined);
     }
 
@@ -400,12 +403,12 @@ export class JmapAdapter implements ProviderAdapter {
 
     const emx = emxResult.value;
     if (!emx || emx.platform !== "jmap") {
-      this.logger.track("JMAP webhook: unknown deviceClientId", { code: "emx.jmap.webhook.unknown_device", deviceClientId });
+      this.logger.reportToDevTeam("JMAP webhook: unknown deviceClientId", { code: "emx.jmap.webhook.unknown_device", deviceClientId });
       return ok(undefined);
     }
 
     if (emx.status !== "active") {
-      this.logger.track("JMAP webhook: exchange no longer active", { code: "emx.jmap.webhook.inactive_exchange", emxId: emx.id, status: emx.status });
+      this.logger.reportToDevTeam("JMAP webhook: exchange no longer active", { code: "emx.jmap.webhook.inactive_exchange", emxId: emx.id, status: emx.status });
       return ok(undefined);
     }
 
@@ -524,6 +527,11 @@ export class JmapAdapter implements ProviderAdapter {
 
     const rawMime = new Uint8Array(await mimeResponse.arrayBuffer());
     return ok({ rawMime, receivedAt: email.receivedAt });
+  }
+
+  /** The JMAP server delivered the message to the user's mailbox itself; there is no SMTP session of ours to refuse. */
+  reportDSNFailureToEnvelopeSender(_req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>> {
+    return Promise.resolve(err({ kind: "report_dsn_failure_unsupported" }));
   }
 
   /**

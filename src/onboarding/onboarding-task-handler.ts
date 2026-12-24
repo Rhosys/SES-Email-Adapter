@@ -79,7 +79,7 @@ export class OnboardingTaskHandler {
     const accountIsTrial = account?.billingPlan === "Trial";
     const trialExpired = DateTime.utc().diff(DateTime.fromISO(executionStartTime), "days").days >= 60;
     if (accountIsTrial && trialExpired) {
-      this.logger.track("Trial account still active after 60 days", { code: "onboarding.trial_check_expired", accountId });
+      this.logger.reportToDevTeam("Trial account still active after 60 days", { code: "onboarding.trial_check_expired", accountId });
     }
     return ok({ accountIsTrial, trialExpired });
   }
@@ -91,7 +91,7 @@ export class OnboardingTaskHandler {
   private async ensureDefaultForwardingTarget(accountId: string, email: string): Promise<void> {
     const existingResult = await this.accountDb.getForwardingTarget(accountId, email);
     if (existingResult.isErr()) {
-      this.logger.track(`Failed to check existing forwarding target during onboarding — continuing without setup: ${existingResult.error.message}`, { code: "onboarding.forwarding_target_check_failed", accountId, email, error: existingResult.error });
+      this.logger.reportToDevTeam(`Failed to check existing forwarding target during onboarding — continuing without setup: ${existingResult.error.message}`, { code: "onboarding.forwarding_target_check_failed", accountId, email, error: existingResult.error });
       return;
     }
 
@@ -116,7 +116,7 @@ export class OnboardingTaskHandler {
 
     const saveResult = await this.accountDb.saveForwardingTarget(target);
     if (saveResult.isErr()) {
-      this.logger.track(`Failed to create default forwarding target during onboarding — continuing without setup: ${saveResult.error.message}`, { code: "onboarding.forwarding_target_save_failed", accountId, email, error: saveResult.error });
+      this.logger.reportToDevTeam(`Failed to create default forwarding target during onboarding — continuing without setup: ${saveResult.error.message}`, { code: "onboarding.forwarding_target_save_failed", accountId, email, error: saveResult.error });
       return;
     }
 
@@ -143,7 +143,7 @@ export class OnboardingTaskHandler {
 
     const updateResult = await this.accountDb.updateAccount(accountId, updates);
     if (updateResult.isErr()) {
-      this.logger.track(`Failed to set account forwarding defaults during onboarding: ${updateResult.error.message}`, { code: "onboarding.account_defaults_failed", accountId, forwardingTargetId, error: updateResult.error });
+      this.logger.reportToDevTeam(`Failed to set account forwarding defaults during onboarding: ${updateResult.error.message}`, { code: "onboarding.account_defaults_failed", accountId, forwardingTargetId, error: updateResult.error });
       return;
     }
 
@@ -210,7 +210,7 @@ export class OnboardingTaskHandler {
     const emailContent = composeFollowupEmail(progress);
 
     // 8. Log TRACK with progress and composed email (before send — send is terminal)
-    this.logger.track("Onboarding progress checked", {
+    this.logger.reportToDevTeam("Onboarding progress checked", {
       code: code,
       accountId,
       email,

@@ -25,6 +25,8 @@ import { AuditDatabase } from '../src/database/audit-database.js';
 import { ProcessingDatabase } from '../src/database/processing-database.js';
 import { EmailContentStore, ContentStore } from '../src/content-store.js';
 import { IncomingEmailProcessor } from '../src/processor/incoming-email-processor.js';
+import { SqsDispatcher } from '../src/processor/sqs-dispatcher.js';
+import { SignalQueue } from '../src/messaging/signal-queue.js';
 import { JsonLogicRuleEvaluator } from '../src/processor/rule-evaluator.js';
 import { CalendarForwarder } from '../src/processor/calendar/calendar-forwarder.js';
 import { BillingHandler } from '../src/billing/billing-handler.js';
@@ -32,9 +34,9 @@ import { AuthressAuthService } from '../src/api/authress-auth.js';
 import { createApp } from '../src/api/app.js';
 import type { AccessService } from '../src/api/app.js';
 import { ok } from '../src/errors.js';
+import type { DbError, Result } from '../src/errors.js';
 import type { WorkflowData } from '../src/types/index.js';
 import type { EmailService } from '../src/email/email-service.js';
-import type { PostApprovalCalendarHandlerDeps } from '../src/processor/calendar/post-approval-handler.js';
 import type { UserCodeExecutorClient } from '../src/processor/user-code-client.js';
 import type { HandlerRegistry } from '../src/workflow/registry.js';
 import type { SchedulerClient } from '../src/scheduler/scheduler-client.js';
@@ -61,6 +63,12 @@ function notWired<T>(name: string): T {
   }) as T;
 }
 
+class AcknowledgingSqsDispatcher extends SqsDispatcher {
+  override async sendMessage(): Promise<Result<void, DbError>> {
+    return ok(undefined);
+  }
+}
+
 export class IntegrationCompositeRoot implements HandlerDependencies {
   // Wired
   public readonly logger: Logger;
@@ -80,7 +88,7 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
   public readonly reindexWorker = notWired<HandlerDependencies['reindexWorker']>('reindexWorker');
   public readonly draftSendWorker = notWired<HandlerDependencies['draftSendWorker']>('draftSendWorker');
   public readonly followupHandler = notWired<HandlerDependencies['followupHandler']>('followupHandler');
-  public readonly rsvpReminderHandler = notWired<HandlerDependencies['rsvpReminderHandler']>('rsvpReminderHandler');
+  public readonly calendarReminderHandler = notWired<HandlerDependencies['calendarReminderHandler']>('calendarReminderHandler');
   public readonly digestDispatcher = notWired<HandlerDependencies['digestDispatcher']>('digestDispatcher');
   public readonly digestWorker = notWired<HandlerDependencies['digestWorker']>('digestWorker');
   public readonly sesFeedbackProcessor = notWired<HandlerDependencies['sesFeedbackProcessor']>('sesFeedbackProcessor');
@@ -89,6 +97,7 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
   public readonly emxInboundWorker = notWired<HandlerDependencies['emxInboundWorker']>('emxInboundWorker');
   public readonly emxDispatchWorker = notWired<HandlerDependencies['emxDispatchWorker']>('emxDispatchWorker');
   public readonly emxIdleWorker = notWired<HandlerDependencies['emxIdleWorker']>('emxIdleWorker');
+  public readonly reportDSNFailureToEnvelopeSenderWorker = notWired<HandlerDependencies['reportDSNFailureToEnvelopeSenderWorker']>('reportDSNFailureToEnvelopeSenderWorker');
   public readonly wsDeliverer = notWired<HandlerDependencies['wsDeliverer']>('wsDeliverer');
 
   constructor() {
@@ -154,6 +163,8 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
     // Inbound email processor
     // -----------------------------------------------------------------------
 
+    const signalQueue = new SignalQueue(logger);
+    const sqsDispatcher = new AcknowledgingSqsDispatcher(signalQueue, logger);
     const processor = new IncomingEmailProcessor({
       threadDb,
       resourceDb: { saveResource: async () => ok(undefined) } as never,
@@ -175,7 +186,8 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
       notifier: { notifySignal: async () => ok(undefined), notifyThread: async () => ok(undefined), notifyBlocked: async () => ok(undefined) },
       forwardingService,
       replySender: { sendReply: async () => ok({ messageId: 'stub-reply' }) },
-      sqsDispatcher: { sendMessage: async () => ok(undefined) },
+      sqsDispatcher,
+      signalQueue,
       draftSendDispatcher,
       billingHandler: new BillingHandler(),
       handlerRegistry: { dispatch: async () => ok(undefined) } as unknown as HandlerRegistry,
@@ -209,7 +221,6 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
       emailService,
       domainIdentityService: { ensure: async () => ok({ repairs: [] }), deregister: async () => ok(undefined) },
       calendarForwarder,
-      postApprovalCalendarDeps: { accountDb: {} as never, emailService: {} as never, serviceDomain: MAIL_DOMAIN } as unknown as PostApprovalCalendarHandlerDeps,
       schedulerClient: { scheduleMessage: async () => ok(undefined), deleteSchedule: async () => ok(undefined) } as never,
     }));
 

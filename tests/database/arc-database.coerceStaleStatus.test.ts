@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { DateTime } from "luxon";
 import { coerceStaleStatus } from "../../src/database/thread-database.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Signal, EmailSignalData } from "../../src/types/index.js";
 
 const baseData: EmailSignalData = {
@@ -12,7 +13,11 @@ const baseData: EmailSignalData = {
   subject: "Test",
   attachments: [],
   headers: {},
+  ...NO_EMAIL_HEADER_FIELDS,
   recipientAddress: "c@d.com",
+  providerMessageId: "test-provider-msg",
+  envelopeSender: "sender@example.com",
+  verifiedDkimDomains: [],
   workflow: "unspecified",
   workflowData: { workflow: "unspecified" },
   tags: [],
@@ -24,6 +29,7 @@ function makeSignal(overrides: { status?: Signal["status"]; sendInitiatedAt?: st
   return {
     id: "sgn-test",
     signalLookupId: "sgn-test",
+    threadId: null,
     accountId: "acct-1",
     source: "user",
     type: "email",

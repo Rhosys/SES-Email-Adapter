@@ -103,6 +103,8 @@ interface CoercionContext {
   signalId?: string | undefined;
   accountId?: string | undefined;
   workflow: string;
+  /** Subject of the email being classified, so a report identifies it without a signal lookup. */
+  subject?: string | undefined;
   /** The original input given to the classifier. Attached only to date-parse failures. */
   input?: unknown;
 }
@@ -122,6 +124,8 @@ export function coerceWorkflowData(
   accountTimezone = "Europe/London",
 ): Record<string, unknown> {
   const { input: classifierInput, ...logCtx } = ctx;
+  // A rejected value rarely explains itself — its sibling fields do (e.g. job.jobType for job.applicationStatus).
+  const reportCtx = { ...logCtx, workflowData };
   const result = { ...workflowData };
   const fields = WORKFLOW_FIELDS.get(workflow);
   if (!fields) return result;
@@ -140,12 +144,12 @@ export function coerceWorkflowData(
           // Enum field — must match a declared value exactly (case-insensitive match → store canonical)
           const coerced = coerceEnumValue(raw, field.enumValues);
           if (coerced === null) {
-            logger.track(`Classifier returned invalid enum value [${displayValue(raw)}] for [${workflow}.${field.name}] — nullified.`, {
+            logger.reportToDevTeam(`Classifier returned invalid enum value [${displayValue(raw)}] for [${workflow}.${field.name}] — nullified.`, {
               code: "classifier.coercion_failed",
               field: field.name,
               value: raw,
               expectedValues: field.enumValues.map(e => e.value),
-              ...logCtx,
+              ...reportCtx,
             });
             result[field.name] = null;
           } else {
@@ -154,11 +158,11 @@ export function coerceWorkflowData(
         } else {
           const coerced = coerceString(raw);
           if (coerced === null) {
-            logger.track(`Classifier returned non-coercible value [${displayValue(raw)}] for string field [${workflow}.${field.name}] — nullified.`, {
+            logger.reportToDevTeam(`Classifier returned non-coercible value [${displayValue(raw)}] for string field [${workflow}.${field.name}] — nullified.`, {
               code: "classifier.coercion_failed",
               field: field.name,
               value: raw,
-              ...logCtx,
+              ...reportCtx,
             });
             result[field.name] = null;
           } else {
@@ -171,12 +175,12 @@ export function coerceWorkflowData(
       case "enum": {
         const coerced = coerceEnumValue(raw, field.enumValues ?? []);
         if (coerced === null) {
-          logger.track(`Classifier returned invalid enum value [${displayValue(raw)}] for [${workflow}.${field.name}] — nullified.`, {
+          logger.reportToDevTeam(`Classifier returned invalid enum value [${displayValue(raw)}] for [${workflow}.${field.name}] — nullified.`, {
             code: "classifier.coercion_failed",
             field: field.name,
             value: raw,
             expectedValues: (field.enumValues ?? []).map(e => e.value),
-            ...logCtx,
+            ...reportCtx,
           });
           result[field.name] = null;
         } else {
@@ -189,11 +193,11 @@ export function coerceWorkflowData(
         // Numbers from the LLM are stored as strings — see design doc.
         const coerced = coerceNumericToString(raw);
         if (coerced === null) {
-          logger.track(`Classifier returned non-numeric value [${displayValue(raw)}] for number field [${workflow}.${field.name}] — nullified.`, {
+          logger.reportToDevTeam(`Classifier returned non-numeric value [${displayValue(raw)}] for number field [${workflow}.${field.name}] — nullified.`, {
             code: "classifier.coercion_failed",
             field: field.name,
             value: raw,
-            ...logCtx,
+            ...reportCtx,
           });
           result[field.name] = null;
         } else {
@@ -205,11 +209,11 @@ export function coerceWorkflowData(
       case "boolean": {
         const coerced = coerceBoolean(raw);
         if (coerced === null) {
-          logger.track(`Classifier returned non-boolean value [${displayValue(raw)}] for boolean field [${workflow}.${field.name}] — nullified.`, {
+          logger.reportToDevTeam(`Classifier returned non-boolean value [${displayValue(raw)}] for boolean field [${workflow}.${field.name}] — nullified.`, {
             code: "classifier.coercion_failed",
             field: field.name,
             value: raw,
-            ...logCtx,
+            ...reportCtx,
           });
           result[field.name] = null;
         } else {
@@ -232,12 +236,12 @@ export function coerceWorkflowData(
             });
           } else {
             const unsupported = unsupportedLocales(localeHints);
-            logger.track(`Classifier returned unparseable date value [${raw}] for [${workflow}.${field.name}] — nullified.`, {
+            logger.reportToDevTeam(`Classifier returned unparseable date value [${raw}] for [${workflow}.${field.name}] — nullified.`, {
               code: "classifier.date_parse_failed",
               field: field.name,
               value: raw,
               ...(unsupported.length > 0 ? { unsupportedLocaleHints: unsupported } : {}),
-              ...logCtx,
+              ...reportCtx,
               input: classifierInput,
             });
           }
@@ -253,11 +257,11 @@ export function coerceWorkflowData(
 
       case "array": {
         if (!Array.isArray(raw)) {
-          logger.track(`Classifier returned non-array value [${displayValue(raw)}] for array field [${workflow}.${field.name}] — nullified.`, {
+          logger.reportToDevTeam(`Classifier returned non-array value [${displayValue(raw)}] for array field [${workflow}.${field.name}] — nullified.`, {
             code: "classifier.coercion_failed",
             field: field.name,
             value: raw,
-            ...logCtx,
+            ...reportCtx,
           });
           result[field.name] = null;
         }

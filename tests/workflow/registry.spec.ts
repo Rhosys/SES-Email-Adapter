@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { ok, err } from "../../src/errors.js";
 import type { DbError } from "../../src/errors.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Signal, Thread } from "../../src/types/index.js";
 import type { WorkflowHandler } from "../../src/workflow/types.js";
 import { HandlerRegistry } from "../../src/workflow/registry.js";
@@ -12,6 +13,7 @@ import { HandlerRegistry } from "../../src/workflow/registry.js";
 const stubSignal: Signal = {
   id: "sgn-test-001",
   signalLookupId: "sgn-test-001",
+  threadId: null,
   accountId: "acc-1",
   source: "email",
   type: "email",
@@ -26,7 +28,11 @@ const stubSignal: Signal = {
     subject: "Test signal",
     attachments: [],
     headers: {},
+    ...NO_EMAIL_HEADER_FIELDS,
     recipientAddress: "me@mydomain.com",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
+    verifiedDkimDomains: [],
     workflow: "auth",
     workflowData: { workflow: "auth", authType: "verification", code: "123456", service: "Example" },
     tags: [],

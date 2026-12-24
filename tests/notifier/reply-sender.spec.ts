@@ -52,7 +52,7 @@ function makeEmailService(overrides: Partial<EmailService> = {}): EmailService {
 }
 
 function makeLogger(): Logger {
-  return { track: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() } as unknown as Logger;
+  return { reportToDevTeam: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() } as unknown as Logger;
 }
 
 /**

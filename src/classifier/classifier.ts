@@ -264,7 +264,7 @@ export class SignalClassifier {
         workflowData[field] = null;
         // mailto: links are intentionally unsupported — nullify silently, nothing to report.
         if (/^mailto:/i.test(value.trim())) continue;
-        this.logger.track(`Classifier returned non-URL value [${value}] for URL field [${raw.workflow}.${field}] — nullified.`, { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
+        this.logger.reportToDevTeam(`Classifier returned non-URL value [${value}] for URL field [${raw.workflow}.${field}] — nullified.`, { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
       }
     }
 
@@ -289,6 +289,7 @@ export class SignalClassifier {
       signalId: input.signalId,
       accountId: input.accountId,
       workflow: raw.workflow,
+      subject: input.subject,
       input,
     }, input.receivedAt, localeHints, input.ambiguousDateFormat, input.accountTimezone);
 
@@ -296,12 +297,14 @@ export class SignalClassifier {
     if (typeof coercedWorkflowData.currency === "string") {
       const currency = coercedWorkflowData.currency as string;
       if (!isValidCurrencyCode(currency)) {
-        this.logger.track(`Classifier returned invalid currency code [${currency}] for [${raw.workflow}.currency] — nullified.`, {
+        this.logger.reportToDevTeam(`Classifier returned invalid currency code [${currency}] for [${raw.workflow}.currency] — nullified.`, {
           code: "classifier.invalid_currency",
           value: currency,
           signalId: input.signalId,
           accountId: input.accountId,
           workflow: raw.workflow,
+          subject: input.subject,
+          workflowData: raw.workflowData,
         });
         coercedWorkflowData.currency = null;
       } else {
@@ -388,7 +391,7 @@ export class SignalClassifier {
         if (filter.confidence === "NONE") continue;
 
         const detectionType = filter.type === "PROMPT_ATTACK" ? "PROMPT_ATTACK" : "CONTENT_FILTER";
-        this.logger.track("classifier.guardrail_detection", {
+        this.logger.reportToDevTeam("classifier.guardrail_detection", {
           code: "classifier.guardrail_detection",
           signalId,
           accountId,

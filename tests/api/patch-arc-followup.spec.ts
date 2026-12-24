@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Thread, Signal } from "../../src/types/index.js";
 import { createApp } from "../../src/api/app.js";
 import { makeAppDeps } from "../helpers/app-deps.js";
@@ -13,7 +14,6 @@ import { createMockLogger } from "../helpers/mock-logger.js";
 import { BillingHandler } from "../../src/billing/billing-handler.js";
 import type { EmailService } from "../../src/email/email-service.js";
 import type { CalendarForwarder } from "../../src/processor/calendar/calendar-forwarder.js";
-import type { PostApprovalCalendarHandlerDeps } from "../../src/processor/calendar/post-approval-handler.js";
 
 vi.mock("../../src/dns/mx-validator.js", () => ({
   validateRecipientMx: vi.fn().mockResolvedValue({ isOk: () => true, isErr: () => false, _unsafeUnwrap: () => undefined }),
@@ -88,7 +88,11 @@ function makeSignal(): Signal {
       subject: "Test email",
       attachments: [],
       headers: {},
+      ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "user@example.com",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
+      verifiedDkimDomains: [],
       workflow: "conversation",
       workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false },
       tags: [],
@@ -175,7 +179,7 @@ function makeAuditDb() {
 function makeSchedulerClient(): { [K in keyof SchedulerClient]: ReturnType<typeof vi.fn> } {
   return {
     createFollowupSchedule: vi.fn().mockResolvedValue(ok(undefined)),
-    createRsvpReminderSchedule: vi.fn().mockResolvedValue(ok(undefined)),
+    createCalendarReminderSchedule: vi.fn().mockResolvedValue(ok(undefined)),
     deleteFollowup: vi.fn().mockResolvedValue(ok(undefined)),
     getSchedule: vi.fn().mockResolvedValue(ok(null)),
   };
@@ -232,7 +236,6 @@ describe("PATCH /accounts/:accountId/threads/:id — followupAt handling", () =>
       emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-001" })), sendRaw: vi.fn() } as unknown as EmailService,
       domainIdentityService: { ensure: vi.fn().mockResolvedValue(ok({ repairs: [] })), deregister: vi.fn().mockResolvedValue(ok(undefined)) },
       calendarForwarder: { forwardInvite: vi.fn().mockResolvedValue(ok(undefined)), sendReply: vi.fn().mockResolvedValue(ok({ messageId: "stub" })) } as unknown as CalendarForwarder,
-      postApprovalCalendarDeps: { accountDb: {} as never, emailService: {} as never, serviceDomain: "test.example.com" } as unknown as PostApprovalCalendarHandlerDeps,
       schedulerClient: schedulerClient as unknown as SchedulerClient,
       signalQueue: signalQueue as never,
     }));
@@ -263,6 +266,19 @@ describe("PATCH /accounts/:accountId/threads/:id — followupAt handling", () =>
         fireAt: futureDate,
         suffix: "followup",
       }),
+    );
+  });
+
+  it("a near-future followup carries the time it was scheduled for, so a re-snooze can supersede it", async () => {
+    threadDb.getThread.mockResolvedValue(ok(makeThread({ status: "active" })));
+
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    await req(app, "PATCH", `${A}/threads/${ARC_ID}`, { body: { followupAt: soon } });
+
+    expect(signalQueue.send).toHaveBeenCalledWith(
+      "signal_followup",
+      { sqsMessageAttributeMessageType: "signal_followup", accountId: TEST_ACCOUNT_ID, threadId: ARC_ID, followupAt: soon },
+      expect.objectContaining({ delaySeconds: expect.any(Number) }),
     );
   });
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createHash } from "node:crypto";
-import { deriveThreadIdFromSignalId, generateId, generateAccountId, validateAccountId, validateId } from "../../src/utils/id.js";
+import { deriveIdFromParts, deriveThreadIdFromSignalId, generateId, generateAccountId, validateAccountId, validateId } from "../../src/utils/id.js";
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const BASE58_SET = new Set(BASE58_ALPHABET);
@@ -246,5 +246,38 @@ describe("deriveThreadIdFromSignalId", () => {
     const first = deriveThreadIdFromSignalId(generateId("sgn-"));
     const second = deriveThreadIdFromSignalId(generateId("sgn-"));
     expect(first).not.toBe(second);
+  });
+});
+
+describe("deriveIdFromParts", () => {
+  it("produces a prefixed id that passes validateId", () => {
+    const id = deriveIdFromParts("sgn-", ["a", "b"]);
+    expect(id.startsWith("sgn-")).toBe(true);
+    expect(validateId(id, "sgn-")).toBe(true);
+  });
+
+  it("uses only base58 characters after the prefix", () => {
+    const body = deriveIdFromParts("sgn-", ["a", "b"]).slice("sgn-".length);
+    expect([...body].every(c => BASE58_SET.has(c))).toBe(true);
+  });
+
+  it("is the same for the same parts", () => {
+    expect(deriveIdFromParts("sgn-", ["x", "y", "z"])).toBe(deriveIdFromParts("sgn-", ["x", "y", "z"]));
+  });
+
+  it("keeps part boundaries: ['ab', 'c'] and ['a', 'bc'] differ", () => {
+    expect(deriveIdFromParts("sgn-", ["ab", "c"])).not.toBe(deriveIdFromParts("sgn-", ["a", "bc"]));
+  });
+
+  it("differs when any part differs", () => {
+    expect(deriveIdFromParts("sgn-", ["a", "b"])).not.toBe(deriveIdFromParts("sgn-", ["a", "c"]));
+  });
+
+  it("encodes the whole sha256 of the parts joined by NUL", () => {
+    const digest = createHash("sha256").update("a\0b").digest();
+    let value = BigInt(`0x${digest.toString("hex")}`);
+    let encoded = "";
+    while (value > 0n) { encoded = BASE58_ALPHABET[Number(value % 58n)]! + encoded; value /= 58n; }
+    expect(deriveIdFromParts("sgn-", ["a", "b"]).slice("sgn-".length, -3)).toBe(encoded);
   });
 });

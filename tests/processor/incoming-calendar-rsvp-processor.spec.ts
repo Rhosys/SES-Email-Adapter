@@ -11,7 +11,8 @@ import { makeHmacGeneratorFake } from "../helpers/hmac-generator-fake.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 import { ok, err, dbError } from "../../src/errors.js";
 import type { Signal, AnySignal } from "../../src/types/index.js";
-import type { CalendarEventData } from "../../src/types/calendar.js";
+import type { CalendarMeetingData } from "../../src/types/calendar.js";
+import { originalCalendar } from "../helpers/original-calendar.js";
 
 // ---------------------------------------------------------------------------
 // IncomingCalendarRsvpProcessor — the lifecycle half of the inbound calendar
@@ -35,7 +36,7 @@ const buildProxyUid = (opts: Omit<Parameters<typeof buildProxyUidRaw>[0], "hmac"
   buildProxyUidRaw({ ...opts, hmac });
 
 /** A real RSVP email: multipart/mixed with the REPLY .ics as an attachment part. */
-function rawRsvpEmail(opts: { proxyUid: string; method?: string; partstat?: string }): Uint8Array {
+function rawRsvpEmail(opts: { proxyUid: string; method?: string; partstat?: string; recurrenceId?: string }): Uint8Array {
   const ics = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -43,6 +44,7 @@ function rawRsvpEmail(opts: { proxyUid: string; method?: string; partstat?: stri
     `METHOD:${opts.method ?? "REPLY"}`,
     "BEGIN:VEVENT",
     `UID:${opts.proxyUid}`,
+    ...(opts.recurrenceId ? [`RECURRENCE-ID:${opts.recurrenceId}`] : []),
     "SEQUENCE:1",
     "DTSTART:20250315T100000Z",
     "DTEND:20250315T110000Z",
@@ -160,7 +162,7 @@ function makeForwarder(emailService?: EmailService): CalendarForwarder {
 }
 
 /** The ORIGINAL stored invite (METHOD:REQUEST) the relay path loads and relays off. */
-function storedInvite(overrides: Partial<CalendarEventData> = {}): Signal<CalendarEventData> {
+function storedInvite(overrides: Partial<CalendarMeetingData> = {}): Signal<CalendarMeetingData> {
   return {
     id: "sgn-cal-invite-001",
     signalLookupId: `cal-${ORGANIZER}-${ORIGINAL_UID}`,
@@ -182,6 +184,7 @@ function storedInvite(overrides: Partial<CalendarEventData> = {}): Signal<Calend
       method: "REQUEST",
       sequence: 0,
       linkedSignalId: "sgn-email-001",
+      original: originalCalendar(),
       ...overrides,
     },
   };
@@ -224,6 +227,8 @@ function makeMessage(): InboundSignalMessage {
     primaryRecipient: RECIPIENT,
     dkimVerdict: "PASS",
     dmarcVerdict: "PASS",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
   };
 }
 
@@ -257,9 +262,9 @@ describe("IncomingCalendarRsvpProcessor — happy path", () => {
     expect(threadStore.getSignalById).toHaveBeenCalledWith(VALID_ACC_ID, "sgn-email-001", VALID_ARC_ID);
 
     // RSVP recorded on the stored invite row, keyed to the HMAC-authenticated identity.
-    const [accountId, signalLookupId, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    const [accountId, calendarSignal, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
     expect(accountId).toBe(VALID_ACC_ID);
-    expect(signalLookupId).toBe(storedInvite().signalLookupId);
+    expect(calendarSignal.signalLookupId).toBe(storedInvite().signalLookupId);
     expect(rsvp.decision).toBe("accepted");
     expect(typeof rsvp.respondedAt).toBe("string");
   });
@@ -301,7 +306,7 @@ describe("IncomingCalendarRsvpProcessor — happy path", () => {
     expect(saveCalls).toHaveLength(2);
     expect(saveCalls.map((call) => call[2].decision)).toEqual(["accepted", "declined"]);
     // Both target the same event row.
-    expect(saveCalls.every((call) => call[1] === storedInvite().signalLookupId)).toBe(true);
+    expect(saveCalls.every((call) => call[1].signalLookupId === storedInvite().signalLookupId)).toBe(true);
   });
 
   it("processes every calendar attachment on a message that bundles multiple replies", async () => {
@@ -367,6 +372,29 @@ describe("IncomingCalendarRsvpProcessor — happy path", () => {
     expect(result.isErr()).toBe(true);
     const failureLogs = logger.calls.filter(c => c.method === "error" && c.context?.code === "processor.calendar_response.attachment_failed");
     expect(failureLogs).toHaveLength(2);
+  });
+});
+
+describe("IncomingCalendarRsvpProcessor — recurring meeting", () => {
+  const master = { ...storedInvite({ original: originalCalendar({ rrule: [{ value: "FREQ=WEEKLY" }] }) }), id: "sgn-cal-master" };
+  const occurrence = { ...storedInvite({ recurrenceId: "2025-03-22T10:00:00.000Z", sequence: 1 }), id: "sgn-cal-occurrence", signalLookupId: "cal-occurrence" };
+
+  async function answeredSignalId(recurrenceId?: string): Promise<string> {
+    const proxyUid = await buildProxyUid({ accountId: VALID_ACC_ID, threadId: VALID_ARC_ID, originalVeventUid: ORIGINAL_UID, serviceDomain: SERVICE_DOMAIN });
+    const threadStore = makeThreadStore({ listSignals: vi.fn().mockResolvedValue(ok({ items: [occurrence, master] })) });
+    const { processor } = makeProcessor({ raw: rawRsvpEmail({ proxyUid, ...(recurrenceId ? { recurrenceId } : {}) }), threadStore });
+
+    await processor.process(makeMessage());
+
+    return (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]![1].id;
+  }
+
+  it("a REPLY with RECURRENCE-ID records the RSVP on that occurrence", async () => {
+    expect(await answeredSignalId("20250322T100000Z")).toBe("sgn-cal-occurrence");
+  });
+
+  it("a REPLY without RECURRENCE-ID records the RSVP on the master", async () => {
+    expect(await answeredSignalId()).toBe("sgn-cal-master");
   });
 });
 

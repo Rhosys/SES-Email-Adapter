@@ -1,26 +1,26 @@
 import type { EmailContentStore, ContentStore } from "../content-store.js";
 import type { Address } from "../email/address.js";
 import { DateTime } from "luxon";
+import { createHash } from "node:crypto";
 import { generateId } from "../utils/id.js";
 import type { Logger } from "../logger.js";
 import type { Result } from "neverthrow";
 import type { IForwardingService } from "../forwarding/forwarding-service.js";
-import { ok, err, dbError, processorError, noAccountError, notFoundError, errorMessage } from "../errors.js";
-import type { DbError, InvalidResponseError, NotFoundError, ProcessorError, NoAccountError, AuthressServiceError, ThreadIdCollisionError } from "../errors.js";
+import { ok, err, dbError, processorError, noAccountError, errorMessage } from "../errors.js";
+import type { AuroraQueryError, DbError, InvalidResponseError, ProcessorError, NoAccountError, AuthressServiceError, ThreadIdCollisionError } from "../errors.js";
 import type { AccessService } from "../api/accountsApi.js";
 import type { EmailServiceError } from "../email/email-service.js";
 import type { ProviderSendError } from "../external-exchanges/provider-adapter.js";
-import type { Signal, Thread, Rule, Workflow, WorkflowData, Alias, AliasSender, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
+import type { Signal, SignalStatus, Thread, Rule, Workflow, WorkflowData, Alias, AliasSender, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
 import { deriveGroupingKey } from "../grouping-key.js";
-import { DEFAULT_UNKNOWN_SENDER_POLICY, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData } from "../types/index.js";
-import type { SuppressionReason } from "../types/index.js";
+import { DEFAULT_UNKNOWN_SENDER_POLICY, NO_EMAIL_HEADER_FIELDS, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData, THREAD_URGENCIES } from "../types/index.js";
+import type { EmailHeaderFields, SuppressionReason } from "../types/index.js";
 import type { ParsedMime } from "./mime.js";
-import type { ContentSanitizerClient, BounceInfo } from "./content-sanitizer-client.js";
+import type { ContentSanitizerClient, BounceInfo, ExtractedAsset } from "./content-sanitizer-client.js";
 import type { UserCodeExecutorClient, TemplateParameterResult } from "./user-code-client.js";
 import type { RuleEvalResult } from "./interpret-rule-result.js";
 import { buildEmbedText } from "../embedding/embed-text.js";
 import type { SignalClassifier, ClassificationOutput } from "../classifier/classifier.js";
-import { RELEVANT_HEADERS } from "../classifier/prompt-builder.js";
 import type { EmbeddingGenerator } from "../embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../database/thread-matcher.js";
 import type { ThreadDatabase, UpdateThreadFields, ThreadedSignalRef } from "../database/thread-database.js";
@@ -34,23 +34,26 @@ import { buildActiveThread } from "./thread-factory.js";
 import { getPrimaryThreadMatcherRegistry, getActiveClusters } from "../embedding/cluster-registry.js";
 import { getETLD1, assignSystemLabels } from "./filter.js";
 import { isSystemAccount } from "../database/system-account-db.js";
-import { parseHopCount, type EmailSendType } from "../email/ses-tags.js";
+import type { EmailSendType } from "../email/ses-tags.js";
 import { sendOneClickUnsubscribe } from "../email/one-click-unsubscribe.js";
 import { toRuleSignalContext, toRuleThreadContext } from "./rule-context.js";
 import { BounceHandler } from "../notifier/bounce-handler.js";
 import type { Notifier } from "../notifier/types.js";
 import { statusToMetric } from "../database/stats-writer.js";
 import type { DraftSendDispatch } from "./draft-send-dispatcher.js";
+import type { SqsDispatcher } from "./sqs-dispatcher.js";
+import type { SignalQueue } from "../messaging/signal-queue.js";
 import { isReplyTargetSafe } from "./reply-target-validator.js";
 import { BillingHandler } from "../billing/billing-handler.js";
 import type { HandlerRegistry } from "../workflow/registry.js";
 import { CalendarExtractor } from "./calendar/calendar-event-extraction.js";
-import type { CalendarAttachmentExtractionResult } from "./calendar/calendar-event-extraction.js";
-import { buildCalendarSignalLookupId } from "./calendar/signal-lookup.js";
+import type { CalendarAttachmentExtractionResult, CalendarAttachmentReadError } from "./calendar/calendar-event-extraction.js";
+import { buildCalendarSignalLookupId, calendarEventSortKey } from "./calendar/signal-lookup.js";
 import { CalendarForwarder } from "./calendar/calendar-forwarder.js";
-import type { CalendarEventData, CalendarInviteInvalidData } from "../types/calendar.js";
+import type { CalendarMeetingData } from "../types/calendar.js";
 import type { SchedulerClient } from "../scheduler/scheduler-client.js";
-import { RSVP_REMINDER_HOURS_BEFORE } from "../scheduler/rsvp-reminder.js";
+import { RSVP_REMINDER_HOURS_BEFORE } from "../scheduler/calendar-reminder.js";
+import type { CalendarReminderPurpose } from "../scheduler/calendar-reminder.js";
 import { extractMsgId, buildSignalGsi3pk, extractFirstInReplyTo, extractReferencedOutboundMsgId } from "./message-id.js";
 
 const EPOCH = new Date(0).toISOString(); // 1970-01-01T00:00:00.000Z
@@ -73,18 +76,14 @@ export interface SideEffectPayload {
   skipNotify?: boolean;
 }
 
-export interface SqsDispatcher {
-  sendMessage(payload: SideEffectPayload): Promise<Result<void, DbError>>;
-}
-
 // ---------------------------------------------------------------------------
 // Interfaces
 // ---------------------------------------------------------------------------
 
 export interface ThreadMatcherPort {
-  findMatch(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, DbError>>;
-  upsertEmbedding(threadId: string, embedding: number[], accountId: string, recipientAddress: string, signalId: string): Promise<Result<void, DbError>>;
-  deleteEmbeddingsForThread(accountId: string, threadId: string): Promise<Result<void, DbError>>;
+  findMatch(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, AuroraQueryError | DbError>>;
+  upsertEmbedding(threadId: string, embedding: number[], accountId: string, recipientAddress: string, signalId: string): Promise<Result<void, AuroraQueryError | DbError>>;
+  deleteEmbeddingsForThread(accountId: string, threadId: string): Promise<Result<void, AuroraQueryError>>;
 }
 
 export interface RuleEvaluator {
@@ -163,6 +162,15 @@ const SYSTEM_SIGNAL_RETENTION: RetentionDuration = "P90D";
 // user did not choose to keep it, so it is held only long enough for review/appeal, then expires.
 const SPAM_QUARANTINE_RETENTION: RetentionDuration = "P3M";
 
+const UNCLASSIFIED_BLOCKED_SENDER: ClassificationOutput = {
+  workflow: "notice",
+  workflowData: { workflow: "notice", noticeType: "other", provider: "", requiresAction: false },
+  tags: [],
+  summary: "",
+  labels: [],
+  actions: [],
+};
+
 export interface InboundSignalMessage {
   /**
    * Optional sanity-check value. The pipeline always re-derives the owning accountId
@@ -186,6 +194,10 @@ export interface InboundSignalMessage {
   primaryRecipient: string;
   dkimVerdict: SESReceiptStatus["status"];
   dmarcVerdict: SESReceiptStatus["status"];
+  /** The delivering provider's id for this message (SES mail.messageId, or the EMX exchange's id). A bounce names it. */
+  providerMessageId: string;
+  /** The SMTP MAIL FROM the message was delivered with — where a bounce goes. Empty when unknown. */
+  envelopeSender: string;
 }
 
 export interface ProcessInboundOptions {
@@ -220,10 +232,36 @@ export interface ProcessInboundOptions {
  * (pong, auto-send) — answering an automated message is exactly how two automated systems end up
  * replying to each other forever.
  */
-function isAutomatedMessage(headers: Record<string, string>): boolean {
-  const autoSubmitted = headers["auto-submitted"]?.trim().toLowerCase();
+function isAutomatedMessage(headerFields: Pick<EmailHeaderFields, "autoSubmitted" | "returnPath">): boolean {
+  const autoSubmitted = headerFields.autoSubmitted?.toLowerCase();
   if (autoSubmitted && autoSubmitted !== "no") return true;
-  return headers["return-path"]?.trim() === "<>";
+  return headerFields.returnPath === "<>";
+}
+
+/**
+ * Whether a signature we verified proves the envelope sender's organizational domain. A DSN goes
+ * to the envelope sender, so without this proof the envelope may be a forged victim address.
+ */
+export function isEnvelopeAuthenticated(envelopeSender: string, verifiedDkimDomains: string[]): boolean {
+  if (!envelopeSender || envelopeSender === "<>") return false;
+  const envelopeOrg = getETLD1(envelopeSender.split("@")[1] ?? "");
+  return !!envelopeOrg && verifiedDkimDomains.some((d) => getETLD1(d) === envelopeOrg);
+}
+
+/** Whether a saved inbound email is refused with a DSN to its sender — see inbound-sender-bounce Requirement 3. */
+export function shouldBounceDSNFailureBeSentToEnvelopeSender(input: {
+  status: SignalStatus;
+  accountId: string;
+  headerFields: Pick<EmailHeaderFields, "autoSubmitted" | "returnPath">;
+  envelopeSender: string;
+  verifiedDkimDomains: string[];
+  opts?: ProcessInboundOptions;
+}): boolean {
+  return (input.status === "block_reject" || input.status === "report_violation")
+    && !isSystemAccount(input.accountId)
+    && !isAutomatedMessage(input.headerFields)
+    && !input.opts?.force
+    && isEnvelopeAuthenticated(input.envelopeSender, input.verifiedDkimDomains);
 }
 
 /**
@@ -246,11 +284,24 @@ function isPermanentBounce(bounceInfo: BounceInfo): boolean {
 // Processing outcome
 // ---------------------------------------------------------------------------
 
+/**
+ * An email's saved signal and what its post-save steps need. `thread` is null for a signal saved
+ * without one (blocked and quarantined mail). `resourceAssets` are the sanitizer's extracted assets,
+ * known only while the original email is ingested, so a signal found already saved carries none.
+ */
+interface SavedInboundSignal {
+  signal: Signal;
+  thread: Thread | null;
+  resourceAssets: ExtractedAsset[];
+  calendarExtraction: CalendarAttachmentExtractionResult | null;
+}
+
 interface ProcessingOutcome {
   blockDisposition: "block_hidden" | "block_reject" | "report_violation" | null;
   quarantine: boolean;
   quarantineHidden: boolean;  // true → quarantine_hidden status; false → quarantine_visible
   approveSender: boolean;
+  approveSignal: boolean;
   archive: boolean;
   urgency?: ThreadUrgency;
   suppressNotification: boolean;
@@ -285,6 +336,7 @@ function emptyOutcome(): ProcessingOutcome {
     quarantine: false,
     quarantineHidden: false,
     approveSender: false,
+    approveSignal: false,
     archive: false,
     suppressNotification: false,
     forwardAddresses: [],
@@ -344,7 +396,7 @@ async function applyRules(
     // If a prior rule already set the status and this rule's only contribution is a
     // redundant status change (no labels, no workflow, no other side-effect actions),
     // treat it as unmatched — don't pollute matchedRules with noise.
-    const statusAlreadySet = matchedRules.some((r) => r.statusChange);
+    const statusAlreadySet = matchedRules.some((r) => r.statusChange && r.statusChange !== "archived");
     if (statusAlreadySet && statusChange && labelsAdded.length === 0) {
       const STATUS_ACTION_TYPES = new Set(["block_reject", "block_hidden", "quarantine_hidden", "quarantine_visible", "archive"]);
       const hasNonStatusAction = actions.some((a) => !STATUS_ACTION_TYPES.has(a.type));
@@ -378,10 +430,9 @@ function deriveOutcome(matchedRules: MatchedRuleResult[]): ProcessingOutcome {
         case "quarantine_hidden":
           if (!statusSet) { outcome.quarantine = true; outcome.quarantineHidden = true; statusSet = true; }
           break;
-        case "archive":
-          if (!statusSet) { outcome.archive = true; statusSet = true; }
-          break;
+        case "archive":               outcome.archive = true; break;
         case "approve_sender":        outcome.approveSender = true; break;
+        case "approve_signal":        outcome.approveSignal = true; break;
         case "suppress_notification": outcome.suppressNotification = true; break;
         case "set_urgency":           if (!urgencySet && action.value) { outcome.urgency = action.value as ThreadUrgency; urgencySet = true; } break;
         case "assign_label":          if (action.value) outcome.additionalLabels.push(action.value); break;
@@ -419,6 +470,7 @@ interface IncomingEmailProcessorOptions {
   forwardingService: IForwardingService;
   replySender: ReplySender;
   sqsDispatcher: SqsDispatcher;
+  signalQueue: SignalQueue;
   draftSendDispatcher: DraftSendDispatch;
   billingHandler: BillingHandler;
   handlerRegistry: HandlerRegistry;
@@ -447,6 +499,7 @@ export class IncomingEmailProcessor {
   private readonly forwardingService: IForwardingService;
   private readonly replySender: ReplySender;
   private readonly sqsDispatcher: SqsDispatcher;
+  private readonly signalQueue: SignalQueue;
   private readonly draftSendDispatcher: DraftSendDispatch;
   private readonly billingHandler: BillingHandler;
   private readonly handlerRegistry: HandlerRegistry;
@@ -475,6 +528,7 @@ export class IncomingEmailProcessor {
     this.forwardingService = opts.forwardingService;
     this.replySender = opts.replySender;
     this.sqsDispatcher = opts.sqsDispatcher;
+    this.signalQueue = opts.signalQueue;
     this.draftSendDispatcher = opts.draftSendDispatcher;
     this.billingHandler = opts.billingHandler;
     this.handlerRegistry = opts.handlerRegistry;
@@ -494,9 +548,9 @@ export class IncomingEmailProcessor {
    * unsubscribe back; a later one fires the RFC 8058 one-click POST and records unsubscribedAt on success.
    * Best-effort: failures are logged and never fail the email, and an unrecorded failure retries next email.
    */
-  private async autoUnsubscribeBlockedSender(sender: AliasSender, headers: Record<string, string>, signal: Signal<InboundEmailSignalData>): Promise<void> {
+  private async autoUnsubscribeBlockedSender(sender: AliasSender, signal: Signal<InboundEmailSignalData>): Promise<void> {
     if (sender.unsubscribedAt) return;
-    const unsubscribe = parseUnsubscribeHeaders(headers);
+    const unsubscribe = parseUnsubscribeHeaders(signal.data);
     if (unsubscribe?.type !== "server") return;
     const { accountId, aliasAddress, senderDomain } = sender;
 
@@ -513,7 +567,7 @@ export class IncomingEmailProcessor {
     }
     const doneResult = await this.accountDb.markSenderUnsubscribe(accountId, aliasAddress, senderDomain, "unsubscribedAt");
     if (doneResult.isErr()) this.logger.warn("Auto-unsubscribed from blocked sender but failed to record it.", { code: "processor.sender_unsubscribe_record_failed", signal, senderDomain, error: doneResult.error });
-    this.logger.track("Auto-unsubscribed from user-blocked sender.", { code: "processor.sender_unsubscribed", signal, senderDomain, url: unsubscribe.url });
+    this.logger.reportToDevTeam("Auto-unsubscribed from user-blocked sender.", { code: "processor.sender_unsubscribed", signal, senderDomain, url: unsubscribe.url });
   }
 
   /**
@@ -553,7 +607,7 @@ export class IncomingEmailProcessor {
    *   - resolves to nothing → suppress the dead address and TRACK with full context, then drop.
    *     Origin is unknowable without a match; promote to WARN if this becomes frequent.
    */
-  private async handleInboundBounce(bounceInfo: BounceInfo, from: string, headers: Record<string, string>, accountId: string, compositeMailMessageId: string): Promise<Result<void, DbError>> {
+  private async processDSNBounceReportFromRecipientInboxProvider(bounceInfo: BounceInfo, from: string, headerFields: Pick<EmailHeaderFields, "inReplyTo" | "references">, accountId: string, compositeMailMessageId: string): Promise<Result<void, DbError>> {
     const failedAddress = bounceInfo.originalRecipient ?? bounceInfo.finalRecipient;
     const isPermanent = isPermanentBounce(bounceInfo);
     const bouncedRecipients = failedAddress
@@ -562,7 +616,7 @@ export class IncomingEmailProcessor {
     const suppressionReason: SuppressionReason = "external_bounce";
     const logContext = { accountId, from, failedAddress, action: bounceInfo.action, status: bounceInfo.status, diagnosticCode: bounceInfo.diagnosticCode, isPermanent, compositeMailMessageId };
 
-    const referencedMsgId = extractReferencedOutboundMsgId(headers);
+    const referencedMsgId = extractReferencedOutboundMsgId(headerFields);
     let matched: ThreadedSignalRef | null = null;
     if (referencedMsgId) {
       const matchResult = await this.threadDb.findSignalByEmailMessageId(buildSignalGsi3pk(accountId, referencedMsgId));
@@ -571,17 +625,17 @@ export class IncomingEmailProcessor {
     }
 
     if (matched && matched.type === "calendar_event") {
-      this.logger.info("Inbound DSN bounces one of our own calendar RSVPs — suppressing the organizer address and dropping; not surfaced to the user.", { code: "processor.inbound_bounce.calendar_rsvp_dropped", ...logContext, linkedSignalId: matched.id, threadId: matched.threadId });
-      return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
+      this.logger.info("Inbound DSN bounces one of our own calendar RSVPs — suppressing the organizer address and dropping; not surfaced to the user.", { code: "processor.dsn_bounce_report_from_recipient_inbox_provider.calendar_rsvp_dropped", ...logContext, linkedSignalId: matched.id, threadId: matched.threadId });
+      return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, suppressRecipients: true, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
     }
 
     if (matched && matched.source === "user" && matched.type === "email") {
-      this.logger.info("Inbound DSN bounces a user-composed send — recording a deliverability signal and suppressing the address.", { code: "processor.inbound_bounce.user_send", ...logContext, linkedSignalId: matched.id, threadId: matched.threadId });
+      this.logger.info("Inbound DSN bounces a user-composed send — recording a deliverability signal and suppressing the address.", { code: "processor.dsn_bounce_report_from_recipient_inbox_provider.user_send", ...logContext, linkedSignalId: matched.id, threadId: matched.threadId });
       // A single DSN reports one recipient, so "all recipients bounced" is never knowable here — the
       // draft is never reverted from this channel (the SES feedback path, which sees the full
       // recipient set, owns that decision).
       return this.bounceHandler.handleBounce({
-        accountId, bouncedRecipients, isPermanent, suppressionReason,
+        accountId, bouncedRecipients, isPermanent, suppressionReason, suppressRecipients: true,
         linkedSend: { linkedSignalId: matched.id, signalLookupId: matched.signalLookupId, ...(matched.threadId ? { threadId: matched.threadId } : {}) },
         revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo,
       });
@@ -589,8 +643,8 @@ export class IncomingEmailProcessor {
 
     // No match: we cannot know what this DSN was for. Suppress the dead address anyway (anti-spam),
     // TRACK with full context, drop. Promote to WARN if this becomes frequent.
-    this.logger.track("Inbound DSN did not resolve to any send of ours — suppressing the failed address and dropping. Origin is unknowable without a Message-ID match; promote to WARN if frequent.", { code: "processor.inbound_bounce.unmatched", ...logContext, referencedMsgId });
-    return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
+    this.logger.reportToDevTeam("Inbound DSN did not resolve to any send of ours — suppressing the failed address and dropping. Origin is unknowable without a Message-ID match; promote to WARN if frequent.", { code: "processor.dsn_bounce_report_from_recipient_inbox_provider.unmatched", ...logContext, referencedMsgId });
+    return this.bounceHandler.handleBounce({ accountId, bouncedRecipients, isPermanent, suppressionReason, suppressRecipients: true, revertToDraft: false, disableForwardingRules: false, feedback: bounceInfo });
   }
 
   /**
@@ -621,7 +675,7 @@ export class IncomingEmailProcessor {
     // RFC 3834 §5: never auto-respond to a message that is itself automated (another system's
     // auto-reply, bounce, or notification) — doing so is exactly how two auto-responders end up
     // answering each other forever.
-    if (isAutomatedMessage(signal.data.headers)) return ok(false);
+    if (isInboundEmailSignalData(signal.data) && isAutomatedMessage(signal.data)) return ok(false);
 
     const domainsResult = await this.accountDb.listDomains(accountId);
     if (domainsResult.isErr()) return err(domainsResult.error);
@@ -732,13 +786,13 @@ export class IncomingEmailProcessor {
           this.logger.trackPoint("side_effect_forward_start");
           const forwardResult = await this.forwardingService.forward(toAddress, signal, thread);
           if (forwardResult.isErr()) {
-            this.logger.track(`Side-effect forward failed — will force retry: ${"message" in forwardResult.error ? forwardResult.error.message : "errorName" in forwardResult.error ? forwardResult.error.errorName : forwardResult.error.kind}`, { code: "processor.side_effect.forward_failed", signal, thread, payload, toAddress, error: forwardResult.error, receiveCount });
+            this.logger.reportToDevTeam(`Side-effect forward failed — will force retry: ${"message" in forwardResult.error ? forwardResult.error.message : "errorName" in forwardResult.error ? forwardResult.error.errorName : forwardResult.error.kind}`, { code: "processor.side_effect.forward_failed", signal, thread, payload, toAddress, error: forwardResult.error, receiveCount });
             criticalFailures.push(forwardResult.error);
           } else {
             this.logger.trackPoint("side_effect_forward_complete");
           }
         } catch (e) {
-          this.logger.track(`Side-effect forward threw unexpectedly — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.forward_error", signal, thread, payload, toAddress, error: e, receiveCount });
+          this.logger.reportToDevTeam(`Side-effect forward threw unexpectedly — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.forward_error", signal, thread, payload, toAddress, error: e, receiveCount });
           criticalFailures.push(e);
         }
       }
@@ -748,9 +802,9 @@ export class IncomingEmailProcessor {
     if (!outcome.suppressNotification && !payload.skipNotify) {
       try {
         this.logger.trackPoint("side_effect_notify_start");
-        const notifyResult = await this.notifier.notifySignal(accountId, thread, signal, thread.urgency ?? "normal");
+        const notifyResult = await this.notifier.notifySignal(accountId, thread, signal, signal.data.urgency ?? "normal");
         if (notifyResult.isErr()) {
-          this.logger.track(`Side-effect notification failed: ${notifyResult.error.message}`, { code: "processor.side_effect.notify_failed", signal, thread, payload, error: notifyResult.error, receiveCount });
+          this.logger.reportToDevTeam(`Side-effect notification failed: ${notifyResult.error.message}`, { code: "processor.side_effect.notify_failed", signal, thread, payload, error: notifyResult.error, receiveCount });
         }
         this.logger.trackPoint("side_effect_notify_complete");
       } catch (e) {
@@ -763,7 +817,7 @@ export class IncomingEmailProcessor {
     const dispatchResult = await this.handlerRegistry.dispatch(signal, thread, accountId);
     this.logger.trackPoint("side_effect_workflow_complete");
     if (dispatchResult.isErr()) {
-      this.logger.track(`Side-effect workflow dispatch failed — will force retry: ${dispatchResult.error.message}`, { code: "processor.side_effect.workflow_dispatch_failed", signal, thread, payload, error: dispatchResult.error, receiveCount });
+      this.logger.reportToDevTeam(`Side-effect workflow dispatch failed — will force retry: ${dispatchResult.error.message}`, { code: "processor.side_effect.workflow_dispatch_failed", signal, thread, payload, error: dispatchResult.error, receiveCount });
       criticalFailures.push(dispatchResult.error);
     }
 
@@ -773,7 +827,7 @@ export class IncomingEmailProcessor {
     // "test", or the account is new with no threads yet, or onboarding hasn't seen a test).
     const pongResult = await this.shouldPong(accountId, signal);
     if (pongResult.isErr()) {
-      this.logger.track(`Failed to evaluate pong eligibility (${pongResult.error.kind}) — skipping pong: ${errorMessage(pongResult.error)}`, { code: "processor.side_effect.pong_eligibility_failed", accountId, signalId: signal.id, error: pongResult.error, receiveCount });
+      this.logger.reportToDevTeam(`Failed to evaluate pong eligibility (${pongResult.error.kind}) — skipping pong: ${errorMessage(pongResult.error)}`, { code: "processor.side_effect.pong_eligibility_failed", accountId, signalId: signal.id, error: pongResult.error, receiveCount });
     }
     if (pongResult.isOk() && pongResult.value) {
       try {
@@ -783,18 +837,18 @@ export class IncomingEmailProcessor {
         // and — because a pong is worth sending even off the platform domain — degrades to a
         // platform-domain send when the alias can't send as itself (e.g. IMAP/JMAP, or a domain
         // the account never verified). allowFallbackToPlatformSending makes that degrade explicit.
-        const hopCount = parseHopCount(signal.data.headers);
+        const { hopCount, messageId } = isInboundEmailSignalData(signal.data) ? signal.data : NO_EMAIL_HEADER_FIELDS;
         const sendResult = await this.replySender.sendReply({
           sendType: "pong",
           to: [signal.data.from],
           from: { address: signal.data.recipientAddress },
           subject: signal.data.subject ?? "",
           body: "textBody" in signal.data ? (signal.data.textBody ?? "") : "",
-          ...(signal.data.headers["message-id"] ? { inReplyTo: signal.data.headers["message-id"] } : {}),
+          ...(messageId ? { inReplyTo: messageId } : {}),
           accountId,
           signalId: signal.id,
           threadId: thread.id,
-          ...(hopCount !== undefined ? { hopCount } : {}),
+          ...(hopCount !== null ? { hopCount } : {}),
           autoSubmitted: true,
           allowFallbackToPlatformSending: true,
         });
@@ -802,14 +856,14 @@ export class IncomingEmailProcessor {
           // Already logged an ERROR with full context inside sendReply — retrying would hit
           // the exact same hop count again and never succeed, so this is handled, not failed.
         } else if (sendResult.isErr()) {
-          this.logger.track(`Side-effect pong failed — will force retry: ${"message" in sendResult.error ? sendResult.error.message : sendResult.error.kind}`, { code: "processor.side_effect.pong_failed", signal, thread, payload, error: sendResult.error, receiveCount });
+          this.logger.reportToDevTeam(`Side-effect pong failed — will force retry: ${"message" in sendResult.error ? sendResult.error.message : sendResult.error.kind}`, { code: "processor.side_effect.pong_failed", signal, thread, payload, error: sendResult.error, receiveCount });
           criticalFailures.push(sendResult.error);
         } else {
           this.logger.trackPoint("side_effect_pong_complete");
           await this.markTestEmailReceived(accountId);
         }
       } catch (e) {
-        this.logger.track(`Side-effect pong failed — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.pong_failed", signal, thread, payload, error: e, receiveCount });
+        this.logger.reportToDevTeam(`Side-effect pong failed — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.pong_failed", signal, thread, payload, error: e, receiveCount });
         criticalFailures.push(e);
       }
     }
@@ -916,7 +970,7 @@ export class IncomingEmailProcessor {
             const replyTargetResult = isReplyTargetSafe(signal, approvedDomains);
             if (!replyTargetResult.safe) {
               shouldAutoSend = false;
-              this.logger.track("Auto-send suppressed — Reply-To domain mismatch.", {
+              this.logger.reportToDevTeam("Auto-send suppressed — Reply-To domain mismatch.", {
                 code: "processor.side_effect.reply_target_suppressed",
                 signal, thread, payload,
                 fromAddress: signal.data.from.address,
@@ -937,9 +991,9 @@ export class IncomingEmailProcessor {
           // (see isAutomatedMessage / shouldPong). Otherwise an auto-draft-and-send rule fires
           // right back at whatever auto-responder sent the triggering message, unbounded except
           // by ReplySenderService's hop-count cap.
-          if (shouldAutoSend && isAutomatedMessage(signal.data.headers)) {
+          if (shouldAutoSend && isInboundEmailSignalData(signal.data) && isAutomatedMessage(signal.data)) {
             shouldAutoSend = false;
-            this.logger.track("Auto-send suppressed — inbound message is itself automated (Auto-Submitted/null Return-Path).", {
+            this.logger.reportToDevTeam("Auto-send suppressed — inbound message is itself automated (Auto-Submitted/null Return-Path).", {
               code: "processor.side_effect.auto_send_suppressed_automated",
               signal, thread, payload,
               fromAddress: signal.data.from.address,
@@ -986,7 +1040,7 @@ export class IncomingEmailProcessor {
 
           const draftSaveResult = await this.threadDb.saveSignal(draft);
           if (draftSaveResult.isErr()) {
-            this.logger.track(`Side-effect auto-draft save failed — will force retry: ${draftSaveResult.error.message}`, { code: "processor.side_effect.auto_draft_failed", signal, thread, payload, error: draftSaveResult.error, receiveCount });
+            this.logger.reportToDevTeam(`Side-effect auto-draft save failed — will force retry: ${draftSaveResult.error.message}`, { code: "processor.side_effect.auto_draft_failed", signal, thread, payload, error: draftSaveResult.error, receiveCount });
             criticalFailures.push(draftSaveResult.error);
             continue;
           }
@@ -998,7 +1052,7 @@ export class IncomingEmailProcessor {
               300,
             );
             if (dispatchResult.isErr()) {
-              this.logger.track(`Side-effect auto-draft SQS dispatch failed — draft remains pending_send, will not send automatically: ${dispatchResult.error.message}`, { code: "processor.side_effect.auto_draft_dispatch_failed", signal, thread, payload, signalId: draft.id, error: dispatchResult.error, receiveCount });
+              this.logger.reportToDevTeam(`Side-effect auto-draft SQS dispatch failed — draft remains pending_send, will not send automatically: ${dispatchResult.error.message}`, { code: "processor.side_effect.auto_draft_dispatch_failed", signal, thread, payload, signalId: draft.id, error: dispatchResult.error, receiveCount });
             }
           }
 
@@ -1008,7 +1062,7 @@ export class IncomingEmailProcessor {
         }
         this.logger.trackPoint("side_effect_auto_draft_complete");
       } catch (e) {
-        this.logger.track(`Side-effect auto-draft threw unexpectedly: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.auto_draft_error", signal, thread, payload, error: e, receiveCount });
+        this.logger.reportToDevTeam(`Side-effect auto-draft threw unexpectedly: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.auto_draft_error", signal, thread, payload, error: e, receiveCount });
       }
     }
 
@@ -1024,34 +1078,36 @@ export class IncomingEmailProcessor {
         const calendarForwardingAddress = accountResult.isOk() ? accountResult.value?.defaultCalendarInviteForwardingTargetId ?? "" : "";
         const accountTimezone = accountResult.isOk() ? accountResult.value?.timezone : undefined;
 
-        // Find the calendar signal linked to this email signal
-        const calendarSignalResult = await this.threadDb.getLinkedCalendarSignal(accountId, thread.id, signal.id);
-        if (calendarSignalResult.isErr()) {
-          this.logger.track(`Calendar forward failed — linked calendar signal lookup errored: ${calendarSignalResult.error.message}`, { code: "processor.side_effect.calendar_forward_lookup_failed", signal, thread, payload, error: calendarSignalResult.error, receiveCount });
-        } else if (!calendarSignalResult.value) {
-          this.logger.track("Calendar forward skipped — no linked calendar signal found.", { code: "processor.side_effect.calendar_forward_no_signal", signal, thread, payload, receiveCount });
+        // Every calendar event signal this email created gets its own forward
+        const calendarSignalsResult = await this.threadDb.listLinkedCalendarSignals(accountId, thread.id, signal.id);
+        if (calendarSignalsResult.isErr()) {
+          this.logger.reportToDevTeam(`Calendar forward failed — linked calendar signal lookup errored, will force retry: ${calendarSignalsResult.error.message}`, { code: "processor.side_effect.calendar_forward_lookup_failed", signal, thread, payload, error: calendarSignalsResult.error, receiveCount });
+          criticalFailures.push(calendarSignalsResult.error);
+        } else if (calendarSignalsResult.value.length === 0) {
+          this.logger.reportToDevTeam("Calendar forward skipped — no linked calendar signal found.", { code: "processor.side_effect.calendar_forward_no_signal", signal, thread, payload, receiveCount });
         } else {
-          const calendarSignal = calendarSignalResult.value;
-          const forwardResult = await this.calendarForwarder.forwardInvite(
-            {
-              calendarSignal,
-              calendarForwardingAddress,
-              accountId,
-              threadId: thread.id,
-              aliasAddress: signal.data.recipientAddress,
-              ...(accountTimezone ? { timezone: accountTimezone } : {}),
-            },
-            this.logger,
-          );
-          if (forwardResult.isErr()) {
-            this.logger.track(`Calendar forward failed — will force retry: ${"message" in forwardResult.error ? forwardResult.error.message : forwardResult.error.errorName}`, { code: "processor.side_effect.calendar_forward_failed", signal, thread, payload, error: forwardResult.error, receiveCount });
-            criticalFailures.push(forwardResult.error);
-          } else {
-            this.logger.trackPoint("side_effect_calendar_forward_complete");
+          for (const calendarSignal of calendarSignalsResult.value) {
+            const forwardResult = await this.calendarForwarder.forwardInvite(
+              {
+                calendarSignal,
+                calendarForwardingAddress,
+                accountId,
+                threadId: thread.id,
+                aliasAddress: signal.data.recipientAddress,
+                ...(accountTimezone ? { timezone: accountTimezone } : {}),
+              },
+              this.logger,
+            );
+            if (forwardResult.isErr()) {
+              this.logger.reportToDevTeam(`Calendar forward failed — will force retry: ${"message" in forwardResult.error ? forwardResult.error.message : forwardResult.error.errorName}`, { code: "processor.side_effect.calendar_forward_failed", signal, thread, payload, calendarSignal, error: forwardResult.error, receiveCount });
+              criticalFailures.push(forwardResult.error);
+            } else {
+              this.logger.trackPoint("side_effect_calendar_forward_complete", { calendarSignalId: calendarSignal.id });
+            }
           }
         }
       } catch (e) {
-        this.logger.track(`Calendar forward threw unexpectedly — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.calendar_forward_error", signal, thread, payload, error: e, receiveCount });
+        this.logger.reportToDevTeam(`Calendar forward threw unexpectedly — will force retry: ${e instanceof Error ? e.message : e}`, { code: "processor.side_effect.calendar_forward_error", signal, thread, payload, error: e, receiveCount });
         criticalFailures.push(e);
       }
     }
@@ -1076,56 +1132,64 @@ export class IncomingEmailProcessor {
   }
 
   private async _processInboundUnsafe(msg: InboundSignalMessage, receiveCount: number, opts?: ProcessInboundOptions): Promise<Result<void, DbError | InvalidResponseError | NoAccountError | ThreadIdCollisionError>> {
-    const { s3Key, idempotencyKey, timestamp, primaryRecipient } = msg;
-    const recipientAddress = primaryRecipient;
+    const recipientAddress = msg.primaryRecipient;
 
     // 0. Resolve the owning account + alias from the recipient address. Single source of
     // truth for accountId — always re-derived, never trusted from the message.
     const resolved = await this.resolveAccountIdAndAlias(recipientAddress);
     if (resolved.isErr()) return err(resolved.error);
     if (!resolved.value) {
-      this.logger.track(`No account owns the recipient address ${recipientAddress || "(none)"} — dropping message.`, { code: "processor.no_account_for_recipient", recipientAddress, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
+      this.logger.reportToDevTeam(`No account owns the recipient address ${recipientAddress || "(none)"} — dropping message.`, { code: "processor.no_account_for_recipient", recipientAddress, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
       return err(noAccountError(recipientAddress, msg.compositeMailMessageId, msg.expectedAccountId));
     }
     const { accountId, aliasConfig } = resolved.value;
     if (msg.expectedAccountId !== undefined && msg.expectedAccountId !== accountId) {
-      this.logger.track("Derived accountId does not match expectedAccountId on the message — proceeding with the derived value.", { code: "processor.account_id_mismatch", expectedAccountId: msg.expectedAccountId, derivedAccountId: accountId, recipientAddress, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
+      this.logger.reportToDevTeam("Derived accountId does not match expectedAccountId on the message — proceeding with the derived value.", { code: "processor.account_id_mismatch", expectedAccountId: msg.expectedAccountId, derivedAccountId: accountId, recipientAddress, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
     }
 
-    // 1. Dedup / retry-resume — a single signal lookup serves both. On force (reprocess)
-    // we skip it and always run the full pipeline.
-    if (!opts?.force) {
-      const existingResult = await this.threadDb.getSignalByMessageId(accountId, msg.compositeMailMessageId);
-      if (existingResult.isErr()) return err(existingResult.error);
-      this.logger.trackPoint("signal_dedup_lookup");
-      const existing = existingResult.value;
-      if (existing) {
-        if (receiveCount > 1) {
-          // Retry after the signal was already saved — thread is guaranteed to exist (thread is
-          // saved before signal). Resume from the idempotent convergence point rather than
-          // re-running classify/embed/match.
-          this.logger.info("Signal found in DDB on retry — resuming from the convergence point.", { code: "processor.retry_signal_found", signalId: existing.id, threadId: existing.threadId, accountId, compositeMailMessageId: msg.compositeMailMessageId, receiveCount });
-          if (!existing.threadId) return err(dbError("signal missing threadId on retry"));
-          const threadResult = await this.threadDb.getThread(accountId, existing.threadId);
-          if (threadResult.isErr()) return err(threadResult.error);
-          this.logger.trackPoint("retry_thread_lookup");
-          const thread = threadResult.value;
-          if (!thread) return err(dbError("thread not found on retry"));
-
-          const auroraResult = await this.executeAuroraUpserts(existing, thread);
-          if (auroraResult.isErr()) return err(auroraResult.error);
-
-          const dispatchResult = await this.dispatchSideEffects(existing, thread, opts?.skipNotify ?? false);
-          if (dispatchResult.isErr()) return err(dispatchResult.error);
-
-          return ok(undefined);
-        }
-        // First delivery seeing an existing signal — true duplicate, already fully
-        // processed (including dispatch). Dedup and return.
-        this.logger.warn(`Signal ${existing.id} already processed — dedup skip.`, { code: "processor.dedup_skip", levelThreshold: 2, signalId: existing.id, accountId, compositeMailMessageId: msg.compositeMailMessageId, msg, receiveCount, opts });
-        return ok(undefined);
+    // 1. A signal already saved for this message (a redelivery, or a duplicate first delivery) is
+    // completed, never created again. On force (reprocess) the lookup is skipped and it is recreated.
+    const existingResult = opts?.force ? ok(null) : await this.threadDb.getSignalByMessageId(accountId, msg.compositeMailMessageId);
+    if (existingResult.isErr()) return err(existingResult.error);
+    this.logger.trackPoint("signal_dedup_lookup");
+    const existing = existingResult.value;
+    let saved: SavedInboundSignal;
+    if (existing) {
+      this.logger.info("Signal already saved for this message — completing it without re-ingesting.", { code: "processor.retry_signal_found", signalId: existing.id, threadId: existing.threadId, accountId, compositeMailMessageId: msg.compositeMailMessageId, receiveCount });
+      let thread: Thread | null = null;
+      if (existing.threadId) {
+        const threadResult = await this.threadDb.getThread(accountId, existing.threadId);
+        if (threadResult.isErr()) return err(threadResult.error);
+        this.logger.trackPoint("retry_thread_lookup");
+        thread = threadResult.value;
       }
+      // Calendar invites are re-read from the stored attachments; only a signal on a thread has any.
+      let calendarExtraction: CalendarAttachmentExtractionResult | null = null;
+      if (thread && isEmailSignal(existing) && isInboundEmailSignalData(existing.data)) {
+        const extractionResult = await new CalendarExtractor(this.contentStore, this.logger).extract(existing.data.attachments ?? [], existing.data.recipientAddress);
+        if (extractionResult.isErr()) {
+          this.logCalendarAttachmentReadFailure(extractionResult.error, { signal: existing, thread, msg, receiveCount, opts });
+          return err(dbError(extractionResult.error.cause));
+        }
+        calendarExtraction = extractionResult.value;
+      }
+      saved = { signal: existing, thread, resourceAssets: [], calendarExtraction };
+    } else {
+      const createResult = await this.createSignal(msg, receiveCount, opts, accountId, aliasConfig);
+      if (createResult.isErr()) return err(createResult.error);
+      if (!createResult.value) return ok(undefined);
+      saved = createResult.value;
     }
+    return this.continueProcessingInboundSignal(saved, msg, receiveCount, opts);
+  }
+
+  /**
+   * Ingests an email that has no saved signal yet: everything up to and including saving its
+   * signal. Returns null when the email produces no signal (an inbound bounce, handled there).
+   */
+  private async createSignal(msg: InboundSignalMessage, receiveCount: number, opts: ProcessInboundOptions | undefined, accountId: string, aliasConfig: Alias | null): Promise<Result<SavedInboundSignal | null, DbError | InvalidResponseError | NoAccountError | ThreadIdCollisionError>> {
+    const { s3Key, idempotencyKey, timestamp, primaryRecipient } = msg;
+    const recipientAddress = primaryRecipient;
 
     // 1b. Block emails that fail DKIM or DMARC — spoofed sender, reject immediately
     if (!opts?.unsafeSkipDmarc && (msg.dkimVerdict === "FAIL" || msg.dmarcVerdict === "FAIL")) {
@@ -1145,6 +1209,7 @@ export class IncomingEmailProcessor {
       const signal: Signal<InboundEmailSignalData> = {
         id: signalId,
         signalLookupId: msg.compositeMailMessageId,
+        threadId: null,
         accountId,
         status: "block_reject",
         source: "email",
@@ -1154,6 +1219,9 @@ export class IncomingEmailProcessor {
         retentionDuration: SPAM_QUARANTINE_RETENTION,
         data: {
           s3Key,
+          providerMessageId: msg.providerMessageId,
+          envelopeSender: msg.envelopeSender,
+          verifiedDkimDomains: [],
           recipientAddress,
           receivedAt: timestamp,
           from: { address: "" },
@@ -1162,6 +1230,7 @@ export class IncomingEmailProcessor {
           subject: "",
           attachments: [],
           headers: {},
+          ...NO_EMAIL_HEADER_FIELDS,
           workflow: "notice",
           workflowData: { workflow: "notice", noticeType: "other", provider: "", requiresAction: false } as const,
           actions: [],
@@ -1172,14 +1241,7 @@ export class IncomingEmailProcessor {
       const saveResult = await this.threadDb.saveSignal(signal);
       if (saveResult.isErr()) return err(saveResult.error);
       this.logger.warn(`Blocked email from ${msg.sender ?? "unknown sender"} — DKIM or DMARC verification failed.`, { code: "processor.dkim_dmarc_block", signal, dkimVerdict: msg.dkimVerdict, dmarcVerdict: msg.dmarcVerdict, msg, receiveCount, opts });
-      const dkimCat = statusToMetric(signal.status);
-      if (dkimCat) {
-        const statsResult = await this.accountDb.incrementStatMetric(accountId, dkimCat, 1, idempotencyKey);
-        if (statsResult.isErr()) {
-          this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal, error: statsResult.error, msg, receiveCount, opts });
-        }
-      }
-      return ok(undefined);
+      return ok({ signal, thread: null, resourceAssets: [], calendarExtraction: null });
     }
 
     // 2. Content Sanitizer — fetch, parse, sanitize, extract
@@ -1230,14 +1292,14 @@ export class IncomingEmailProcessor {
     const { parsed: sanitizedParsed } = sanitizeResult.value;
     const sanitizerAssets = sanitizedParsed.assets ?? [];
 
-    // 2a. External bounce/DSN detection — see handleExternalBounce for what this covers and why.
+    // 2a. External bounce/DSN detection — see processDSNBounceReportFromRecipientInboxProvider for what this covers and why.
     const bounceInfo = sanitizedParsed.bounce;
     if (bounceInfo) {
-      const bounceResult = await this.handleInboundBounce(bounceInfo, sanitizedParsed.from.address, sanitizedParsed.headers, accountId, msg.compositeMailMessageId);
+      const bounceResult = await this.processDSNBounceReportFromRecipientInboxProvider(bounceInfo, sanitizedParsed.from.address, sanitizedParsed.headerFields, accountId, msg.compositeMailMessageId);
       if (bounceResult.isErr()) return err(bounceResult.error);
       // A detected bounce is always terminal here — it never falls through to classify/rules.
       // Reaching SR-04 (block all notices) with a notice/bounce would mean bounce handling leaked.
-      return ok(undefined);
+      return ok(null);
     }
 
     if (sanitizedParsed.droppedAttachments && sanitizedParsed.droppedAttachments.length > 0) {
@@ -1266,6 +1328,7 @@ export class IncomingEmailProcessor {
         s3Key: a.s3Key,
       })),
       headers: sanitizedParsed.headers,
+      headerFields: sanitizedParsed.headerFields,
       ...(sanitizedParsed.replyTo ? { replyTo: sanitizedParsed.replyTo } : {}),
       ...(sanitizedParsed.textBody !== undefined ? { textBody: sanitizedParsed.textBody } : {}),
       ...(sanitizedParsed.htmlBody !== undefined ? { htmlBody: sanitizedParsed.htmlBody } : {}),
@@ -1276,11 +1339,14 @@ export class IncomingEmailProcessor {
     this.logger.trackPoint("email_parsed");
 
     // Extract Message-ID for GSI3 threading index (used by In-Reply-To thread matching)
-    const rawMessageId = parsed.headers["message-id"];
+    const rawMessageId = parsed.headerFields.messageId;
     const msgId = rawMessageId ? extractMsgId(rawMessageId) : null;
     const gsi3pk = msgId ? buildSignalGsi3pk(accountId, msgId) : undefined;
 
     const senderETLD1 = getETLD1(parsed.from.address);
+    if (msg.dmarcVerdict === "GRAY") {
+      this.logger.warn(`Sender ${senderETLD1} is not DMARC-verified (GRAY): the email is processed, but its sender is never trusted for auto-unsubscribe.`, { code: "processor.sender_dmarc_unverified", levelThreshold: 10, senderETLD1, dkimVerdict: msg.dkimVerdict, dmarcVerdict: msg.dmarcVerdict, msg, receiveCount, opts });
+    }
 
     // 2b. Early sender block — skip classify/embed when sender is explicitly blocked for this alias
     // (aliasConfig comes from the recipient resolution at the top of this method)
@@ -1291,57 +1357,29 @@ export class IncomingEmailProcessor {
 
     if (effectiveAliasSenderConfig && effectiveAliasSenderConfig.policy !== "allow") {
       const blockStatus = effectiveAliasSenderConfig.policy; // block_hidden | block_reject | report_violation
-      const now = DateTime.utc().toISO()!;
-      const signalId = generateId("sgn-");
-      const signal: Signal<InboundEmailSignalData> = {
-        id: signalId,
-        signalLookupId: msg.compositeMailMessageId,
-        accountId,
+      // An explicitly blocked sender is never classified (no Bedrock call), so the signal carries a
+      // placeholder classification. Blocked mail is held only for review/appeal, never for the
+      // account's (possibly infinite) retention; saveSignal derives the ttl from this duration.
+      const signal = buildSignal({
         status: blockStatus,
-        source: "email",
-        type: "email",
-        labels: [],
-        createdAt: now,
-        // Blocked/quarantined mail is never subject to the account's (possibly infinite) retention —
-        // the user did not choose to keep it, so it is held only long enough for review/appeal.
-        // saveSignal derives the ttl from this duration.
+        accountId,
+        compositeMailMessageId: msg.compositeMailMessageId,
+        providerMessageId: msg.providerMessageId,
+        envelopeSender: msg.envelopeSender,
+        verifiedDkimDomains: sanitizedParsed.verifiedDkimDomains,
+        recipientAddress,
+        parsed,
+        classification: UNCLASSIFIED_BLOCKED_SENDER,
+        s3Key,
+        receivedAt: timestamp,
+        now: DateTime.utc().toISO()!,
         retentionDuration: SPAM_QUARANTINE_RETENTION,
         ...(gsi3pk !== undefined ? { gsi3pk } : {}),
-        data: {
-          s3Key,
-          recipientAddress,
-          receivedAt: timestamp,
-          from: parsed.from,
-          to: parsed.to,
-          cc: parsed.cc,
-          subject: parsed.subject,
-          attachments: parsed.attachments,
-          headers: parsed.headers,
-          workflow: "notice",
-          workflowData: { workflow: "notice", noticeType: "other", provider: "", requiresAction: false } as const,
-          actions: [],
-          tags: [],
-          summary: "",
-        },
-      };
+      }, this.logger);
       const saveResult = await this.threadDb.saveSignal(signal);
       if (saveResult.isErr()) return err(saveResult.error);
-      if (!opts?.force && !opts?.forceSignalId && !isSystemAccount(accountId) && msg.dmarcVerdict === "PASS") {
-        await this.autoUnsubscribeBlockedSender(effectiveAliasSenderConfig, parsed.headers, signal);
-      }
       this.logger.warn(`Blocked email — sender explicitly blocked for this alias (pre-classify fast path). ${recipientAddress}`, { code: "processor.sender_block_early", signal, alias: recipientAddress, sender: parsed.from.address, senderETLD1, policy: blockStatus, msg, receiveCount, opts });
-      const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, blockStatus);
-      if (repResult.isErr()) {
-        this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal, error: repResult.error, msg, receiveCount, opts });
-      }
-      const senderBlockCat = statusToMetric(blockStatus);
-      if (senderBlockCat) {
-        const statsResult = await this.accountDb.incrementStatMetric(accountId, senderBlockCat, 1, idempotencyKey);
-        if (statsResult.isErr()) {
-          this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal, error: statsResult.error, msg, receiveCount, opts });
-        }
-      }
-      return ok(undefined);
+      return ok({ signal, thread: null, resourceAssets: [], calendarExtraction: null });
     }
 
     // 3. Fetch account labels for closed-set label selection
@@ -1356,9 +1394,7 @@ export class IncomingEmailProcessor {
 
     // 4. Classify email (must complete before embedding — sequential dependency)
     const classificationHeaders: Record<string, string> = {};
-    for (const [k, v] of Object.entries(parsed.headers)) {
-      if (RELEVANT_HEADERS.has(k.toLowerCase())) classificationHeaders[k] = v;
-    }
+    if (parsed.headerFields.contentLanguage) classificationHeaders["content-language"] = parsed.headerFields.contentLanguage;
     // Extract <html lang="..."> attribute from raw HTML as an additional locale signal
     if (parsed.htmlBody) {
       const htmlLangMatch = parsed.htmlBody.match(/<html[^>]*\slang=["']([^"']+)["']/i);
@@ -1442,7 +1478,7 @@ export class IncomingEmailProcessor {
     // Held in an object so the closure's write is visible to the discrepancy log below.
     const inReplyToLookup: { messageId: string | null } = { messageId: null };
     const inReplyToPromise = (async (): Promise<Thread | null> => {
-      const inReplyToHeader = parsed.headers["in-reply-to"];
+      const inReplyToHeader = parsed.headerFields.inReplyTo;
       if (!inReplyToHeader) return null;
       const firstMsgId = extractFirstInReplyTo(inReplyToHeader);
       if (!firstMsgId) return null;
@@ -1499,7 +1535,7 @@ export class IncomingEmailProcessor {
     // Discrepancy detection — only when the heuristic tiers (groupingKey, similarity) decided and
     // disagree. An In-Reply-To match is authoritative, so other tiers disagreeing with it is expected.
     if (!inReplyToThread && groupingKeyThread && similarityThread && groupingKeyThread.id !== similarityThread.id) {
-      this.logger.track(`Thread match discrepancy — the grouping key and similarity tiers picked different threads for signal ${inboundSignalId} (${classificationOutput.workflow} email "${parsed.subject}" from ${parsed.from.address}). Tier 1 inReplyTo -> no match (${inReplyToLookup.messageId ? `In-Reply-To "${inReplyToLookup.messageId}" is not a message on any thread` : "no In-Reply-To header"}); Tier 2 groupingKey (key derived from recipient + workflow + sender domain / order / ticket) -> thread ${groupingKeyThread.id} "${groupingKeyThread.subject}" (grouping key "${groupingKey}"); Tier 3 similarity (nearest embedding for this recipient above the threshold with a compatible sender organization) -> thread ${similarityThread.id} "${similarityThread.subject}". The lowest-numbered tier that matched wins, so the email was placed on the groupingKey thread. Action: compare the two thread subjects and decide which is correct. If the groupingKey thread is wrong, the grouping key for the "${classificationOutput.workflow}" workflow is too broad for this sender. If it is right, similarity is matching loosely and can be ignored.`, {
+      this.logger.reportToDevTeam(`Thread match discrepancy — the grouping key and similarity tiers picked different threads for signal ${inboundSignalId} (${classificationOutput.workflow} email "${parsed.subject}" from ${parsed.from.address}). Tier 1 inReplyTo -> no match (${inReplyToLookup.messageId ? `In-Reply-To "${inReplyToLookup.messageId}" is not a message on any thread` : "no In-Reply-To header"}); Tier 2 groupingKey (key derived from recipient + workflow + sender domain / order / ticket) -> thread ${groupingKeyThread.id} "${groupingKeyThread.subject}" (grouping key "${groupingKey}"); Tier 3 similarity (nearest embedding for this recipient above the threshold with a compatible sender organization) -> thread ${similarityThread.id} "${similarityThread.subject}". The lowest-numbered tier that matched wins, so the email was placed on the groupingKey thread. Action: compare the two thread subjects and decide which is correct. If the groupingKey thread is wrong, the grouping key for the "${classificationOutput.workflow}" workflow is too broad for this sender. If it is right, similarity is matching loosely and can be ignored.`, {
         code: "processor.thread_match_discrepancy",
         accountId,
         compositeMailMessageId: msg.compositeMailMessageId,
@@ -1563,9 +1599,12 @@ export class IncomingEmailProcessor {
     for (const label of [...systemLabels, ...classificationOutput.labels]) {
       if (!thread.labels.includes(label)) thread.labels = [...thread.labels, label];
     }
+    // Sender trust belongs to this message: the thread keeps every past message's labels and never
+    // drops one, so a sender approved after their first email would still read as untrusted there.
+    const senderTrustLabels = systemLabels.filter(label => label === "system:sender:untrusted");
 
     // Forwarded email detection — attach original:* label when forwarding headers are present
-    const forwardedAddress = extractForwardedAddress(parsed.headers);
+    const forwardedAddress = extractForwardedAddress(parsed.headerFields.forwardedTo);
     if (forwardedAddress) {
       const forwardLabel = `original:${forwardedAddress}`;
       if (!thread.labels.includes(forwardLabel)) {
@@ -1579,6 +1618,9 @@ export class IncomingEmailProcessor {
       status: "active",
       accountId,
       compositeMailMessageId: msg.compositeMailMessageId,
+      providerMessageId: msg.providerMessageId,
+      envelopeSender: msg.envelopeSender,
+      verifiedDkimDomains: sanitizedParsed.verifiedDkimDomains,
       recipientAddress,
       parsed,
       classification: classificationOutput,
@@ -1588,6 +1630,7 @@ export class IncomingEmailProcessor {
       retentionDuration: effectiveRetentionForTtl,
       ...(gsi3pk !== undefined ? { gsi3pk } : {}),
       forceSignalId: inboundSignalId,
+      labels: senderTrustLabels,
     }, this.logger);
 
     // 10. Evaluate all rules (system rules seeded at low position numbers, user rules at higher positions)
@@ -1604,7 +1647,7 @@ export class IncomingEmailProcessor {
     }
     this.logger.trackPoint("rules_evaluated", { matchedRuleCount: matchedRules.length });
     if (outcome.blockDisposition) {
-      this.logger.track(`Blocked email — rule matched with block disposition. accountId=${accountId}, alias=${recipientAddress}, subject="${parsed.subject}", sender=${parsed.from.address}`, { code: "processor.rule_block", disposition: outcome.blockDisposition, matchedRules: matchedRules.map(r => r.ruleId), msg, receiveCount, opts });
+      this.logger.reportToDevTeam(`Blocked email — rule matched with block disposition. accountId=${accountId}, alias=${recipientAddress}, subject="${parsed.subject}", sender=${parsed.from.address}`, { code: "processor.rule_block", disposition: outcome.blockDisposition, matchedRules: matchedRules.map(r => r.ruleId), msg, receiveCount, opts });
     }
 
     // Propagate assign_workflow to signal data — the signal should reflect the final workflow after all rules
@@ -1616,9 +1659,12 @@ export class IncomingEmailProcessor {
       signalShell.data.workflowData = { workflow: finalWorkflowAction.value } as WorkflowData;
     }
 
-    // Fallback: if no rule set a status, apply filter mode for untrusted senders
-    const hasStatusOutcome = outcome.blockDisposition !== null || outcome.quarantine || outcome.archive;
-    if (!hasStatusOutcome && !opts?.skipAllMatchedRuleStatusActions && thread.labels.includes("system:sender:untrusted")) {
+    // Fallback: if no rule set a status and this sender is not approved, apply the unknown-sender
+    // policy. An approved sender (stored allow record, or an approve_sender rule) or an approved
+    // email (an approve_signal rule) is never subject to the alias or account policy.
+    const hasStatusOutcome = outcome.blockDisposition !== null || outcome.quarantine;
+    const senderApproved = effectiveAliasSenderConfig?.policy === "allow" || outcome.approveSender || outcome.approveSignal;
+    if (!hasStatusOutcome && !opts?.skipAllMatchedRuleStatusActions && !senderApproved) {
       switch (effectiveFilterMode) {
         case "block_hidden":       outcome.blockDisposition = "block_hidden"; break;
         case "block_reject":       outcome.blockDisposition = "block_reject"; break;
@@ -1644,7 +1690,7 @@ export class IncomingEmailProcessor {
       }
     }
 
-    const buildArgs = { accountId, compositeMailMessageId: msg.compositeMailMessageId, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: effectiveRetentionForTtl, ...(gsi3pk !== undefined ? { gsi3pk } : {}), ...(opts?.forceSignalId !== undefined ? { forceSignalId: opts.forceSignalId } : {}) };
+    const buildArgs = { accountId, compositeMailMessageId: msg.compositeMailMessageId, providerMessageId: msg.providerMessageId, envelopeSender: msg.envelopeSender, verifiedDkimDomains: sanitizedParsed.verifiedDkimDomains, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: effectiveRetentionForTtl, labels: senderTrustLabels, ...(gsi3pk !== undefined ? { gsi3pk } : {}), ...(opts?.forceSignalId !== undefined ? { forceSignalId: opts.forceSignalId } : {}) };
 
     // Blocked/quarantined mail is never subject to the account's (possibly infinite) retention —
     // the user did not choose to keep it, so it is held only long enough for review/appeal. Spread
@@ -1652,59 +1698,22 @@ export class IncomingEmailProcessor {
     const spamRetentionArgs = { retentionDuration: SPAM_QUARANTINE_RETENTION };
 
     if (outcome.blockDisposition) {
-      const blockSignal = buildSignal({ status: outcome.blockDisposition, ...buildArgs, ...spamRetentionArgs }, this.logger);
-      const saveResult = await this.threadDb.saveSignal({ ...blockSignal, data: { ...blockSignal.data, matchedRules } });
+      const blockBase = buildSignal({ status: outcome.blockDisposition, ...buildArgs, ...spamRetentionArgs }, this.logger);
+      const blockSignal: Signal<InboundEmailSignalData> = { ...blockBase, data: { ...blockBase.data, matchedRules } };
+      const saveResult = await this.threadDb.saveSignal(blockSignal);
       if (saveResult.isErr()) return err(saveResult.error);
-      const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, outcome.blockDisposition);
-      if (repResult.isErr()) {
-        this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal: blockSignal, thread, error: repResult.error, msg, receiveCount, opts });
-      }
-      const blockCat = statusToMetric(outcome.blockDisposition);
-      if (blockCat) {
-        const statsResult = await this.accountDb.incrementStatMetric(accountId, blockCat, 1, idempotencyKey);
-        if (statsResult.isErr()) {
-          this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal: blockSignal, thread, error: statsResult.error, msg, receiveCount, opts });
-        }
-      }
-      return ok(undefined);
+      return ok({ signal: blockSignal, thread: null, resourceAssets: [], calendarExtraction: null });
     }
 
-    // approveSender overrides quarantine — SR-01 (auto-approve on matched conversation) fires before SR-03/SR-04
-    if (outcome.quarantine && !outcome.approveSender) {
+    // approveSender/approveSignal override quarantine — SR-01 (auto-approve on matched conversation) fires before SR-03/SR-04
+    if (outcome.quarantine && !outcome.approveSender && !outcome.approveSignal) {
       const quarantineStatus = outcome.quarantineHidden ? "quarantine_hidden" : "quarantine_visible";
       const quarantineBase = buildSignal({ status: quarantineStatus, ...buildArgs, ...spamRetentionArgs }, this.logger);
-      const quarantinedSignal: Signal = { ...quarantineBase, data: { ...quarantineBase.data, matchedRules } };
+      const quarantinedSignal: Signal<InboundEmailSignalData> = { ...quarantineBase, data: { ...quarantineBase.data, matchedRules } };
       const saveResult = await this.threadDb.saveSignal(quarantinedSignal);
       if (saveResult.isErr()) return err(saveResult.error);
       this.logger.info("Quarantined email — rule or sender filter matched.", { code: "processor.quarantine", accountId, threadId: thread.id, signalId: quarantinedSignal.id, status: quarantineStatus, matchedRules: matchedRules.map(r => r.ruleId) });
-
-      // A quarantined signal is never attached to a persisted thread, so notify with a null thread —
-      // the client surfaces it from the signal alone (status drives the quarantine queue refresh).
-      // Notify failure is non-fatal: the signal is already saved, so a delivery error must not
-      // trigger an SQS retry that would re-save it. Mirrors the active-path notify guard.
-      if (!outcome.suppressNotification && !(opts?.skipNotify ?? false)) {
-        try {
-          const notifyResult = await this.notifier.notifySignal(accountId, null, quarantinedSignal, outcome.urgency ?? "normal", "new_signal");
-          if (notifyResult.isErr()) {
-            this.logger.track(`Quarantine notification failed: ${notifyResult.error.message}`, { code: "processor.quarantine.notify_failed", signal: quarantinedSignal, accountId, error: notifyResult.error, receiveCount });
-          }
-        } catch (e) {
-          this.logger.error(`Quarantine notification threw unexpectedly: ${e instanceof Error ? e.message : e}`, { code: "processor.quarantine.notify_error", signal: quarantinedSignal, accountId, error: e, receiveCount });
-        }
-      }
-
-      const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, quarantineStatus);
-      if (repResult.isErr()) {
-        this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal: quarantinedSignal, thread, error: repResult.error, msg, receiveCount, opts });
-      }
-      const quarantineCat = statusToMetric(quarantineStatus);
-      if (quarantineCat) {
-        const statsResult = await this.accountDb.incrementStatMetric(accountId, quarantineCat, 1, idempotencyKey);
-        if (statsResult.isErr()) {
-          this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal: quarantinedSignal, thread, error: statsResult.error, msg, receiveCount, opts });
-        }
-      }
-      return ok(undefined);
+      return ok({ signal: quarantinedSignal, thread: null, resourceAssets: [], calendarExtraction: null });
     }
 
     // Auto-approve: record the sender allow when approve_sender fires or allow_all mode is active,
@@ -1732,13 +1741,20 @@ export class IncomingEmailProcessor {
     // write as every other label/field change, instead of a second updateThread call to
     // the same item right after. Deferred until past the block/quarantine short-circuits
     // above so a message that never reaches the thread never pays for the S3 fetch + parse.
-    const calendarExtraction = await new CalendarExtractor(this.contentStore, this.logger).extract(signalShell.data.attachments ?? []);
+    const calendarExtractionResult = await new CalendarExtractor(this.contentStore, this.logger).extract(signalShell.data.attachments ?? [], signalShell.data.recipientAddress);
+    if (calendarExtractionResult.isErr()) {
+      this.logCalendarAttachmentReadFailure(calendarExtractionResult.error, { signal: signalShell, thread, msg, receiveCount, opts });
+      return err(dbError(calendarExtractionResult.error.cause));
+    }
+    const calendarExtraction = calendarExtractionResult.value;
     if (calendarExtraction && calendarExtraction.validEvents.length > 0 && !thread.labels.includes("system:calendar")) {
       thread.labels = [...thread.labels, "system:calendar"];
     }
 
     const signalUrgency = outcome.urgency ?? thread.urgency ?? "normal";
     if (!matchedThread) thread.urgency = signalUrgency;
+    // THREAD_URGENCIES is ordered most urgent first.
+    if (matchedThread && outcome.urgency && THREAD_URGENCIES.indexOf(outcome.urgency) < THREAD_URGENCIES.indexOf(thread.urgency ?? "normal")) thread.urgency = outcome.urgency;
 
     // A signal joining a saved thread is saved too: saveSignal then omits its ttl, so DynamoDB can't
     // expire it out from under a thread the user pinned.
@@ -1801,11 +1817,131 @@ export class IncomingEmailProcessor {
     const saveSignalResult = await this.threadDb.saveSignal(signal);
     if (saveSignalResult.isErr()) return err(saveSignalResult.error);
     this.logger.trackPoint("signal_saved", { signalId: signal.id, threadId: thread.id });
+    return ok({ signal, thread, resourceAssets: sanitizerAssets, calendarExtraction });
+  }
 
-    // Resource upsert — best-effort, derived read-model only. A failure here must not
-    // fail the signal ingest or trigger an SQS retry (unlike the thread/signal saves above).
-    const resourceInfo = deriveResourceInfo(signal.data.workflow, signal.data.workflowData);
-    if (resourceInfo) {
+  /**
+   * Everything after an email's signal is saved, run the same way for a signal just created and
+   * for one found already saved (a redelivery, or a duplicate first delivery that may have stopped
+   * anywhere after the save). Every step reruns; each one tolerates or guards its own repeat.
+   */
+  private async continueProcessingInboundSignal(saved: SavedInboundSignal, msg: InboundSignalMessage, receiveCount: number, opts?: ProcessInboundOptions): Promise<Result<void, DbError>> {
+    const { signal, thread, resourceAssets } = saved;
+    const accountId = signal.accountId;
+
+    // The thread is always written before an active signal is saved, so an active signal without
+    // its thread cannot heal; retrying would fail forever.
+    if (signal.status === "active" && !thread) {
+      this.logger.error(`Active signal ${signal.id} has no thread (threadId ${signal.threadId ?? "null"}) — the thread is written before an active signal is saved, so this cannot heal; the message is acknowledged without completing it.`, { code: "processor.active_signal_without_thread", signal, msg, receiveCount, opts });
+      return ok(undefined);
+    }
+
+    const inbound = isEmailSignal(signal) && isInboundEmailSignalData(signal.data) ? { ...signal, data: signal.data } : null;
+    if (inbound && thread) {
+      await this.upsertResource(inbound, thread, resourceAssets, msg, receiveCount, opts);
+    }
+
+    if (inbound && (signal.status === "quarantine_visible" || signal.status === "quarantine_hidden")) {
+      await this.notifyQuarantined(inbound, msg, receiveCount, opts);
+    }
+
+    // Reputation is keyed on the sender's domain; a DKIM/DMARC spoof block stores no sender, so it has none.
+    const senderETLD1 = inbound ? getETLD1(inbound.data.from.address) : "";
+
+    const isBlocked = signal.status === "block_hidden" || signal.status === "block_reject" || signal.status === "report_violation";
+    if (inbound && isBlocked && senderETLD1 && !opts?.force && !opts?.forceSignalId && !isSystemAccount(accountId) && msg.dmarcVerdict === "PASS") {
+      const senderResult = await this.accountDb.getSender(accountId, inbound.data.recipientAddress, senderETLD1);
+      if (senderResult.isErr()) {
+        this.logger.warn("Failed to load the blocked sender's record — skipping auto-unsubscribe.", { code: "processor.sender_unsubscribe_lookup_failed", signal, error: senderResult.error, msg, receiveCount, opts });
+      }
+      const sender = senderResult.isOk() ? senderResult.value : null;
+      if (sender && sender.policy !== "allow") await this.autoUnsubscribeBlockedSender(sender, inbound);
+    }
+    if ((signal.status === "block_hidden" || signal.status === "block_reject" || signal.status === "report_violation" || signal.status === "quarantine_visible" || signal.status === "quarantine_hidden") && senderETLD1) {
+      const repResult = await this.processingDb.updateGlobalReputation(senderETLD1, signal.status);
+      if (repResult.isErr()) {
+        this.logger.warn("Failed to update global sender reputation after signal processing. The DynamoDB update returned an error. Reputation data may be stale for this domain.", { code: "processor.reputation_update_failed", signal, thread, error: repResult.error, msg, receiveCount, opts });
+      }
+    }
+
+    const statsCat = statusToMetric(signal.status);
+    if (statsCat) {
+      // An email is counted once: every delivery and reprocess of it shares this key.
+      const statsResult = await this.accountDb.incrementStatMetric(accountId, statsCat, 1, `${msg.compositeMailMessageId}#incoming`);
+      if (statsResult.isErr()) {
+        this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal, thread, error: statsResult.error, msg, receiveCount, opts });
+      }
+    }
+
+    if (inbound && (inbound.status === "block_reject" || inbound.status === "report_violation") && shouldBounceDSNFailureBeSentToEnvelopeSender({ status: inbound.status, accountId, headerFields: inbound.data, envelopeSender: inbound.data.envelopeSender, verifiedDkimDomains: inbound.data.verifiedDkimDomains, ...(opts ? { opts } : {}) })) {
+      const reportResult = await this.signalQueue.sendToReportDSNFailureQueue({ accountId, providerMessageId: inbound.data.providerMessageId, recipient: inbound.data.recipientAddress, status: inbound.status, receivedAt: inbound.data.receivedAt });
+      if (reportResult.isErr()) {
+        this.logger.warn("Failed to enqueue the DSN failure report to the envelope sender — the inbound email will be redelivered.", { code: "processor.report_dsn_failure_enqueue_failed", signal, error: reportResult.error, msg, receiveCount, opts });
+        return err(reportResult.error);
+      }
+    }
+
+    if (!thread) return ok(undefined);
+
+    // 12b. Calendar attachment processing — detect .ics, parse, create calendar signal
+    // Unexpected exceptions propagate to the caller (SQS retry). Only IcsParseError is caught.
+    if (inbound) {
+      const calendarResult = await this.processCalendarAttachment(inbound, thread, accountId, saved.calendarExtraction, signal.retentionDuration);
+      if (calendarResult.isErr()) return err(calendarResult.error);
+    }
+
+    // 14. Aurora upserts — gates side-effect dispatch. All clusters must succeed.
+    const auroraResult = await this.executeAuroraUpserts(signal, thread);
+    if (auroraResult.isErr()) return err(dbError(new Error("Aurora upsert failed")));
+
+    // Dispatch side-effects via SQS after Aurora succeeds
+    const dispatchResult = await this.dispatchSideEffects(signal, thread, opts?.skipNotify ?? false);
+    if (dispatchResult.isErr()) return err(dbError(new Error("Side-effect dispatch failed")));
+
+    // Side-effects (forward, auto-reply, auto-draft, notify) are handled by processSideEffect via SQS dispatch.
+    return ok(undefined);
+  }
+
+  /**
+   * A quarantined signal is never attached to a persisted thread, so it is notified with a null
+   * thread — the client surfaces it from the signal alone. Urgency and suppression come from the
+   * signal's own matched rules so a redelivery decides exactly as the first delivery did.
+   */
+  private async notifyQuarantined(signal: Signal<InboundEmailSignalData>, msg: InboundSignalMessage, receiveCount: number, opts?: ProcessInboundOptions): Promise<void> {
+    const outcome = deriveOutcome(signal.data.matchedRules ?? []);
+    if (outcome.suppressNotification || (opts?.skipNotify ?? false)) return;
+    const notifyUrgency = outcome.urgency ?? "normal";
+    try {
+      const notifyResult = await this.notifier.notifySignal(signal.accountId, null, signal, notifyUrgency, "new_signal");
+      if (notifyResult.isErr()) {
+        this.logger.warn(`Quarantine notification failed: ${notifyResult.error.message}`, { code: "processor.quarantine.notify_failed", signal, accountId: signal.accountId, urgency: notifyUrgency, error: notifyResult.error, msg, receiveCount, opts });
+      }
+    } catch (e) {
+      this.logger.warn(`Quarantine notification threw unexpectedly: ${e instanceof Error ? e.message : e}`, { code: "processor.quarantine.notify_error", signal, accountId: signal.accountId, urgency: notifyUrgency, error: e, msg, receiveCount, opts });
+    }
+  }
+
+  /**
+   * Resource upsert — best-effort, derived read-model only. A failure is logged and never fails
+   * the message. Sanitizer assets exist only while the original email is ingested, so a signal
+   * found already saved upserts with none and the stored assets are left as they are.
+   */
+  private async upsertResource(signal: Signal<InboundEmailSignalData>, thread: Thread, sanitizerAssets: ExtractedAsset[], msg: InboundSignalMessage, receiveCount: number, opts?: ProcessInboundOptions): Promise<void> {
+    const accountId = signal.accountId;
+    const resourceInfoResult = deriveResourceInfo(signal.data.workflow, signal.data.workflowData);
+    if ((resourceInfoResult.isErr() || resourceInfoResult.value === null) && sanitizerAssets.length > 0) {
+      const reasonText = resourceInfoResult.isErr()
+        ? `workflow "${signal.data.workflow}" is missing ${resourceInfoResult.error.fields.join(", ")}`
+        : `workflow "${signal.data.workflow}" produces no resource for this email`;
+      // A 2FA QR code's rawValue is the TOTP secret, so only its scheme, length and hash are logged.
+      const assets = sanitizerAssets.map(a => ({
+        type: a.type, label: a.label, ...(a.s3Key ? { s3Key: a.s3Key } : {}),
+        rawValue: { scheme: URL.canParse(a.rawValue) ? new URL(a.rawValue).protocol : null, length: a.rawValue.length, sha256: createHash("sha256").update(a.rawValue).digest("hex") },
+      }));
+      this.logger.reportToDevTeam(`Assets extracted but no resource derived: ${reasonText}.`, { code: "processor.assets_without_resource", signal, thread, msg, receiveCount, opts, workflow: signal.data.workflow, workflowData: signal.data.workflowData, ...(resourceInfoResult.isErr() ? { error: resourceInfoResult.error } : {}), assets });
+    }
+    if (resourceInfoResult.isOk() && resourceInfoResult.value) {
+      const resourceInfo = resourceInfoResult.value;
       const extractedAssets: import("../types/index.js").ResourceAsset[] = sanitizerAssets.map(a => ({
         type: a.type, label: a.label, rawValue: a.rawValue, sourceSignalId: signal.id,
         extractedAt: new Date().toISOString(),
@@ -1834,48 +1970,23 @@ export class IncomingEmailProcessor {
       }
       this.logger.trackPoint("resource_saved", { threadId: thread.id, workflow: signal.data.workflow, status: resourceResult.isOk() ? resourceResult.value.status : null });
     }
-
-    const allowedCat = statusToMetric(signal.status);
-    if (allowedCat) {
-      const statsResult = await this.accountDb.incrementStatMetric(accountId, allowedCat, 1, idempotencyKey);
-      if (statsResult.isErr()) {
-        this.logger.warn("Stats increment failed — dashboard may be slightly behind.", { code: "processor.stats_increment_failed", signal, thread, error: statsResult.error, msg, receiveCount, opts });
-      }
-    }
-
-    // 12b. Calendar attachment processing — detect .ics, parse, create calendar signal
-    // Unexpected exceptions propagate to the caller (SQS retry). Only IcsParseError is caught.
-    await this.processCalendarAttachment(signal, thread, accountId, calendarExtraction, signal.retentionDuration);
-
-    // 14. Aurora upserts — gates side-effect dispatch. All clusters must succeed.
-    const auroraResult = await this.executeAuroraUpserts(signal, thread);
-    if (auroraResult.isErr()) return err(dbError(new Error("Aurora upsert failed")));
-
-    // Dispatch side-effects via SQS after Aurora succeeds
-    const dispatchResult = await this.dispatchSideEffects(signal, thread, opts?.skipNotify ?? false);
-    if (dispatchResult.isErr()) return err(dbError(new Error("Side-effect dispatch failed")));
-
-    // Side-effects (forward, auto-reply, auto-draft, notify) are handled by processSideEffect via SQS dispatch.
-
-    return ok(undefined);
   }
 
   /**
    * Execute Aurora inserts for all active clusters in parallel.
    * Returns ok if ALL clusters succeed, err if ANY cluster fails.
-   * Logs ERROR for primary cluster failures, WARN for non-primary.
    * Inserts one row per signal per cluster — duplicates are prevented by the composite PK including signalId.
    */
   async executeAuroraUpserts(signal: Signal, thread: Thread): Promise<Result<void, DbError>> {
     const activeClusters = getActiveClusters();
     this.logger.trackPoint("aurora_upsert_start", { clusterCount: activeClusters.length });
 
-    const results = await Promise.all(
+    const failures = (await Promise.all(
       activeClusters.map(async (cluster) => {
         const embedding = signal.data.embeddings?.[cluster.modelId];
         if (!embedding) {
           this.logger.info("Aurora upsert skipped for cluster — no embedding available for the cluster's model. This is expected when the embedding generator did not produce a vector for this model (e.g. Bedrock failure for that model).", { code: "processor.aurora_upsert_skipped", accountId: signal.accountId, signalId: signal.id, threadId: thread.id, registryId: cluster.registryId, modelId: cluster.modelId });
-          return ok({ cluster }) as Result<{ cluster: typeof cluster }, DbError & { cluster: typeof cluster }>;
+          return null;
         }
 
         const upsertResult = await this.auroraWriter.upsertEmbedding({
@@ -1889,30 +2000,51 @@ export class IncomingEmailProcessor {
           ...(signal.retentionDuration != null ? { retentionDuration: signal.retentionDuration } : {}),
           createdAt: signal.createdAt,
         });
-
-        if (upsertResult.isErr()) {
-          return err({ ...upsertResult.error, cluster }) as Result<{ cluster: typeof cluster }, DbError & { cluster: typeof cluster }>;
-        }
+        if (upsertResult.isErr()) return { registryId: cluster.registryId, error: upsertResult.error };
         this.logger.trackPoint("aurora_upsert_cluster_complete", { registryId: cluster.registryId });
-        return ok({ cluster }) as Result<{ cluster: typeof cluster }, DbError & { cluster: typeof cluster }>;
+        return null;
       }),
-    );
+    )).filter(failure => failure !== null);
 
-    const failures = results.filter((r) => r.isErr());
-    if (failures.length > 0) {
-      for (const failure of failures) {
-        const e = failure._unsafeUnwrapErr();
-        if (e.schemaMismatch) {
-          this.logger.error(`Failed to upsert embedding to Aurora cluster — schema mismatch. The cluster is healthy but its table shape does not match the code: ${e.message}. This is a migration problem, not a cluster-health problem — the applied migrations in src/migrations are behind src/database/schema.ts, or a migration failed to apply. Retrying will not help until the migration is applied.`, { code: "processor.aurora_upsert_schema_mismatch", signal, thread, registryId: e.cluster.registryId, dbMessage: e.message, error: e });
-        } else {
-          this.logger.error(`Failed to upsert embedding to Aurora cluster. The Data API call returned an error for the target cluster: ${e.message}. This signal's embedding won't be searchable on that cluster until the next retry succeeds. Check Aurora cluster health in the AWS console.`, { code: "processor.aurora_upsert_failed", signal, thread, registryId: e.cluster.registryId, dbMessage: e.message, error: e });
-        }
-      }
-      return err(dbError("Aurora upsert failed for one or more clusters"));
+    for (const { registryId, error } of failures) {
+      this.logAuroraUpsertFailure(error, { signal, thread, registryId });
     }
+    if (failures.length > 0) return err(dbError("Aurora upsert failed for one or more clusters"));
 
     this.logger.trackPoint("aurora_upsert_all_complete");
     return ok(undefined);
+  }
+
+  /** Aurora infrastructure faults clear on their own retry (WARN); everything else needs a developer to change the request, the code or the schema (ERROR). Either way the message is retried. */
+  private logAuroraUpsertFailure(error: AuroraQueryError | DbError, context: { signal: Signal; thread: Thread; registryId: string }): void {
+    const logContext = { ...context, dbMessage: error.message, error };
+    switch (error.kind) {
+      case "aurora_schema_mismatch":
+        this.logger.error(`Failed to upsert embedding to Aurora cluster — schema mismatch. The cluster is healthy but its table shape does not match the code: ${error.message}. This is a migration problem, not a cluster-health problem — the applied migrations in src/migrations are behind src/database/schema.ts, or a migration failed to apply. The message stays in the retry loop and succeeds once a developer applies the migration.`, { code: "processor.aurora_upsert_schema_mismatch", ...logContext });
+        return;
+      case "aurora_error":
+        switch (error.type) {
+          case "statement_timeout":
+          case "throttled":
+          case "service_unavailable":
+          case "connection_lost":
+          case "cluster_resuming":
+            this.logger.warn(`Failed to upsert embedding to Aurora cluster (${error.type}): ${error.message}. This signal's embedding won't be searchable on that cluster until the next retry succeeds. Check Aurora cluster health in the AWS console.`, { code: "processor.aurora_upsert_failed", ...logContext });
+            return;
+          case "request_rejected":
+          case "unrecognized":
+            this.logger.error(`Failed to upsert embedding to Aurora cluster (${error.type}): ${error.message}. Not an infrastructure fault — the message stays in the retry loop and succeeds once a developer fixes the request or the code.`, { code: "processor.aurora_upsert_failed", ...logContext });
+            return;
+          default:
+            error.type satisfies never;
+            return;
+        }
+      case "db_error":
+        this.logger.error(`Failed to upsert embedding to Aurora cluster: ${error.message}. The message stays in the retry loop and succeeds once a developer fixes the cluster configuration.`, { code: "processor.aurora_upsert_failed", ...logContext });
+        return;
+      default:
+        error satisfies never;
+    }
   }
 
   /**
@@ -1941,52 +2073,62 @@ export class IncomingEmailProcessor {
    * system:calendar label could be folded into that one write instead of a second update
    * to the same item) and turns it into signals: creates one calendar signal per distinct
    * event (source: "signal", type: "calendar_event"), each with its own raw .ics stored as
-   * an S3 attachment, plus a calendar_invite_invalid signal per rejected attachment.
-   *
-   * A REPLY/COUNTER attachment with no matching invite in the same batch can't be
-   * turned into a full calendar_event on its own and is skipped (see
-   * `collapseCalendarEvents`); a REPLY/COUNTER alongside a matching invite instead
-   * updates that invite's attendee PARTSTAT.
+   * an S3 attachment. An attachment the parser rejects is logged and otherwise ignored: the user
+   * is never told about a broken invite, since there is nothing they can do about it.
    *
    * On unexpected crash: does NOT catch — lets the exception propagate so SQS retries naturally.
    */
-  private async processCalendarAttachment(signal: Signal<InboundEmailSignalData>, thread: Thread, accountId: string, extraction: CalendarAttachmentExtractionResult | null, retentionDuration?: RetentionDuration): Promise<void> {
-    if (!extraction) return;
+  /**
+   * Every calendar event signal gets its own reminders; none is ever rescheduled or deleted, the
+   * fire-time check in CalendarReminderHandler drops any whose calendar event signal stopped being
+   * the winner. A CANCEL gets none: it can only win as a cancelled meeting. A lost reminder is not
+   * worth retrying the message for, so failures are logged and skipped.
+   */
+  private async scheduleCalendarReminders(signal: Signal<InboundEmailSignalData>, thread: Thread, calendarSignal: Signal<CalendarMeetingData>): Promise<void> {
+    const calendarData = calendarSignal.data;
+    const eventStart = DateTime.fromISO(calendarData.startTime, { zone: "utc" });
+    if (!eventStart.isValid) {
+      this.logger.warn("Calendar event has no valid startTime — skipping its reminders.", { code: "processor.calendar.invalid_start_time", signal, thread, calendarSignal });
+      return;
+    }
+    const now = DateTime.utc();
+    const reminders: Array<{ purpose: CalendarReminderPurpose; fireAt: DateTime }> = [];
+    if (calendarData.method !== "CANCEL") reminders.push({ purpose: "calendar_day_of_reminder", fireAt: eventStart.startOf("day").set({ hour: 8 }) });
+    if (calendarData.method === "REQUEST") reminders.push({ purpose: "rsvp_reminder", fireAt: eventStart.minus({ hours: RSVP_REMINDER_HOURS_BEFORE }) });
+
+    for (const { purpose, fireAt } of reminders) {
+      if (eventStart <= now || (purpose === "rsvp_reminder" && fireAt <= now)) continue;
+      const fireAtIso = fireAt.toISO()!;
+      const scheduleResult = await this.schedulerClient.createCalendarReminderSchedule({
+        purpose,
+        accountId: calendarSignal.accountId,
+        threadId: thread.id,
+        signalLookupId: calendarSignal.signalLookupId,
+        sortKey: calendarEventSortKey(calendarData),
+        fireAt: fireAtIso,
+      });
+      if (scheduleResult.isErr()) {
+        this.logger.warn(`Failed to create ${purpose} schedule: ${scheduleResult.error.message}`, { code: "processor.calendar.schedule_failed", purpose, signal, thread, calendarSignal, fireAt: fireAtIso, error: scheduleResult.error });
+      }
+    }
+  }
+
+  /** The content sanitizer wrote this attachment, so failing to read it back is unexpected; the message is retried. */
+  private logCalendarAttachmentReadFailure(error: CalendarAttachmentReadError, context: Record<string, unknown>): void {
+    this.logger.error(`Calendar attachment could not be read (${error.kind}): ${error.message}`, { code: "processor.calendar.attachment_read_failed", ...context, attachment: error.attachment, error });
+  }
+
+  private async processCalendarAttachment(signal: Signal<InboundEmailSignalData>, thread: Thread, accountId: string, extraction: CalendarAttachmentExtractionResult | null, retentionDuration?: RetentionDuration): Promise<Result<void, DbError>> {
+    if (!extraction) return ok(undefined);
 
     for (const invalid of extraction.invalidAttachments) {
-      const invalidId = generateId("sgn-");
-      const invalidTimestamp = DateTime.utc().toISO()!;
-      const invalidSignal: Signal<CalendarInviteInvalidData> = {
-        id: invalidId,
-        signalLookupId: invalidId,
-        threadId: thread.id,
-        accountId,
-        source: "signal",
-        type: "calendar_invite_invalid",
-        status: "active",
-        labels: [],
-        createdAt: invalidTimestamp,
-        // Inherits the parent email's retention (and saved pin); saveSignal derives the ttl from them.
-        ...(retentionDuration !== undefined ? { retentionDuration } : {}),
-        ...(signal.saved ? { saved: true } : {}),
-        data: {
-          reason: invalid.reason,
-          linkedSignalId: signal.id,
-        },
-      };
-      const saveInvalidResult = await this.threadDb.saveSignal(invalidSignal);
-      if (saveInvalidResult.isErr()) {
-        this.logger.warn("Failed to save calendar_invite_invalid signal.", { code: "system_signal.write_failed", signal, thread, accountId, type: "calendar_invite_invalid", error: saveInvalidResult.error });
-      }
-      this.logger.warn("Calendar attachment rejected by ICS parser.", { code: "processor.calendar.parse_rejected", signal, thread, reason: invalid.reason, filename: invalid.attachment.filename });
+      this.logger.warn(`Calendar attachment rejected by ICS parser (${invalid.error.type}): ${invalid.error.message}`, { code: "processor.calendar.parse_rejected", signal, thread, accountId, attachment: invalid.attachment, error: invalid.error });
     }
 
-    let hasCalendarForward = signal.data.matchedRules?.some(r => r.actions.some(a => a.type === "forwardCalendarInvite")) ?? false;
-
-    for (const { data: calendarData, rawIcsContent } of extraction.validEvents) {
+    for (const { data: calendarData } of extraction.validEvents) {
       const calendarSignalId = generateId("sgn-");
       const calendarTimestamp = DateTime.utc().toISO()!;
-      const signalLookupId = buildCalendarSignalLookupId(calendarData.organizer, calendarData.veventUid, calendarData.recurrenceId);
+      const signalLookupId = buildCalendarSignalLookupId({ from: signal.data.from.address, organizer: calendarData.organizer, veventUid: calendarData.veventUid, ...(calendarData.recurrenceId !== undefined ? { recurrenceId: calendarData.recurrenceId } : {}) });
 
       // The .ics ORGANIZER is optional and many transactional invites (reservations,
       // ticket confirmations) omit it, leaving both organizer and organizerCn blank so
@@ -1998,12 +2140,8 @@ export class IncomingEmailProcessor {
         signal.data.workflowData.workflow === "events" ? signal.data.workflowData.eventName : undefined;
       const organizerCn = calendarData.organizerCn ?? (calendarData.organizer ? undefined : eventNameFallback);
 
-      // Store raw .ics as S3 attachment on the calendar signal
-      const icsS3Key = `content/accounts/${accountId}/calendar/${calendarSignalId}/invite.ics`;
-      await this.contentStore.saveIcsContentAsCalendar(icsS3Key, rawIcsContent);
-
       // Build calendar signal with linkedSignalId pointing to the email signal
-      const calendarSignal: Signal<CalendarEventData> = {
+      const calendarSignal: Signal<CalendarMeetingData> = {
         id: calendarSignalId,
         signalLookupId,
         threadId: thread.id,
@@ -2026,93 +2164,31 @@ export class IncomingEmailProcessor {
 
       const saveCalResult = await this.threadDb.saveCalendarEventSignal(calendarSignal);
       if (saveCalResult.isErr()) {
-        this.logger.warn("Failed to save calendar_event signal.", { code: "system_signal.write_failed", signal, thread, accountId, type: "calendar_event", error: saveCalResult.error });
-        continue;
+        this.logger.warn("Failed to save calendar_event signal — failing so the message is retried.", { code: "system_signal.write_failed", signal, thread, accountId, type: "calendar_event", error: saveCalResult.error });
+        return err(saveCalResult.error);
       }
 
       // system:calendar was already folded into the thread's single write by the caller
       // (see the calendarExtraction computation above the updateThread/saveThread call) —
       // nothing to apply here.
 
-      // Schedule a day-of reminder if event startTime is in the future
-      if (calendarData.startTime) {
-        const eventStart = DateTime.fromISO(calendarData.startTime, { zone: "utc" });
-        const now = DateTime.utc();
-        if (eventStart.isValid && eventStart > now) {
-          const fireAt = eventStart.startOf("day").set({ hour: 8 }).toISO()!;
-          const suffix = `calendar.${eventStart.toFormat("yyyyMMdd")}`;
-          const scheduleResult = await this.schedulerClient.createFollowupSchedule({
-            accountId,
-            threadId: thread.id,
-            scheduleKeyId: calendarSignalId,
-            fireAt,
-            suffix,
-          });
-          if (scheduleResult.isErr()) {
-            this.logger.error(`Failed to create calendar day-of schedule: ${scheduleResult.error.message}`, { code: "processor.calendar.schedule_failed", signal, thread, calendarSignalId, fireAt, error: scheduleResult.error });
-          }
-        }
-      }
+      await this.scheduleCalendarReminders(signal, thread, calendarSignal);
 
-      // Schedule an RSVP reminder 24h before event start (only for REQUEST invites)
-      if (calendarData.method?.toUpperCase() === "REQUEST") {
-        if (!calendarData.startTime) {
-          this.logger.warn("Calendar REQUEST missing startTime — skipping RSVP schedule.", { code: "processor.calendar.rsvp_missing_start_time", signal, thread });
-        } else {
-          const eventStart = DateTime.fromISO(calendarData.startTime, { zone: "utc" });
-          if (!eventStart.isValid) {
-            this.logger.warn("Calendar REQUEST has invalid startTime — skipping RSVP schedule.", { code: "processor.calendar.rsvp_invalid_start_time", signal, thread, startTime: calendarData.startTime });
-          } else {
-            const now = DateTime.utc();
-            const reminderTime = eventStart.minus({ hours: RSVP_REMINDER_HOURS_BEFORE });
-            if (reminderTime > now) {
-              const fireAt = reminderTime.toISO()!;
-              const suffix = `rsvp.${eventStart.toFormat("yyyyMMdd")}`;
-              const rsvpResult = await this.schedulerClient.createRsvpReminderSchedule({
-                accountId,
-                threadId: thread.id,
-                calendarSignalId,
-                fireAt,
-                suffix,
-              });
-              if (rsvpResult.isErr()) {
-                this.logger.error(`Failed to create RSVP reminder schedule: ${rsvpResult.error.message}`, {
-                  code: "processor.calendar.rsvp_schedule_failed",
-                  signal, thread, calendarSignalId, fireAt,
-                  error: rsvpResult.error,
-                });
-              }
-            }
-          }
-        }
-      }
-
-      // Inject forwardCalendarInvite action into the signal's matchedRules (once) so the
-      // side-effect handler triggers forwarding. The system rule (SR-19) won't match
-      // on the first signal because the label is applied after rule evaluation.
-      if (!hasCalendarForward) {
-        signal.data.matchedRules = [
-          ...(signal.data.matchedRules ?? []),
-          { ruleId: "SR-19", actions: [{ type: "forwardCalendarInvite" }], labelsAdded: [] },
-        ];
-        hasCalendarForward = true;
-      }
-
-      this.logger.info("Calendar signal created from .ics attachment.", { code: "processor.calendar.signal_created", accountId, threadId: thread.id, signalId: signal.id, calendarSignalId, method: calendarData.method, veventUid: calendarData.veventUid, recurrenceId: calendarData.recurrenceId });
+      this.logger.info("Calendar signal created from .ics attachment.", { code: "processor.calendar.signal_created", accountId, threadId: thread.id, signalId: signal.id, calendarSignal });
       this.logger.trackPoint("calendar_signal_created", { calendarSignalId });
     }
+    return ok(undefined);
   }
+
 
   // ---------------------------------------------------------------------------
   // Reprocess — thin wrapper that calls processMessage with force flags
   // ---------------------------------------------------------------------------
 
-  async reprocessSignal(accountId: string, signalLookupId: string, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | NotFoundError | ThreadIdCollisionError>> {
-    const existingResult = await this.threadDb.getSignalByMessageId(accountId, signalLookupId);
-    if (existingResult.isErr()) return err(processorError(existingResult.error));
-    const existing = existingResult.value;
-    if (!existing) return err(notFoundError("signal", signalLookupId));
-    if (existing.type !== "email") return err(processorError("Only email signals can be reprocessed"));
+  /** Runs an email we received through the inbound pipeline again, as its original signal. */
+  async reprocessSignal(existing: Signal<InboundEmailSignalData>, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | ThreadIdCollisionError>> {
+    const accountId = existing.accountId;
+    const inboundData = existing.data;
 
     const s3Key = existing.data.s3Key;
     if (!s3Key) return err(processorError("Signal has no s3Key — cannot reprocess"));
@@ -2165,6 +2241,8 @@ export class IncomingEmailProcessor {
       primaryRecipient: recipientAddress,
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: inboundData.providerMessageId,
+      envelopeSender: inboundData.envelopeSender,
     };
 
     const result = await this.processInbound(msg, 1, { force: true, unsafeSkipDmarc: true, forceSignalId: existing.id, ...(opts?.skipNotify ? { skipNotify: true } : {}), ...(opts?.skipAllMatchedRuleStatusActions ? { skipAllMatchedRuleStatusActions: true } : {}) });
@@ -2232,7 +2310,7 @@ export class IncomingEmailProcessor {
       if (annotateResult.isErr()) { this.logger.warn("Failed to annotate template function error", { code: "processor.annotate_template_failed", accountId, templateId, functionName, error: annotateResult.error }); }
     } catch {
       // Best-effort — don't fail draft generation if annotation fails
-      this.logger.track("Failed to annotate template function error.", { code: "processor.annotate_template_failed", accountId, templateId, functionName });
+      this.logger.reportToDevTeam("Failed to annotate template function error.", { code: "processor.annotate_template_failed", accountId, templateId, functionName });
     }
   }
 }
@@ -2257,11 +2335,11 @@ function parseAutoDraftValue(value: string): { templateId: string; autoSend: boo
 }
 
 // Derive unsubscribe info from RFC 2369 List-Unsubscribe and RFC 8058 List-Unsubscribe-Post headers
-function parseUnsubscribeHeaders(headers: Record<string, string>): UnsubscribeInfo | undefined {
-  const listUnsubscribe = headers["list-unsubscribe"];
+function parseUnsubscribeHeaders(headerFields: Pick<EmailHeaderFields, "listUnsubscribe" | "listUnsubscribePost">): UnsubscribeInfo | undefined {
+  const listUnsubscribe = headerFields.listUnsubscribe;
   if (!listUnsubscribe) return undefined;
 
-  const hasPost = Boolean(headers["list-unsubscribe-post"]);
+  const hasPost = Boolean(headerFields.listUnsubscribePost);
 
   // Extract URLs from angle-bracket delimited list: <https://...>, <mailto:...>
   const urls: string[] = [];
@@ -2351,6 +2429,9 @@ function buildSignal(opts: {
   status: Signal["status"];
   accountId: string;
   compositeMailMessageId: string;
+  providerMessageId: string;
+  envelopeSender: string;
+  verifiedDkimDomains: string[];
   recipientAddress: string;
   parsed: ParsedMime;
   classification: ClassificationOutput;
@@ -2360,13 +2441,14 @@ function buildSignal(opts: {
   retentionDuration?: RetentionDuration;
   gsi3pk?: string;
   forceSignalId?: string;
+  labels?: string[];
 }, logger?: Logger): Signal<InboundEmailSignalData> {
-  const { threadId, status, accountId, compositeMailMessageId, recipientAddress, parsed, classification, s3Key, receivedAt, now, retentionDuration, gsi3pk, forceSignalId } = opts;
+  const { threadId, status, accountId, compositeMailMessageId, providerMessageId, envelopeSender, verifiedDkimDomains, recipientAddress, parsed, classification, s3Key, receivedAt, now, retentionDuration, gsi3pk, forceSignalId, labels } = opts;
   const signalId = forceSignalId ?? generateId("sgn-");
 
   // Extract unsubscribe info from List-Unsubscribe / List-Unsubscribe-Post headers,
   // falling back to scanning the HTML body for an unsubscribe link.
-  const unsubscribe = parseUnsubscribeHeaders(parsed.headers) ?? parseUnsubscribeFromBody(parsed.htmlBody);
+  const unsubscribe = parseUnsubscribeHeaders(parsed.headerFields) ?? parseUnsubscribeFromBody(parsed.htmlBody);
 
   // Truncate HTML body if it exceeds DDB item headroom
   let htmlBody = parsed.htmlBody ?? undefined;
@@ -2377,7 +2459,7 @@ function buildSignal(opts: {
       const originalBytes = Buffer.byteLength(htmlBody, "utf-8");
       htmlBody = result.html;
       htmlBodyTruncated = true;
-      logger?.track("HTML body truncated before DynamoDB storage — full content in S3.", {
+      logger?.reportToDevTeam("HTML body truncated before DynamoDB storage — full content in S3.", {
         code: "processor.html_body_truncated",
         signalId,
         originalBytes,
@@ -2441,11 +2523,12 @@ function buildSignal(opts: {
   const signal: Signal<InboundEmailSignalData> = {
     id: signalId,
     signalLookupId: compositeMailMessageId,
+    threadId: threadId ?? null,
     accountId,
     source: "email",
     type: "email",
     status,
-    labels: [],
+    labels: labels ?? [],
     createdAt: now,
     data: {
       receivedAt,
@@ -2455,6 +2538,7 @@ function buildSignal(opts: {
       subject: parsed.subject,
       attachments: parsed.attachments,
       headers: parsed.headers,
+      ...parsed.headerFields,
       recipientAddress,
       workflow: classification.workflow,
       workflowData: classification.workflowData,
@@ -2462,6 +2546,9 @@ function buildSignal(opts: {
       tags: classification.tags.slice(0, 50),
       summary: classification.summary,
       s3Key,
+      providerMessageId,
+      envelopeSender,
+      verifiedDkimDomains,
       ...(classification.senderOrganizationName !== undefined ? { senderOrganizationName: classification.senderOrganizationName } : {}),
       ...(parsed.replyTo !== undefined ? { replyTo: parsed.replyTo } : {}),
       ...(htmlBody !== undefined ? { htmlBody } : {}),
@@ -2474,10 +2561,6 @@ function buildSignal(opts: {
     },
   };
 
-  // A signal with no thread (quarantined/blocked, pending user action) stores threadId: null
-  // explicitly rather than omitting the attribute, so every downstream check is a single nullish
-  // test instead of interrogating the QUARANTINED/BLOCKED partition sentinel.
-  signal.threadId = threadId ?? null;
   if (retentionDuration !== undefined) signal.retentionDuration = retentionDuration;
   if (gsi3pk !== undefined) signal.gsi3pk = gsi3pk;
 
@@ -2497,11 +2580,9 @@ function stripHtmlForClassifier(html: string): string {
 
 // Extracts the original recipient address from forwarding headers, in priority order.
 // Header values may be bare addresses or RFC 2822 "Name <addr>" form.
-export function extractForwardedAddress(headers: Record<string, string>): string | null {
-  const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
-  const raw = lower["x-forwarded-to"] ?? lower["x-original-to"] ?? lower["resent-to"] ?? null;
-  if (!raw) return null;
-  const match = raw.match(/<([^>]+)>/) ?? raw.match(/([^\s,;]+@[^\s,;]+)/);
+export function extractForwardedAddress(forwardedTo: string | null): string | null {
+  if (!forwardedTo) return null;
+  const match = forwardedTo.match(/<([^>]+)>/) ?? forwardedTo.match(/([^\s,;]+@[^\s,;]+)/);
   return match?.[1]?.trim() ?? null;
 }
 

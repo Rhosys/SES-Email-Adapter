@@ -1,3 +1,5 @@
+import type { EmailHeaderFields } from '../types/index.js'
+
 const GSI3_PREFIX = 'ACCT#'
 const MSGID_SEPARATOR = '#MSGID#'
 const MAX_GSI3PK_LENGTH = 1024
@@ -33,17 +35,11 @@ export function extractFirstInReplyTo(headerValue: string): string | null {
  * References (fallback — the thread chain, whose LAST entry is the immediate parent). Returns the
  * bare id (brackets stripped), or null when neither header is present/parseable.
  */
-export function extractReferencedOutboundMsgId(headers: Record<string, string>): string | null {
-  const inReplyTo = headers["in-reply-to"]
-  if (inReplyTo) {
-    const id = extractMsgId(inReplyTo)
+export function extractReferencedOutboundMsgId(headerFields: Pick<EmailHeaderFields, "inReplyTo" | "references">): string | null {
+  if (headerFields.inReplyTo) {
+    const id = extractMsgId(headerFields.inReplyTo)
     if (id) return id
   }
-  const references = headers["references"]
-  if (references) {
-    const all = references.match(/<([^>]+)>/g)
-    const last = all?.[all.length - 1]
-    if (last) return extractMsgId(last)
-  }
-  return null
+  const last = headerFields.references?.at(-1)
+  return last ? extractMsgId(last) : null
 }

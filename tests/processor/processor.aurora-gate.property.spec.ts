@@ -1,10 +1,13 @@
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { IForwardingService } from "../../src/forwarding/forwarding-service.js";
 import { mock } from "vitest-mock-extended";
 import type { Notifier } from "../../src/notifier/types.js";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { ok, err } from "../../src/errors.js";
 import { IncomingEmailProcessor, SYSTEM_RULES } from "../../src/processor/incoming-email-processor.js";
-import type { ThreadMatcherPort, InboundSignalMessage, SqsDispatcher } from "../../src/processor/incoming-email-processor.js";
+import type { ThreadMatcherPort, InboundSignalMessage } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { makeSharedNewDeps, makeRuleEvaluator3 } from "./_shared-new-deps.js";
 import { makeThreadDbMock, makeAccountDbMock, makeProcessingDbMock, applyCtx } from "./_helpers.js";
@@ -15,7 +18,7 @@ import type { SignalClassifier, ClassificationOutput } from "../../src/classifie
 import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
 import type { Alias, AliasSender } from "../../src/types/index.js";
-import { dbError } from "../../src/errors.js";
+import { dbError, auroraError } from "../../src/errors.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
 import { makeHmacGeneratorFake } from "../helpers/hmac-generator-fake.js";
 import { CalendarForwarder } from "../../src/processor/calendar/calendar-forwarder.js";
@@ -126,7 +129,7 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
           textBody: "Hello world",
           htmlBody: "<p>Hello world</p>",
           attachments: [],
-          headers: { "authentication-results": "spf=pass dkim=pass" },
+          headers: { "authentication-results": ["spf=pass dkim=pass"] }, headerFields: NO_EMAIL_HEADER_FIELDS,
           sentAt: "2024-01-15T09:00:00Z",
         },
         urlMapping: {},
@@ -157,6 +160,8 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -201,9 +206,13 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
       findMatch: vi.fn().mockResolvedValue(ok(null)),
     };
 
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       threadDb, accountDb, processingDb,
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: makeClassifier(),
       embeddingGenerator,
       auroraWriter,
@@ -213,7 +222,8 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
-      sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) },
+      sqsDispatcher,
+      signalQueue,
       draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
       calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
     });
@@ -257,9 +267,13 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
       findMatch: vi.fn().mockResolvedValue(ok(null)),
     };
 
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       threadDb, accountDb, processingDb,
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: makeClassifier(),
       embeddingGenerator,
       auroraWriter,
@@ -269,7 +283,8 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
-      sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) },
+      sqsDispatcher,
+      signalQueue,
       draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
       calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
     });
@@ -290,9 +305,8 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
 
 /**
  * For any Aurora upsert failure, the processor SHALL return the record as a
- * batchItemFailure. The log level SHALL be ERROR when the failing cluster is
- * the primary cluster, and WARN when the failing cluster is a non-primary
- * cluster. Both log entries SHALL include the cluster identifier and error message.
+ * batchItemFailure. The log level SHALL be WARN for every failing cluster (the retry is the
+ * remedy). Each log entry SHALL include the cluster identifier and error message.
  */
 describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure returns batchItemFailure with appropriate log level", () => {
   let mockLogger: MockLogger;
@@ -358,7 +372,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
           textBody: "Hello world",
           htmlBody: "<p>Hello world</p>",
           attachments: [],
-          headers: { "authentication-results": "spf=pass dkim=pass" },
+          headers: { "authentication-results": ["spf=pass dkim=pass"] }, headerFields: NO_EMAIL_HEADER_FIELDS,
           sentAt: "2024-01-15T09:00:00Z",
         },
         urlMapping: {},
@@ -389,6 +403,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -408,7 +424,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     { label: "both clusters fail (total Aurora outage)", vectorA: [0.1, -0.9, 0.5], vectorB: [0.2, 0.8, -0.4], messageId: "msg-both-fail" },
   ];
 
-  it.each(PRIMARY_FAILURE_CASES)("primary cluster failure logs at ERROR level with cluster ID and error message, and returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
+  it.each(PRIMARY_FAILURE_CASES)("primary cluster failure logs at WARN level with cluster ID and error message, and returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
     mockLogger.calls.length = 0;
 
     const embeddingGenerator: EmbeddingGenerator = {
@@ -424,16 +440,20 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     const auroraWriter: MultiClusterAuroraWriter = {
       upsertEmbedding: vi.fn().mockImplementation(async (opts: { registryId: string }) => {
         if (opts.registryId === "cluster-a") {
-          return err(dbError(new Error("Connection timeout on primary")));
+          return err(auroraError("statement_timeout", new Error("Connection timeout on primary"), "upsertEmbedding"));
         }
         return ok(undefined);
       }),
       findMatch: vi.fn().mockResolvedValue(ok(null)),
     };
 
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       ...makeStore(),
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: makeClassifier(),
       embeddingGenerator,
       auroraWriter,
@@ -443,7 +463,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
-      sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) },
+      sqsDispatcher,
+      signalQueue,
       draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
       calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
     });
@@ -452,7 +473,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
 
     expect(result.isErr()).toBe(true);
 
-    const errorLogs = mockLogger.calls.filter((c) => c.method === "error");
+    const errorLogs = mockLogger.calls.filter((c) => c.method === "warn");
     const auroraErrorLog = errorLogs.find((c) => c.context?.registryId === "cluster-a");
     expect(auroraErrorLog).toBeDefined();
     expect(auroraErrorLog!.context!.registryId).toBe("cluster-a");
@@ -460,7 +481,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     expect(String((auroraErrorLog!.context!.error as { cause: unknown }).cause)).toContain("Connection timeout on primary");
   });
 
-  it.each(SECONDARY_FAILURE_CASES)("non-primary cluster failure logs at ERROR level with cluster ID and error message, and returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
+  it.each(SECONDARY_FAILURE_CASES)("non-primary cluster failure logs at WARN level with cluster ID and error message, and returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
     mockLogger.calls.length = 0;
 
     const embeddingGenerator: EmbeddingGenerator = {
@@ -476,16 +497,20 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     const auroraWriter: MultiClusterAuroraWriter = {
       upsertEmbedding: vi.fn().mockImplementation(async (opts: { registryId: string }) => {
         if (opts.registryId === "cluster-b") {
-          return err(dbError(new Error("Throttled on secondary")));
+          return err(auroraError("throttled", new Error("Throttled on secondary"), "upsertEmbedding"));
         }
         return ok(undefined);
       }),
       findMatch: vi.fn().mockResolvedValue(ok(null)),
     };
 
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       ...makeStore(),
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: makeClassifier(),
       embeddingGenerator,
       auroraWriter,
@@ -495,7 +520,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
-      sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) },
+      sqsDispatcher,
+      signalQueue,
       draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
       calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
     });
@@ -504,8 +530,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
 
     expect(result.isErr()).toBe(true);
 
-    // All Aurora failures now log at ERROR level uniformly (no primary/non-primary distinction)
-    const errorLogs = mockLogger.calls.filter((c) => c.method === "error");
+    // All Aurora failures now log at WARN level uniformly (no primary/non-primary distinction)
+    const errorLogs = mockLogger.calls.filter((c) => c.method === "warn");
     const auroraErrorLog = errorLogs.find((c) => c.context?.registryId === "cluster-b");
     expect(auroraErrorLog).toBeDefined();
     expect(auroraErrorLog!.context!.registryId).toBe("cluster-b");
@@ -513,7 +539,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     expect(String((auroraErrorLog!.context!.error as { cause: unknown }).cause)).toContain("Throttled on secondary");
   });
 
-  it.each(BOTH_FAIL_CASES)("both clusters failing logs ERROR for all failures, returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
+  it.each(BOTH_FAIL_CASES)("both clusters failing logs WARN for all failures, returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
     mockLogger.calls.length = 0;
 
     const embeddingGenerator: EmbeddingGenerator = {
@@ -528,16 +554,20 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     // Both clusters fail
     const auroraWriter: MultiClusterAuroraWriter = {
       upsertEmbedding: vi.fn().mockImplementation(async (opts: { registryId: string }) => {
-        if (opts.registryId === "cluster-a") return err(dbError(new Error("Primary connection refused")));
-        if (opts.registryId === "cluster-b") return err(dbError(new Error("Secondary connection refused")));
+        if (opts.registryId === "cluster-a") return err(auroraError("connection_lost", new Error("Primary connection refused"), "upsertEmbedding"));
+        if (opts.registryId === "cluster-b") return err(auroraError("connection_lost", new Error("Secondary connection refused"), "upsertEmbedding"));
         return ok(undefined);
       }),
       findMatch: vi.fn().mockResolvedValue(ok(null)),
     };
 
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       ...makeStore(),
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: makeClassifier(),
       embeddingGenerator,
       auroraWriter,
@@ -547,7 +577,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
-      sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) },
+      sqsDispatcher,
+      signalQueue,
       draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
       calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
     });
@@ -556,8 +587,8 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
 
     expect(result.isErr()).toBe(true);
 
-    // All Aurora failures now log at ERROR level uniformly
-    const errorLogs = mockLogger.calls.filter((c) => c.method === "error");
+    // All Aurora failures now log at WARN level uniformly
+    const errorLogs = mockLogger.calls.filter((c) => c.method === "warn");
     const primaryErrorLog = errorLogs.find((c) => c.context?.registryId === "cluster-a");
     expect(primaryErrorLog).toBeDefined();
 
@@ -635,7 +666,7 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
           textBody: "Hello world",
           htmlBody: "<p>Hello world</p>",
           attachments: [],
-          headers: { "authentication-results": "spf=pass dkim=pass" },
+          headers: { "authentication-results": ["spf=pass dkim=pass"] }, headerFields: NO_EMAIL_HEADER_FIELDS,
           sentAt: "2024-01-15T09:00:00Z",
         },
         urlMapping: {},
@@ -666,6 +697,8 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -693,13 +726,13 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
       findMatch: vi.fn().mockResolvedValue(ok(null)),
     };
 
-    const sqsDispatcher: SqsDispatcher = {
-      sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))),
-    };
-
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       ...makeStore(),
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: makeClassifier(),
       embeddingGenerator,
       auroraWriter,
@@ -707,6 +740,7 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
       sqsDispatcher,
+      signalQueue,
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
@@ -719,7 +753,7 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
     expect(result.isOk()).toBe(true);
     expect(sqsDispatcher.sendMessage).toHaveBeenCalled();
 
-    const call = (sqsDispatcher.sendMessage as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    const call = vi.mocked(sqsDispatcher.sendMessage).mock.calls[0]!;
     const payload = call[0] as { signal: unknown; thread: unknown };
     expect(payload.signal).toBeDefined();
     expect(payload.thread).toBeDefined();
@@ -739,13 +773,13 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
       findMatch: vi.fn().mockResolvedValue(ok(null)),
     };
 
-    const sqsDispatcher: SqsDispatcher = {
-      sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))),
-    };
-
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       ...makeStore(),
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: makeClassifier(),
       embeddingGenerator,
       auroraWriter,
@@ -753,6 +787,7 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
       sqsDispatcher,
+      signalQueue,
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
@@ -780,9 +815,13 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
       findMatch: vi.fn().mockResolvedValue(ok(null)),
     };
 
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       ...makeStore(),
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: makeClassifier(),
       embeddingGenerator,
       auroraWriter,
@@ -792,7 +831,8 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
-      sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) },
+      sqsDispatcher,
+      signalQueue,
       draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
       calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
       // No sqsDispatcher — backward compatibility path
@@ -817,13 +857,13 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
       findMatch: vi.fn().mockResolvedValue(ok(null)),
     };
 
-    const sqsDispatcher: SqsDispatcher = {
-      sendMessage: vi.fn().mockReturnValue(Promise.resolve(err(dbError(new Error("SQS SendMessage failed"))))),
-    };
-
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(err(dbError(new Error("SQS SendMessage failed"))));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       ...makeStore(),
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: makeClassifier(),
       embeddingGenerator,
       auroraWriter,
@@ -831,6 +871,7 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
       sqsDispatcher,
+      signalQueue,
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
@@ -916,7 +957,7 @@ describe("Feature: signal-processor-retry-resilience, Property 7: Partial Aurora
           textBody: "Hello world",
           htmlBody: "<p>Hello world</p>",
           attachments: [],
-          headers: { "authentication-results": "spf=pass dkim=pass" },
+          headers: { "authentication-results": ["spf=pass dkim=pass"] }, headerFields: NO_EMAIL_HEADER_FIELDS,
           sentAt: "2024-01-15T09:00:00Z",
         },
         urlMapping: {},
@@ -947,6 +988,8 @@ describe("Feature: signal-processor-retry-resilience, Property 7: Partial Aurora
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -987,13 +1030,13 @@ describe("Feature: signal-processor-retry-resilience, Property 7: Partial Aurora
       findMatch: vi.fn().mockResolvedValue(ok(null)),
     };
 
-    const sqsDispatcher: SqsDispatcher = {
-      sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))),
-    };
-
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
       threadDb, accountDb, processingDb,
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: makeClassifier(),
       embeddingGenerator,
       auroraWriter,
@@ -1001,6 +1044,7 @@ describe("Feature: signal-processor-retry-resilience, Property 7: Partial Aurora
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
       sqsDispatcher,
+      signalQueue,
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },

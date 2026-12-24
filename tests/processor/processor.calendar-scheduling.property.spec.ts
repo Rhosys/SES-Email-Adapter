@@ -1,10 +1,13 @@
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { IForwardingService } from "../../src/forwarding/forwarding-service.js";
 import { mock } from "vitest-mock-extended";
 import type { Notifier } from "../../src/notifier/types.js";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { ok, err } from "../../src/errors.js";
 import { IncomingEmailProcessor } from "../../src/processor/incoming-email-processor.js";
-import type { ThreadMatcherPort, InboundSignalMessage, SqsDispatcher } from "../../src/processor/incoming-email-processor.js";
+import type { ThreadMatcherPort, InboundSignalMessage } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { makeSharedNewDeps, makeRuleEvaluator3 } from "./_shared-new-deps.js";
 import { makeThreadDbMock, makeAccountDbMock, makeProcessingDbMock, applyCtx } from "./_helpers.js";
@@ -91,7 +94,7 @@ function makeContentSanitizer(hasCalendarAttachment?: boolean): ContentSanitizer
         textBody: "You are invited to a meeting",
         htmlBody: "<p>You are invited</p>",
         attachments: hasCalendarAttachment ? [{ filename: "invite.ics", mimeType: "text/calendar; method=REQUEST", sizeBytes: 512, s3Key: "content/accounts/acct-cal/attachments/invite.ics" }] : [],
-        headers: { "authentication-results": "spf=pass dkim=pass" },
+        headers: { "authentication-results": ["spf=pass dkim=pass"] }, headerFields: NO_EMAIL_HEADER_FIELDS,
         sentAt: "2024-01-15T09:00:00Z",
       },
       urlMapping: {},
@@ -116,10 +119,14 @@ function makeArcMatcher(): ThreadMatcherPort {
 function makeSchedulerClientMock(): { [K in keyof SchedulerClient]: ReturnType<typeof vi.fn> } {
   return {
     createFollowupSchedule: vi.fn().mockResolvedValue(ok(undefined)),
-    createRsvpReminderSchedule: vi.fn().mockResolvedValue(ok(undefined)),
+    createCalendarReminderSchedule: vi.fn().mockResolvedValue(ok(undefined)),
     deleteFollowup: vi.fn().mockResolvedValue(ok(undefined)),
     getSchedule: vi.fn().mockResolvedValue(ok(null)),
   };
+}
+
+function dayOfReminderCalls(schedulerClient: ReturnType<typeof makeSchedulerClientMock>) {
+  return schedulerClient.createCalendarReminderSchedule.mock.calls.filter(c => c[0].purpose === "calendar_day_of_reminder");
 }
 
 function makeMessage(messageId: string): InboundSignalMessage {
@@ -131,6 +138,8 @@ function makeMessage(messageId: string): InboundSignalMessage {
     primaryRecipient: "user@example.com",
     dkimVerdict: "PASS",
     dmarcVerdict: "PASS",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
   };
 }
 
@@ -174,12 +183,15 @@ function buildProcessor(opts: {
     }),
     saveRawEmail: vi.fn().mockResolvedValue(undefined),
     createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }),
-    saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined),
   };
 
   const accountDb = makeAccountDbMock(TEST_ACCOUNT_ID);
   applyCtx(accountDb, DEFAULT_CTX);
 
+  const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+  const signalQueue = new SignalQueue(mockLogger);
+  vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+  vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
   return new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...makeSharedNewDeps(),
     threadDb: threadDb ?? makeThreadDbMock(),
     accountDb,
@@ -202,7 +214,8 @@ function buildProcessor(opts: {
     notifier: mock<Notifier>(),
     forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
     replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
-    sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) },
+    sqsDispatcher,
+    signalQueue,
     draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
     calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
     schedulerClient: schedulerClient as unknown as SchedulerClient,
@@ -240,13 +253,11 @@ describe("Feature: signal-followup-scheduler, Calendar scheduling integration", 
 
       await processor.processInbound(makeMessage("msg-cal-future"), 1);
 
-      // A REQUEST invite schedules a day-of reminder (createFollowupSchedule) and an RSVP reminder
-      // (createRsvpReminderSchedule) — one call each, on separate methods.
-      expect(schedulerClient.createFollowupSchedule).toHaveBeenCalledOnce();
-      expect(schedulerClient.createRsvpReminderSchedule).toHaveBeenCalledOnce();
-      const call = schedulerClient.createFollowupSchedule.mock.calls[0]![0];
+      // A REQUEST invite schedules a day-of reminder and an RSVP reminder — one each.
+      expect(schedulerClient.createCalendarReminderSchedule.mock.calls.map(c => c[0].purpose).sort()).toEqual(["calendar_day_of_reminder", "rsvp_reminder"]);
+      expect(schedulerClient.createFollowupSchedule).not.toHaveBeenCalled();
+      const call = dayOfReminderCalls(schedulerClient)[0]![0];
       expect(call.accountId).toBe(TEST_ACCOUNT_ID);
-      expect(call.suffix).toBe("calendar.20250715");
       // Fire time should be 08:00 UTC on the event day
       expect(call.fireAt).toBe("2025-07-15T08:00:00.000Z");
     });
@@ -272,8 +283,7 @@ describe("Feature: signal-followup-scheduler, Calendar scheduling integration", 
 
       await processor.processInbound(makeMessage("msg-cal-past"), 1);
 
-      expect(schedulerClient.createFollowupSchedule).not.toHaveBeenCalled();
-      expect(schedulerClient.createRsvpReminderSchedule).not.toHaveBeenCalled();
+      expect(schedulerClient.createCalendarReminderSchedule).not.toHaveBeenCalled();
     });
   });
 
@@ -355,16 +365,16 @@ describe("Feature: signal-followup-scheduler, Property 4: Calendar schedule fire
   // Boundary dates: early morning (before 08:00), exactly 08:00, after 08:00,
   // near midnight, different months, leap year, year boundary
   const FUTURE_EVENT_CASES = [
-    { label: "event at 09:00 same day (after 08:00)", now: "2025-03-10T06:00:00Z", startTime: "20250310T090000Z", expectedFireAt: "2025-03-10T08:00:00.000Z", expectedSuffix: "calendar.20250310" },
-    { label: "event next day early morning", now: "2025-03-10T20:00:00Z", startTime: "20250311T070000Z", expectedFireAt: "2025-03-11T08:00:00.000Z", expectedSuffix: "calendar.20250311" },
-    { label: "event one week ahead", now: "2025-01-01T12:00:00Z", startTime: "20250108T150000Z", expectedFireAt: "2025-01-08T08:00:00.000Z", expectedSuffix: "calendar.20250108" },
-    { label: "event on leap day (Feb 29)", now: "2024-02-01T12:00:00Z", startTime: "20240229T100000Z", expectedFireAt: "2024-02-29T08:00:00.000Z", expectedSuffix: "calendar.20240229" },
-    { label: "event at year boundary (Jan 1)", now: "2024-12-15T12:00:00Z", startTime: "20250101T120000Z", expectedFireAt: "2025-01-01T08:00:00.000Z", expectedSuffix: "calendar.20250101" },
-    { label: "event at 23:59 (near midnight)", now: "2025-06-01T08:00:00Z", startTime: "20250615T235900Z", expectedFireAt: "2025-06-15T08:00:00.000Z", expectedSuffix: "calendar.20250615" },
-    { label: "event months away", now: "2025-01-15T09:00:00Z", startTime: "20250815T140000Z", expectedFireAt: "2025-08-15T08:00:00.000Z", expectedSuffix: "calendar.20250815" },
+    { label: "event at 09:00 same day (after 08:00)", now: "2025-03-10T06:00:00Z", startTime: "20250310T090000Z", expectedFireAt: "2025-03-10T08:00:00.000Z" },
+    { label: "event next day early morning", now: "2025-03-10T20:00:00Z", startTime: "20250311T070000Z", expectedFireAt: "2025-03-11T08:00:00.000Z" },
+    { label: "event one week ahead", now: "2025-01-01T12:00:00Z", startTime: "20250108T150000Z", expectedFireAt: "2025-01-08T08:00:00.000Z" },
+    { label: "event on leap day (Feb 29)", now: "2024-02-01T12:00:00Z", startTime: "20240229T100000Z", expectedFireAt: "2024-02-29T08:00:00.000Z" },
+    { label: "event at year boundary (Jan 1)", now: "2024-12-15T12:00:00Z", startTime: "20250101T120000Z", expectedFireAt: "2025-01-01T08:00:00.000Z" },
+    { label: "event at 23:59 (near midnight)", now: "2025-06-01T08:00:00Z", startTime: "20250615T235900Z", expectedFireAt: "2025-06-15T08:00:00.000Z" },
+    { label: "event months away", now: "2025-01-15T09:00:00Z", startTime: "20250815T140000Z", expectedFireAt: "2025-08-15T08:00:00.000Z" },
   ];
 
-  it.each(FUTURE_EVENT_CASES)("future event: $label → fire time = 08:00 on event day", async ({ now, startTime, expectedFireAt, expectedSuffix }) => {
+  it.each(FUTURE_EVENT_CASES)("future event: $label → fire time = 08:00 on event day", async ({ now, startTime, expectedFireAt }) => {
     vi.setSystemTime(new Date(now));
 
     const icsContent = makeIcsContent(startTime);
@@ -383,10 +393,8 @@ describe("Feature: signal-followup-scheduler, Property 4: Calendar schedule fire
 
     await processor.processInbound(makeMessage(`msg-prop4-${startTime}`), 1);
 
-    expect(schedulerClient.createFollowupSchedule).toHaveBeenCalled();
-    const call = schedulerClient.createFollowupSchedule.mock.calls[0]![0];
+    const call = dayOfReminderCalls(schedulerClient)[0]![0];
     expect(call.fireAt).toBe(expectedFireAt);
-    expect(call.suffix).toBe(expectedSuffix);
   });
 
   const PAST_EVENT_CASES = [
@@ -415,8 +423,7 @@ describe("Feature: signal-followup-scheduler, Property 4: Calendar schedule fire
 
     await processor.processInbound(makeMessage(`msg-prop4-past-${startTime}`), 1);
 
-    expect(schedulerClient.createFollowupSchedule).not.toHaveBeenCalled();
-    expect(schedulerClient.createRsvpReminderSchedule).not.toHaveBeenCalled();
+    expect(schedulerClient.createCalendarReminderSchedule).not.toHaveBeenCalled();
   });
 });
 
@@ -473,8 +480,7 @@ describe("Feature: signal-followup-scheduler, Property 5: Fire time floor — ne
 
     await processor.processInbound(makeMessage(`msg-prop5-safe-${startTime}`), 1);
 
-    expect(schedulerClient.createFollowupSchedule).toHaveBeenCalled();
-    const call = schedulerClient.createFollowupSchedule.mock.calls[0]![0];
+    const call = dayOfReminderCalls(schedulerClient)[0]![0];
     expect(call.fireAt).toBe(expectedFireAt);
     // Verify fire time is >= now
     expect(new Date(call.fireAt).getTime()).toBeGreaterThanOrEqual(new Date(now).getTime());
@@ -509,8 +515,8 @@ describe("Feature: signal-followup-scheduler, Property 5: Fire time floor — ne
 
     // Day-of schedule IS created — the implementation relies on EventBridge to fire immediately.
     // A same-day event is within 24h, so no RSVP reminder is scheduled.
-    expect(schedulerClient.createFollowupSchedule).toHaveBeenCalledOnce();
-    const call = schedulerClient.createFollowupSchedule.mock.calls[0]![0];
+    expect(dayOfReminderCalls(schedulerClient)).toHaveLength(1);
+    const call = dayOfReminderCalls(schedulerClient)[0]![0];
     expect(call.fireAt).toBe(expectedFireAt);
   });
 
@@ -539,7 +545,6 @@ describe("Feature: signal-followup-scheduler, Property 5: Fire time floor — ne
 
     await processor.processInbound(makeMessage(`msg-prop5-past-${startTime}`), 1);
 
-    expect(schedulerClient.createFollowupSchedule).not.toHaveBeenCalled();
-    expect(schedulerClient.createRsvpReminderSchedule).not.toHaveBeenCalled();
+    expect(schedulerClient.createCalendarReminderSchedule).not.toHaveBeenCalled();
   });
 });

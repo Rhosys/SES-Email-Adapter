@@ -26,7 +26,7 @@ export function createMockLogger(): MockLogger {
     info(msg, ctx) {
       calls.push({ method: "info", message: msg, ...(ctx !== undefined ? { context: ctx } : {}) });
     },
-    track(msg, ctx) {
+    reportToDevTeam(msg, ctx) {
       calls.push({ method: "track", message: msg, ...(ctx !== undefined ? { context: ctx } : {}) });
     },
     warn(msg, ctx) {

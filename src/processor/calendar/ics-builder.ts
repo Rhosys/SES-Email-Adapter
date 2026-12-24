@@ -1,5 +1,8 @@
 import ICAL from "ical.js";
-import type { CalendarAttendee, CalendarEventData } from "../../types/calendar.js";
+import type { CalendarMeetingData, IcalLine, IcalTime } from "../../types/calendar.js";
+import { BUILD_VERSION, PRODUCT_NAME } from "../../constants.js";
+import { applyOtherXParameters, buildVtimezone, writeOriginalVcalendar, writeOriginalVevent } from "./ics-original-values.js";
+import { attendeesForUser } from "./calendar-attendees.js";
 
 /**
  * Parse an ISO 8601 date-time string into an ICAL.Time in UTC.
@@ -11,41 +14,34 @@ function isoToIcalTime(iso: string): InstanceType<typeof ICAL.Time> {
 }
 
 /**
- * Construct a forwarding `.ics` with proxy UID, proxy ORGANIZER, and the user's
- * calendarForwardingAddress as the sole ATTENDEE.
+ * Rewrite the organizer's invite for the user's calendar. It is a redirect, not a mask: everything
+ * is forwarded as the organizer sent it except the UID and the ORGANIZER address (so every reply
+ * comes back to us) and the user's ATTENDEE address (`aliasAddress` → `attendeeAddress`).
  *
- * Construction rules:
- * - UID: proxyUid
- * - ORGANIZER: proxyOrganizer with CN from organizerCn
- * - ATTENDEE: mailto:{attendeeAddress}; for an invite/update, the alias's PARTSTAT and RSVP from
- *   the source invite (RSVP=FALSE when the alias is not listed); for a METHOD:CANCEL listed
- *   without RSVP solicitation
  * - STATUS: forced to CANCELLED for a METHOD:CANCEL; otherwise passed through from source
- * - Preserves: SEQUENCE, DTSTART, DTEND, SUMMARY, LOCATION, DESCRIPTION, METHOD
+ * - Attendees: `attendeesForUser`, the same list the card shows
  * - Strips: all VALARM components (none are added)
  */
 export function buildForwardIcs(opts: {
-  calendarData: CalendarEventData;
+  calendarData: CalendarMeetingData;
   proxyUid: string;
   proxyOrganizer: string;
   organizerCn: string;
+  aliasAddress: string;
   attendeeAddress: string;
-  /** The source invite's ATTENDEE entry for the alias, if listed — passed through to the forward. */
-  aliasAttendee?: CalendarAttendee | undefined;
 }): string {
-  const { calendarData, proxyUid, proxyOrganizer, organizerCn, attendeeAddress, aliasAttendee } = opts;
+  const { calendarData, proxyUid, proxyOrganizer, organizerCn, aliasAddress, attendeeAddress } = opts;
 
   // A METHOD:CANCEL forward must unambiguously remove the event from the target calendar.
-  // Luma (and others) send CANCEL without a STATUS property and with the attendee still
-  // PARTSTAT=ACCEPTED — so we cannot rely on the source. Force STATUS:CANCELLED and drop
-  // the RSVP-solicitation framing, otherwise the forward reads as "please respond" for an
-  // event that no longer exists.
+  // Luma (and others) send CANCEL without a STATUS property, so we cannot rely on the source.
   const isCancel = calendarData.method === "CANCEL";
 
   const cal = new ICAL.Component("vcalendar");
   cal.addPropertyWithValue("version", "2.0");
-  cal.addPropertyWithValue("prodid", "-//Numaeel//Calendar Proxy//EN");
+  cal.addPropertyWithValue("prodid", `-//${PRODUCT_NAME}//Calendar Proxy ${BUILD_VERSION.releaseDate}//EN`);
   cal.addPropertyWithValue("method", calendarData.method);
+  writeOriginalVcalendar(cal, calendarData.original.vcalendar);
+  for (const timezone of calendarData.original.vtimezones) cal.addSubcomponent(buildVtimezone(timezone));
 
   const vevent = new ICAL.Component("vevent");
 
@@ -55,17 +51,22 @@ export function buildForwardIcs(opts: {
   // SEQUENCE
   vevent.addPropertyWithValue("sequence", calendarData.sequence);
 
-  // DTSTART
-  const dtstart = new ICAL.Property("dtstart");
-  dtstart.setValue(isoToIcalTime(calendarData.startTime));
-  vevent.addProperty(dtstart);
-
-  // DTEND (optional)
-  if (calendarData.endTime !== undefined) {
+  const original = calendarData.original.vevent;
+  // A CANCEL may omit DTSTART (RFC 5546 allows it once METHOD is set); the UTC times still name the meeting.
+  if (original.dtstart === undefined) {
+    const dtstart = new ICAL.Property("dtstart");
+    dtstart.setValue(isoToIcalTime(calendarData.startTime));
+    vevent.addProperty(dtstart);
+  }
+  if (original.dtend === undefined && original.duration === undefined && calendarData.endTime !== undefined) {
     const dtend = new ICAL.Property("dtend");
     dtend.setValue(isoToIcalTime(calendarData.endTime));
     vevent.addProperty(dtend);
   }
+  writeOriginalVevent(vevent, original);
+
+  // URL — the sanitized value, never the organizer's raw one.
+  if (calendarData.url) vevent.addPropertyWithValue("url", calendarData.url);
 
   // SUMMARY
   vevent.addPropertyWithValue("summary", calendarData.title);
@@ -92,24 +93,22 @@ export function buildForwardIcs(opts: {
   dtstamp.setValue(ICAL.Time.fromJSDate(new Date(), true));
   vevent.addProperty(dtstamp);
 
-  // ORGANIZER with CN
-  const organizer = new ICAL.Property("organizer");
-  organizer.setValue(proxyOrganizer);
-  organizer.setParameter("cn", organizerCn);
-  vevent.addProperty(organizer);
+  // ORGANIZER as sent with only the address replaced: the user's calendar replies to the proxy, never the organizer.
+  vevent.addProperty(new ICAL.Property(["organizer", { ...calendarData.organizerParameters, cn: organizerCn }, "cal-address", proxyOrganizer] as never));
 
-  // ATTENDEE — the forwarding target stands in for the alias, carrying the alias's own entry from
-  // the source invite: its PARTSTAT, and RSVP=TRUE only if the organizer asked the alias to
-  // respond. An invite that does not list the alias (a notification) solicits no response, so the
-  // calendar shows no RSVP controls. A cancel never solicits an RSVP.
-  const attendee = new ICAL.Property("attendee");
-  attendee.setValue(`mailto:${attendeeAddress}`);
-  if (!isCancel) {
-    if (aliasAttendee?.partstat) attendee.setParameter("partstat", aliasAttendee.partstat);
-    attendee.setParameter("rsvp", aliasAttendee?.rsvp === true ? "TRUE" : "FALSE");
+  // ATTENDEE lines as sent; the user's line carries the forwarding address so their calendar shows the accept/decline controls.
+  for (const attendee of attendeesForUser(calendarData.attendees, aliasAddress, calendarData.method)) {
+    const isUser = attendee.address.toLowerCase() === aliasAddress.toLowerCase();
+    const parameters = {
+      ...attendee.otherParameters,
+      ...(attendee.cn !== undefined ? { cn: attendee.cn } : {}),
+      ...(attendee.partstat !== undefined ? { partstat: attendee.partstat } : {}),
+      ...(attendee.role !== undefined ? { role: attendee.role } : {}),
+    };
+    vevent.addProperty(new ICAL.Property(["attendee", parameters, "cal-address", `mailto:${isUser ? attendeeAddress : attendee.address}`] as never));
   }
-  vevent.addProperty(attendee);
 
+  applyOtherXParameters(vevent, calendarData.original.vevent.otherXParameters);
   cal.addSubcomponent(vevent);
 
   return cal.toString();
@@ -127,22 +126,25 @@ export function buildForwardIcs(opts: {
  */
 export function buildReplyIcs(opts: {
   veventUid: string;
+  recurrenceId?: IcalLine<IcalTime>;
   sequence: number;
   attendeeAddress: string;
   decision: "ACCEPTED" | "DECLINED" | "TENTATIVE";
   organizerAddress: string;
 }): string {
-  const { veventUid, sequence, attendeeAddress, decision, organizerAddress } = opts;
+  const { veventUid, recurrenceId, sequence, attendeeAddress, decision, organizerAddress } = opts;
 
   const cal = new ICAL.Component("vcalendar");
   cal.addPropertyWithValue("version", "2.0");
-  cal.addPropertyWithValue("prodid", "-//Numaeel//Calendar Proxy//EN");
+  cal.addPropertyWithValue("prodid", `-//${PRODUCT_NAME}//Calendar Proxy ${BUILD_VERSION.releaseDate}//EN`);
   cal.addPropertyWithValue("method", "REPLY");
 
   const vevent = new ICAL.Component("vevent");
 
   // UID — original VEVENT UID, not proxy
   vevent.addPropertyWithValue("uid", veventUid);
+
+  if (recurrenceId !== undefined) writeOriginalVevent(vevent, { recurrenceId });
 
   // SEQUENCE
   vevent.addPropertyWithValue("sequence", sequence);

@@ -65,7 +65,7 @@ vi.mock("../src/processor/incoming-email-processor.js", () => ({
 }));
 
 vi.mock("../src/processor/sqs-dispatcher.js", () => ({
-  SqsDispatcherImpl: vi.fn().mockImplementation(() => ({})),
+  SqsDispatcher: vi.fn().mockImplementation(() => ({})),
 }));
 
 vi.mock("../src/processor/mime.js", () => ({
@@ -168,7 +168,7 @@ const mockLogger = {
   getInvocationId: vi.fn().mockReturnValue("test-invocation-id"),
   trackPoint: vi.fn(),
   info: vi.fn(),
-  track: vi.fn(),
+  reportToDevTeam: vi.fn(),
   warn: vi.fn(),
   error: vi.fn(),
   critical: vi.fn(),

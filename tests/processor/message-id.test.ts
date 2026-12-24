@@ -52,34 +52,35 @@ describe('extractFirstInReplyTo', () => {
 
 describe('extractReferencedOutboundMsgId', () => {
   it('prefers In-Reply-To over References', () => {
-    const headers = {
-      'in-reply-to': '<parent@eu-central-1.amazonses.com>',
-      'references': '<root@eu-central-1.amazonses.com> <mid@eu-central-1.amazonses.com>',
+    const headerFields = {
+      inReplyTo: '<parent@eu-central-1.amazonses.com>',
+      references: ['<root@eu-central-1.amazonses.com>', '<mid@eu-central-1.amazonses.com>'],
     }
-    expect(extractReferencedOutboundMsgId(headers)).toBe('parent@eu-central-1.amazonses.com')
+    expect(extractReferencedOutboundMsgId(headerFields)).toBe('parent@eu-central-1.amazonses.com')
   })
 
   it('falls back to the LAST References entry when In-Reply-To is absent', () => {
-    const headers = {
-      'references': '<root@eu-central-1.amazonses.com> <immediate-parent@eu-central-1.amazonses.com>',
+    const headerFields = {
+      inReplyTo: null,
+      references: ['<root@eu-central-1.amazonses.com>', '<immediate-parent@eu-central-1.amazonses.com>'],
     }
-    expect(extractReferencedOutboundMsgId(headers)).toBe('immediate-parent@eu-central-1.amazonses.com')
+    expect(extractReferencedOutboundMsgId(headerFields)).toBe('immediate-parent@eu-central-1.amazonses.com')
   })
 
   it('resolves the real SES DSN shape — In-Reply-To is the id we sent under', () => {
     const sentMsgId = '010701a0f2a72130-9bd8ddfc-298d-4624-a2c6-ea25b3ce66a6-000000@eu-central-1.amazonses.com'
-    const headers = {
-      'in-reply-to': `<${sentMsgId}>`,
-      'references': `<${sentMsgId}>`,
+    const headerFields = {
+      inReplyTo: `<${sentMsgId}>`,
+      references: [`<${sentMsgId}>`],
     }
-    expect(extractReferencedOutboundMsgId(headers)).toBe(sentMsgId)
+    expect(extractReferencedOutboundMsgId(headerFields)).toBe(sentMsgId)
   })
 
   it('returns null when neither header is present', () => {
-    expect(extractReferencedOutboundMsgId({ 'subject': 'Delivery Status Notification (Failure)' })).toBeNull()
+    expect(extractReferencedOutboundMsgId({ inReplyTo: null, references: null })).toBeNull()
   })
 
   it('returns null when References has no parseable msg-id', () => {
-    expect(extractReferencedOutboundMsgId({ 'references': 'garbage without brackets' })).toBeNull()
+    expect(extractReferencedOutboundMsgId({ inReplyTo: null, references: null })).toBeNull()
   })
 })

@@ -4,6 +4,7 @@ import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import type { RuleAnnotationStore } from "../../src/processor/rule-evaluator.js";
 import type { UserCodeExecutorClient } from "../../src/processor/user-code-client.js";
 import { userCodeError } from "../../src/processor/user-code-client.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Rule, Signal, Thread, InboundEmailSignalData } from "../../src/types/index.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
 
@@ -29,7 +30,8 @@ function makeSignal(overrides: Partial<Omit<Signal, "data">> & { data?: Partial<
       subject: "Test email",
       htmlBody: "<p>Hello world</p>",
       attachments: [],
-      headers: { "x-custom": "value" },
+      headers: { "x-custom": ["value"] },
+      ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "user@example.com",
       workflow: "conversation",
       workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false },
@@ -253,7 +255,7 @@ describe("JsonLogicRuleEvaluator — JS condition path", () => {
  * Validates: Requirements 4.1, 4.2, 4.4
  */
 describe("JS rule context — Property 2: context preparation produces exactly the specified fields", () => {
-  const EXPECTED_SIGNAL_KEYS = ["id", "from", "subject", "summary", "body", "workflow", "recipientAddress", "workflowData", "hasCalendarInvite"];
+  const EXPECTED_SIGNAL_KEYS = ["id", "from", "subject", "summary", "body", "workflow", "recipientAddress", "workflowData", "hasCalendarInvite", "labels"];
   const EXPECTED_THREAD_KEYS = ["id", "labels", "urgency", "summary", "workflow", "status"];
 
   it("executionContext.signal has exactly the specified fields — sensitive fields excluded", async () => {
@@ -264,7 +266,7 @@ describe("JS rule context — Property 2: context preparation produces exactly t
       data: {
         s3Key: "emails/msg.eml",
         embeddings: { "model-v1": [0.1, 0.2] },
-        headers: { "x-custom": "value" },
+        headers: { "x-custom": ["value"] },
       },
     });
     const thread = makeThread({ labels: ["important", "billing"], urgency: "high" });
@@ -284,6 +286,7 @@ describe("JS rule context — Property 2: context preparation produces exactly t
       recipientAddress: signal.data.recipientAddress,
       workflowData: (signal.data as InboundEmailSignalData).workflowData,
       hasCalendarInvite: (signal.data.attachments ?? []).some((a) => a.mimeType.startsWith("text/calendar") || a.filename.toLowerCase().endsWith(".ics")),
+      labels: signal.labels,
     });
     // Sensitive fields must not leak
     expect(ctx.signal).not.toHaveProperty("s3Key");
@@ -292,6 +295,31 @@ describe("JS rule context — Property 2: context preparation produces exactly t
     expect(ctx.signal).not.toHaveProperty("accountId");
     expect(ctx.signal).not.toHaveProperty("textBody");
     expect(ctx.signal).not.toHaveProperty("attachments");
+  });
+
+  it("executionContext.signal carries the email's unsubscribe info when it has one", async () => {
+    const mockExecutor = { invoke: vi.fn().mockResolvedValue(ok({ value: false })), validateAst: vi.fn(), validateAstBatch: vi.fn() };
+    const evaluator = new JsonLogicRuleEvaluator(createMockLogger(), mockExecutor, { annotateRuleError: vi.fn().mockResolvedValue(ok(undefined)) });
+    const unsubscribe = { type: "server" as const, url: "https://list.example/u" };
+    const signal = makeSignal({ data: { unsubscribe } });
+    const rule: Rule = { id: "r-1", accountId: "acc-1", name: "test", condition: "return false", conditionType: "js", actions: [], status: "enabled", priorityOrder: 1, createdAt: "", updatedAt: "" };
+
+    await evaluator.evaluate(rule, { signal, thread: makeThread({}), isMatchedThread: false });
+
+    expect(mockExecutor.invoke.mock.calls[0]![0].executionContext.signal.unsubscribe).toEqual(unsubscribe);
+  });
+
+  it.each([
+    { label: "matches an email that has unsubscribe info", unsubscribe: { type: "website" as const, url: "https://list.example/u" }, matched: true },
+    { label: "does not match an email without unsubscribe info", unsubscribe: undefined, matched: false },
+  ])("a JSON-logic rule on signal.unsubscribe $label", async ({ unsubscribe, matched }) => {
+    const evaluator = new JsonLogicRuleEvaluator(createMockLogger(), { invoke: vi.fn(), validateAst: vi.fn(), validateAstBatch: vi.fn() }, { annotateRuleError: vi.fn().mockResolvedValue(ok(undefined)) });
+    const signal = makeSignal({ data: unsubscribe ? { unsubscribe } : {} });
+    const rule: Rule = { id: "r-1", accountId: "acc-1", name: "test", condition: '{"!!":{"var":"signal.unsubscribe"}}', conditionType: "json_logic", actions: [], status: "enabled", priorityOrder: 1, createdAt: "", updatedAt: "" };
+
+    const result = await evaluator.evaluate(rule, { signal, thread: makeThread({}), isMatchedThread: false });
+
+    expect(result.matched).toBe(matched);
   });
 
   it("executionContext.thread has exactly {id, labels, urgency, summary, workflow, status}", async () => {

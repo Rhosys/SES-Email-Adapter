@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ok, err, type Result } from "neverthrow";
 import { HealthcheckValidator, type HealthcheckValidatorDeps } from "../../src/jobs/healthcheck-validator.js";
-import { dbError, type DbError } from "../../src/errors.js";
+import { auroraError, auroraSchemaMismatchError, type AuroraQueryError } from "../../src/errors.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
 import { checkDomain } from "../../src/dns/dns-checker.js";
 
@@ -47,7 +47,7 @@ function makeDeps(overrides: {
   threads?: ReturnType<typeof makeThread>[];
   listErr?: boolean;
   hasEmbedding?: boolean;
-  hasEmbeddingResult?: Result<boolean, DbError>;
+  hasEmbeddingResult?: Result<boolean, AuroraQueryError>;
   ses?: { verified?: boolean; dkimEnabled?: boolean; accountSendingEnabled?: boolean };
   logger?: MockLogger;
 } = {}): { deps: HealthcheckValidatorDeps; logger: MockLogger } {
@@ -122,7 +122,7 @@ describe("HealthcheckValidator", () => {
   it("reports a schema-mismatch detail (not a vague miss) when the embedding write hit a missing column", async () => {
     const { deps, logger } = makeDeps({
       threads: [makeThread()],
-      hasEmbeddingResult: err(dbError(new Error('column "signal_id" of relation "thread_embeddings" does not exist'))),
+      hasEmbeddingResult: err(auroraSchemaMismatchError(new Error('column "signal_id" of relation "thread_embeddings" does not exist'), "hasEmbedding")),
     });
     const result = await new HealthcheckValidator(deps).validate("2026-07-08");
 
@@ -135,6 +135,18 @@ describe("HealthcheckValidator", () => {
     );
     expect(schemaLog).toBeDefined();
     expect(schemaLog!.message).toContain("schema mismatch");
+  });
+
+  it("logs an embedding check error (not a schema mismatch) when Aurora fails for another reason", async () => {
+    const { deps, logger } = makeDeps({
+      threads: [makeThread()],
+      hasEmbeddingResult: err(auroraError("statement_timeout", new Error("statement timeout"), "hasEmbedding")),
+    });
+    const result = await new HealthcheckValidator(deps).validate("2026-07-08");
+    expect(checkById(result.checks, "embedding-indexed").status).toBe("fail");
+    const codes = logger.calls.map(c => c.context?.["code"]);
+    expect(codes).toContain("healthcheck.embedding_check_error");
+    expect(codes).not.toContain("healthcheck.embedding_check_schema_mismatch");
   });
 
   it("marks workflow-classified as failing when the thread is not the healthcheck workflow", async () => {

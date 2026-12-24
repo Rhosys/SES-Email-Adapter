@@ -277,6 +277,15 @@ describe("coerceWorkflowData", () => {
       }));
     });
 
+    it("reports the email subject and sibling fields, so the cause is readable from the log alone", () => {
+      const data: Record<string, unknown> = { workflow: "job", jobType: "job_posting", applicationStatus: "open" };
+      coerceWorkflowData(data, "job", logger, { ...ctx, workflow: "job", subject: "Senior Engineer at Acme" }, receivedAt);
+      expect(logger.calls).toContainEqual(expect.objectContaining({
+        message: "Classifier returned invalid enum value [open] for [job.applicationStatus] — nullified.",
+        context: expect.objectContaining({ subject: "Senior Engineer at Acme", workflowData: data }),
+      }));
+    });
+
     it("nullifies non-string enum value", () => {
       const data: Record<string, unknown> = { workflow: "payments", paymentType: 42, vendor: "Fake" };
       const result = coerceWorkflowData(data, "payments", logger, ctx, receivedAt);

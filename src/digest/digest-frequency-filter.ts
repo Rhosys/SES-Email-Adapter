@@ -1,4 +1,5 @@
 import { DateTime } from "luxon"
+import { PRODUCT_NAME } from "../constants.js"
 
 export type DigestFrequency = "daily" | "weekly" | "monthly"
 
@@ -16,10 +17,10 @@ export function shouldDispatchDigest(frequency: DigestFrequency, date: DateTime)
 export function buildDigestSubject(frequency: DigestFrequency, date: DateTime): string {
   switch (frequency) {
     case "daily":
-      return `Daily Numaeel Digest for ${date.weekdayLong}`
+      return `Daily ${PRODUCT_NAME} Digest for ${date.weekdayLong}`
     case "weekly":
-      return `Weekly Numaeel Digest for Week ${date.weekNumber}`
+      return `Weekly ${PRODUCT_NAME} Digest for Week ${date.weekNumber}`
     case "monthly":
-      return `Monthly Numaeel Digest for ${date.monthLong}`
+      return `Monthly ${PRODUCT_NAME} Digest for ${date.monthLong}`
   }
 }

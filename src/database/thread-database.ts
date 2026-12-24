@@ -6,7 +6,11 @@ import type { DbError, Result, ThreadIdCollisionError } from "../errors.js";
 import type { Logger } from "../logger.js";
 import type { ListThreadsParams } from "../api/app.js";
 import type { Thread, Signal, AnySignal, OutboundEmailSignalData, Page, PageParams, ThreadStatus, ThreadUrgency, Workflow } from "../types/index.js";
-import type { CalendarEventData, CalendarRsvpResponse } from "../types/calendar.js";
+import type { CalendarEventData, CalendarMeetingData, CalendarRsvpData, CalendarRsvpResponse } from "../types/calendar.js";
+import { isCalendarMeetingSignal, isCalendarRsvpSignal } from "../types/calendar.js";
+import { NO_EMAIL_HEADER_FIELDS, isEmailSignal, isInboundEmailSignalData } from "../types/index.js";
+import { calendarEventSortKey, rsvpSortKey } from "../processor/calendar/signal-lookup.js";
+import { generateId } from "../utils/id.js";
 import { retentionTtl } from "../retention.js";
 import { buildSignalGsi3pk } from "../processor/message-id.js";
 
@@ -103,6 +107,12 @@ function hydrateThreadObject(record: Omit<Thread, "threadId"> & { threadId?: str
 
 // Threads with a stale/placeholder lastSignalAt (e.g. never-updated legacy records) don't
 // represent real activity — excluded from every read path that returns threads to a caller.
+function signalSortKey(signal: AnySignal): string {
+  if (isCalendarRsvpSignal(signal)) return rsvpSortKey(signal.data);
+  if (isCalendarMeetingSignal(signal)) return calendarEventSortKey(signal.data);
+  return ITEM_SK;
+}
+
 function signalItem(signal: AnySignal): Record<string, unknown> {
   let gsi1pk: string;
   if (signal.threadId) {
@@ -119,7 +129,7 @@ function signalItem(signal: AnySignal): Record<string, unknown> {
   return {
     ...signal,
     pk: sigPk(signal.accountId, signal.signalLookupId),
-    sk: ITEM_SK,
+    sk: signalSortKey(signal),
     gsi1pk,
     gsi1sk: signal.id,
     ttl, // authoritative — undefined omits the attribute (DynamoDB drops undefined values)
@@ -135,9 +145,18 @@ function hasRecentSignal(thread: Thread): boolean {
 // hydrateSignal — defaults fields that may be absent on legacy DDB items
 // ---------------------------------------------------------------------------
 
-function hydrateSignal<T extends { labels?: unknown }>(item: T): T {
-  if (!item.labels) { return { ...item, labels: [] }; }
-  return item;
+/**
+ * Rows written before `threadId` was always set omit the attribute; they read as `threadId: null`.
+ * Email signals stored before every header occurrence was kept hold one string per header and no
+ * header fields; those read as one-item lists and null header fields.
+ */
+function hydrateSignal<T extends AnySignal>(item: T): T {
+  const signal = { ...item, labels: item.labels ?? [], threadId: item.threadId ?? null };
+  if (!isEmailSignal(signal)) return signal;
+  const storedHeaders: Record<string, string | string[]> = signal.data.headers ?? {};
+  const headers = Object.fromEntries(Object.entries(storedHeaders).map(([name, value]) => [name, typeof value === "string" ? [value] : value]));
+  const data = isInboundEmailSignalData(signal.data) ? { ...NO_EMAIL_HEADER_FIELDS, ...signal.data, headers } : { ...signal.data, headers };
+  return { ...signal, data } as T;
 }
 
 // ---------------------------------------------------------------------------
@@ -244,69 +263,119 @@ export class ThreadDatabase {
   }
 
   /**
-   * Save a calendar_event snapshot, keeping the account's RSVP. Every invite/update/cancel for an
-   * event shares one row (signalLookupId is stable per event), so a plain put would erase an RSVP
-   * recorded against an earlier snapshot. The carried RSVP is guarded by a condition so an RSVP
-   * written between the read and the put is re-read rather than lost.
+   * Store one calendar event signal in its meeting's partition. Two messages with the same SEQUENCE
+   * and METHOD share an item, and the one with the later DTSTAMP is kept (RFC 5546 §2.1.5); a
+   * message without a DTSTAMP never replaces a stored one, so a redelivery writes nothing.
    */
-  async saveCalendarEventSignal(signal: Signal<CalendarEventData>): Promise<Result<void, DbError>> {
-    const key = { pk: sigPk(signal.accountId, signal.signalLookupId), sk: ITEM_SK };
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const existing = await dynamo.send(new GetCommand({ TableName: SIGNALS_TABLE, Key: key }));
-        const prior = (existing.Item?.["data"] as { rsvpResponse?: CalendarRsvpResponse } | undefined)?.rsvpResponse;
-        const { rsvpResponse: _ignored, ...data } = signal.data;
-        await dynamo.send(new PutCommand({
-          TableName: SIGNALS_TABLE,
-          Item: signalItem({ ...signal, data: { ...data, ...(prior ? { rsvpResponse: prior } : {}) } }),
-          ...(prior
-            ? { ConditionExpression: "#data.rsvpResponse.respondedAt = :at", ExpressionAttributeValues: { ":at": prior.respondedAt } }
-            : { ConditionExpression: "attribute_not_exists(#data.rsvpResponse)" }),
-          ExpressionAttributeNames: { "#data": "data" },
-        }));
-        return ok(undefined);
-      } catch (e) {
-        if (e instanceof Error && e.name === "ConditionalCheckFailedException") continue;
-        return err(dbError(e));
-      }
+  async saveCalendarEventSignal(signal: Signal<CalendarMeetingData>): Promise<Result<void, DbError>> {
+    const dtstamp = signal.data.dtstamp;
+    try {
+      await dynamo.send(new PutCommand({
+        TableName: SIGNALS_TABLE,
+        Item: signalItem(signal),
+        ...(dtstamp
+          ? {
+            ConditionExpression: "attribute_not_exists(pk) OR attribute_not_exists(#data.dtstamp) OR #data.dtstamp < :dtstamp",
+            ExpressionAttributeNames: { "#data": "data" },
+            ExpressionAttributeValues: { ":dtstamp": dtstamp },
+          }
+          : { ConditionExpression: "attribute_not_exists(pk)" }),
+      }));
+      return ok(undefined);
+    } catch (e) {
+      if (e instanceof Error && e.name === "ConditionalCheckFailedException") return ok(undefined);
+      return err(dbError(e));
     }
-    return err(dbError(new Error("Calendar event RSVP kept changing while saving the event; giving up after 3 attempts.")));
+  }
+
+  /** Every calendar event signal of one meeting (its messages and its RSVPs), across all threads it was matched to. */
+  async listCalendarEventSignals(accountId: string, signalLookupId: string): Promise<Result<Signal<CalendarEventData>[], DbError>> {
+    try {
+      const items: Signal<CalendarEventData>[] = [];
+      let exclusiveStartKey: Record<string, unknown> | undefined;
+      do {
+        const page = await dynamo.send(new QueryCommand({
+          TableName: SIGNALS_TABLE,
+          KeyConditionExpression: "pk = :pk",
+          ExpressionAttributeValues: { ":pk": sigPk(accountId, signalLookupId) },
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }));
+        items.push(...(page.Items ?? []).map(item => hydrateSignal(item as Signal<CalendarEventData>)));
+        exclusiveStartKey = page.LastEvaluatedKey;
+      } while (exclusiveStartKey);
+      return ok(items);
+    } catch (e) {
+      return err(dbError(e));
+    }
   }
 
   /**
-   * Record the account's RSVP on the calendar_event row. Returns false when the row no longer
-   * exists (e.g. expired between the caller's read and this write).
+   * Record the account's RSVP to one REQUEST (callers pass the meeting's winner) as its own
+   * calendar event signal next to that REQUEST. A later RSVP to the same REQUEST overwrites it.
    *
    * When the RSVP was actually relayed to the organizer, `sentRsvp` carries the outbound SES
    * messageId and its amazonses.com Message-ID form. Both are persisted so a later bounce of that
-   * reply — arriving as an inbound DSN whose In-Reply-To is the Message-ID form — resolves back to
-   * this event via gsi3pk, instead of being misclassified as untrusted inbound mail.
+   * reply — arriving as an inbound DSN whose In-Reply-To is the Message-ID form — resolves to this
+   * RSVP via gsi3pk, instead of being misclassified as untrusted inbound mail.
    */
   async setCalendarEventRsvp(
     accountId: string,
-    signalLookupId: string,
+    answered: Signal<CalendarMeetingData>,
     rsvpResponse: CalendarRsvpResponse,
     sentRsvp?: { sesMessageId: string; outboundMsgId: string },
-  ): Promise<Result<boolean, DbError>> {
-    const setParts = ["#data.rsvpResponse = :rsvp"];
-    const exprValues: Record<string, unknown> = { ":rsvp": rsvpResponse };
-    if (sentRsvp) {
-      setParts.push("#data.sesMessageId = :smid", "gsi3pk = :gsi3pk");
-      exprValues[":smid"] = sentRsvp.sesMessageId;
-      exprValues[":gsi3pk"] = buildSignalGsi3pk(accountId, sentRsvp.outboundMsgId);
-    }
+  ): Promise<Result<Signal<CalendarRsvpData>, DbError>> {
+    const rsvpId = generateId("sgn-");
+    const rsvpSignal: Signal<CalendarRsvpData> = {
+      id: rsvpId,
+      signalLookupId: answered.signalLookupId,
+      threadId: answered.threadId ?? null,
+      accountId,
+      source: "user",
+      type: "calendar_event",
+      status: "active",
+      labels: [],
+      createdAt: rsvpResponse.respondedAt,
+      ...(answered.retentionDuration !== undefined ? { retentionDuration: answered.retentionDuration } : {}),
+      ...(sentRsvp ? { gsi3pk: buildSignalGsi3pk(accountId, sentRsvp.outboundMsgId) } : {}),
+      data: {
+        method: "RSVP",
+        veventUid: answered.data.veventUid,
+        ...(answered.data.recurrenceId !== undefined ? { recurrenceId: answered.data.recurrenceId } : {}),
+        sequence: answered.data.sequence,
+        rsvpResponse,
+        ...(sentRsvp ? { sesMessageId: sentRsvp.sesMessageId } : {}),
+      },
+    };
     try {
-      await dynamo.send(new UpdateCommand({
-        TableName: SIGNALS_TABLE,
-        Key: { pk: sigPk(accountId, signalLookupId), sk: ITEM_SK },
-        UpdateExpression: `SET ${setParts.join(", ")}`,
-        ConditionExpression: "attribute_exists(pk)",
-        ExpressionAttributeNames: { "#data": "data" },
-        ExpressionAttributeValues: exprValues,
-      }));
-      return ok(true);
+      await dynamo.send(new PutCommand({ TableName: SIGNALS_TABLE, Item: signalItem(rsvpSignal) }));
+      return ok(rsvpSignal);
     } catch (e) {
-      if (e instanceof Error && e.name === "ConditionalCheckFailedException") return ok(false);
+      return err(dbError(e));
+    }
+  }
+
+  /** The RSVP recorded for each given REQUEST, keyed by the REQUEST's signal id; unanswered ones are absent. */
+  async getCalendarRsvps(accountId: string, answerable: Signal<CalendarMeetingData>[]): Promise<Result<Map<string, CalendarRsvpResponse>, DbError>> {
+    const rsvps = new Map<string, CalendarRsvpResponse>();
+    if (answerable.length === 0) return ok(rsvps);
+    const signalIdByKey = new Map(answerable.map(s => [`${sigPk(accountId, s.signalLookupId)}|${rsvpSortKey(s.data)}`, s.id]));
+    const BATCH_GET_LIMIT = 100;
+    try {
+      const keys = answerable.map(s => ({ pk: sigPk(accountId, s.signalLookupId), sk: rsvpSortKey(s.data) }));
+      for (let start = 0; start < keys.length; start += BATCH_GET_LIMIT) {
+        let pending: Record<string, unknown>[] = keys.slice(start, start + BATCH_GET_LIMIT);
+        while (pending.length > 0) {
+          const res = await dynamo.send(new BatchGetCommand({ RequestItems: { [SIGNALS_TABLE]: { Keys: pending } } }));
+          for (const item of res.Responses?.[SIGNALS_TABLE] ?? []) {
+            const signalId = signalIdByKey.get(`${String(item["pk"])}|${String(item["sk"])}`);
+            const rsvp = (item["data"] as CalendarRsvpData | undefined)?.rsvpResponse;
+            if (signalId && rsvp) rsvps.set(signalId, rsvp);
+          }
+          pending = res.UnprocessedKeys?.[SIGNALS_TABLE]?.Keys ?? [];
+        }
+      }
+      return ok(rsvps);
+    } catch (e) {
       return err(dbError(e));
     }
   }
@@ -858,27 +927,26 @@ export class ThreadDatabase {
     }
   }
 
-  /**
-   * Find the calendar_event signal on a thread that is linked to a given email signal.
-   * Returns null if no linked calendar signal exists.
-   */
-  async getLinkedCalendarSignal(accountId: string, threadId: string, emailSignalId: string): Promise<Result<Signal<CalendarEventData> | null, DbError>> {
+  /** Every meeting calendar event signal on a thread that was created from the given email signal. */
+  async listLinkedCalendarSignals(accountId: string, threadId: string, emailSignalId: string): Promise<Result<Signal<CalendarMeetingData>[], DbError>> {
     try {
-      const res = await dynamo.send(new QueryCommand({
-        TableName: SIGNALS_TABLE,
-        IndexName: "gsi1",
-        KeyConditionExpression: "gsi1pk = :pk",
-        ExpressionAttributeValues: { ":pk": threadPk(accountId, threadId) },
-        ScanIndexForward: false,
-      }));
-      const signals = (res.Items ?? []) as unknown[];
-      const calendarSignal = signals.find(
-        (s) => {
-          const sig = s as { type?: string; data?: { linkedSignalId?: string } };
-          return sig.type === "calendar_event" && sig.data?.linkedSignalId === emailSignalId;
-        },
-      );
-      return ok(calendarSignal ? hydrateSignal(calendarSignal as Signal<CalendarEventData>) : null);
+      const linked: Signal<CalendarMeetingData>[] = [];
+      let exclusiveStartKey: Record<string, unknown> | undefined;
+      do {
+        const page = await dynamo.send(new QueryCommand({
+          TableName: SIGNALS_TABLE,
+          IndexName: "gsi1",
+          KeyConditionExpression: "gsi1pk = :pk",
+          ExpressionAttributeValues: { ":pk": threadPk(accountId, threadId) },
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }));
+        for (const item of page.Items ?? []) {
+          const signal = hydrateSignal(item as AnySignal);
+          if (isCalendarMeetingSignal(signal) && signal.data.linkedSignalId === emailSignalId) linked.push(signal);
+        }
+        exclusiveStartKey = page.LastEvaluatedKey;
+      } while (exclusiveStartKey);
+      return ok(linked);
     } catch (e) {
       return err(dbError(e));
     }

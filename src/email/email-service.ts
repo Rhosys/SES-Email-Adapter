@@ -243,7 +243,7 @@ export class EmailService {
   }
 
   /**
-   * Merge custom headers into tags. All custom MIME headers (X-Numaeel-*) are
+   * Merge custom headers into tags. All custom MIME headers (`${TAG_PREFIX}*`) are
    * auto-promoted to SES tags so they appear in feedback notifications. Explicit
    * tags that are SES-only (never MIME headers) are appended after. Deduped by
    * Name — headers win on conflict.

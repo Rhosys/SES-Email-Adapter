@@ -1,5 +1,7 @@
 # Implementation Plan: Calendar Proxy
 
+> **Out of date.** The system as built is described in [`CURRENT.md`](CURRENT.md), which overrides this file wherever they disagree.
+
 ## Overview
 
 Remove the `scheduling` workflow and introduce a cross-workflow calendar proxy layer. The implementation proceeds bottom-up: type system changes first, then pure functions (parser, UID builder, ICS builder), then orchestration (forwarder, RSVP composer, response handler), then API/rule integration, and finally conformance and scenario tests.
@@ -158,7 +160,7 @@ Remove the `scheduling` workflow and introduce a cross-workflow calendar proxy l
   - [x] 11.1 Integrate ICS_Parser into signal processor
     - In `src/processor/processor.ts`, after email signal creation, call `findCalendarAttachment` + `parseIcs`
     - On valid parse: create calendar signal (source: "signal", type: "calendar_event") on same arc with `linkedSignalId`
-    - Store raw `.ics` as S3 attachment on calendar signal
+    - ~~Store raw `.ics` as S3 attachment on calendar signal~~ (removed — nothing read the copy)
     - Apply `system:calendar` label to originating email signal
     - On parse rejection: create `calendar_invite_invalid` signal with reason
     - On unexpected crash: do NOT create invalid signal, let SQS retry

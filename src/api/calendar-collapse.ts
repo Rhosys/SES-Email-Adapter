@@ -4,7 +4,7 @@
  * A single real-world event produces multiple stored calendar_event signals over its
  * lifetime: the original invite (METHOD:REQUEST, SEQUENCE 0), zero or more updates
  * (METHOD:REQUEST, SEQUENCE > 0), and possibly a cancellation (METHOD:CANCEL). They all
- * share a veventUid. The client should see ONE card that reflects the latest state, with
+ * share a veventUid and recurrenceId. The client should see ONE card that reflects the latest state, with
  * a cancellation badge or previous->current diff as appropriate — never one card per
  * stored signal.
  *
@@ -14,7 +14,8 @@
  * winning signal's API DTO by the caller.
  */
 import type { Signal } from "../types/index.js";
-import type { CalendarEventData } from "../types/calendar.js";
+import type { CalendarMeetingData } from "../types/calendar.js";
+import { calendarMeetingKey } from "../processor/calendar/signal-lookup.js";
 
 // The changed-field snapshot the client renders as "previous -> current" arrows. Only the
 // fields that actually differ from the prior invite are present. `changedAt` is when the
@@ -57,23 +58,26 @@ export interface CalendarCollapseResult {
 }
 
 export interface OrphanReport {
-  veventUid: string;
-  signalId: string;
-  method: string;
-  sequence: number;
+  calendarEvent: Signal<CalendarMeetingData>;
   reason: "update_without_prior" | "cancellation_without_prior";
 }
 
-// Order within an event group: higher SEQUENCE wins; ties broken by createdAt. A CANCEL and
-// an update may share a sequence, so createdAt is the final arbiter of "latest state".
-function orderInGroup(a: Signal<CalendarEventData>, b: Signal<CalendarEventData>): number {
+// Order within an event group, latest last. RFC 5546 §2.1.5: the highest SEQUENCE wins, and the
+// latest DTSTAMP breaks a SEQUENCE tie. When DTSTAMP cannot decide, a CANCEL wins: email delivery
+// order is not send order, so a delayed REQUEST must not revive a meeting cancelled at the same
+// sequence. createdAt (processing order) is the last resort.
+function orderInGroup(a: Signal<CalendarMeetingData>, b: Signal<CalendarMeetingData>): number {
   if (a.data.sequence !== b.data.sequence) return a.data.sequence - b.data.sequence;
+  if (a.data.dtstamp && b.data.dtstamp && a.data.dtstamp !== b.data.dtstamp) return a.data.dtstamp.localeCompare(b.data.dtstamp);
+  const aIsCancel = a.data.method.toUpperCase() === "CANCEL";
+  const bIsCancel = b.data.method.toUpperCase() === "CANCEL";
+  if (aIsCancel !== bIsCancel) return aIsCancel ? 1 : -1;
   return a.createdAt.localeCompare(b.createdAt);
 }
 
 function diffPreviousValues(
-  prior: CalendarEventData,
-  current: CalendarEventData,
+  prior: CalendarMeetingData,
+  current: CalendarMeetingData,
   changedAt: string,
 ): CalendarPreviousValues | undefined {
   const previous: CalendarPreviousValues = { changedAt };
@@ -89,27 +93,28 @@ function diffPreviousValues(
 }
 
 /**
- * Collapse the calendar_event signals of a single thread into one winner per veventUid.
+ * Collapse the calendar_event signals of a single thread into one winner per meeting (calendarMeetingKey).
  *
  * `calendarSignals` must be exactly the thread's calendar_event signals (already filtered).
  * The caller supplies the full loaded set; anything not in a group is left untouched.
  */
-export function collapseCalendarSignals(calendarSignals: Signal<CalendarEventData>[]): CalendarCollapseResult {
-  const groups = new Map<string, Signal<CalendarEventData>[]>();
+export function collapseCalendarSignals(calendarSignals: Signal<CalendarMeetingData>[]): CalendarCollapseResult {
+  const groups = new Map<string, Signal<CalendarMeetingData>[]>();
   for (const signal of calendarSignals) {
-    const group = groups.get(signal.data.veventUid);
+    const meetingKey = calendarMeetingKey(signal.data);
+    const group = groups.get(meetingKey);
     if (group) {
       group.push(signal);
       continue;
     }
-    groups.set(signal.data.veventUid, [signal]);
+    groups.set(meetingKey, [signal]);
   }
 
   const winners = new Map<string, CalendarEnrichment>();
   const superseded = new Set<string>();
   const orphans: OrphanReport[] = [];
 
-  for (const [veventUid, group] of groups) {
+  for (const group of groups.values()) {
     const ordered = [...group].sort(orderInGroup);
     const winner = ordered[ordered.length - 1]!;
     const prior = ordered.length > 1 ? ordered[ordered.length - 2]! : undefined;
@@ -134,10 +139,7 @@ export function collapseCalendarSignals(calendarSignals: Signal<CalendarEventDat
     if (winnerIsCancel) {
       enrichment.cancelledAt = winner.createdAt;
       if (!prior) {
-        orphans.push({
-          veventUid, signalId: winner.id, method: winner.data.method, sequence: winner.data.sequence,
-          reason: "cancellation_without_prior",
-        });
+        orphans.push({ calendarEvent: winner, reason: "cancellation_without_prior" });
       }
     }
 
@@ -149,10 +151,7 @@ export function collapseCalendarSignals(calendarSignals: Signal<CalendarEventDat
         const previousValues = diffPreviousValues(prior.data, winner.data, winner.createdAt);
         if (previousValues) enrichment.previousValues = previousValues;
       } else {
-        orphans.push({
-          veventUid, signalId: winner.id, method: winner.data.method, sequence: winner.data.sequence,
-          reason: "update_without_prior",
-        });
+        orphans.push({ calendarEvent: winner, reason: "update_without_prior" });
       }
     }
 

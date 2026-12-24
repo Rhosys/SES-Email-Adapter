@@ -60,6 +60,7 @@ function makeImapAdapter(): ProviderAdapter {
     deactivate: vi.fn().mockResolvedValue(ok(undefined)),
     fetchMessage: vi.fn().mockResolvedValue(ok({ rawMime: new Uint8Array(), receivedAt: "2025-01-01T00:00:00Z" })),
     sendMessage: vi.fn(),
+    reportDSNFailureToEnvelopeSender: vi.fn(),
   };
 }
 
@@ -256,6 +257,17 @@ describe("External Exchanges IMAP API", () => {
       });
 
       expect(res.status).toBe(404);
+    });
+
+    it.each([
+      { field: "host", imapConfig: { host: null } },
+      { field: "tlsConfig", imapConfig: { tlsConfig: "STARTTLS" } },
+    ])("an invalid imapConfig.$field is rejected with 400 and never reaches the adapter", async ({ imapConfig }) => {
+      const res = await req(app, "PATCH", `${A}/external-exchanges/emx_abc123xyz`, { body: { imapConfig } });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ errorCode: "INVALID_REQUEST" });
+      expect(imapAdapter.activate).not.toHaveBeenCalled();
     });
   });
 

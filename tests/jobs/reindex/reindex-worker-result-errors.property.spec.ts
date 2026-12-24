@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mockClient } from "aws-sdk-client-mock";
+import { NO_EMAIL_HEADER_FIELDS } from "../../../src/types/index.js";
 import { DynamoDBDocumentClient, ScanCommand } from "@aws-sdk/lib-dynamodb";
 import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { Readable } from "stream";
@@ -183,6 +184,7 @@ describe("Property 7: Reindex worker propagates Result errors", () => {
       htmlBody: null,
       attachments: [],
       headers: {},
+      headerFields: NO_EMAIL_HEADER_FIELDS,
     });
 
     // generateForModel returns Err with the error cause

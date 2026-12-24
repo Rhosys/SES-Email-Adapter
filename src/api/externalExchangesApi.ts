@@ -468,7 +468,9 @@ export class ExternalExchangesApi {
       }
 
       // --- IMAP PATCH branch ---
-      const body = PatchImapExchangeRequest.parse(rawBody);
+      const imapBody = PatchImapExchangeRequest.safeParse(rawBody);
+      if (!imapBody.success) return err(c, 400, "Invalid request body", "INVALID_REQUEST", imapBody.error.flatten());
+      const body = imapBody.data;
 
       if (emx.platform !== "imap" || !emx.imapConfig) return err(c, 404, "Exchange not found");
 

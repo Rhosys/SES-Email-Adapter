@@ -16,6 +16,7 @@ function makeNoopAdapters(): Record<EmxPlatform, ProviderAdapter> {
     deactivate: async () => ok(undefined) as never,
     fetchMessage: async () => ok({}) as never,
     sendMessage: async () => ok({}) as never,
+    reportDSNFailureToEnvelopeSender: async () => ok({}) as never,
   });
   return Object.fromEntries(EMX_PLATFORMS.map((platform) => [platform, noop()])) as Record<EmxPlatform, ProviderAdapter>;
 }
@@ -48,7 +49,6 @@ export function makeAppDeps(overrides: Partial<AppDeps>): AppDeps {
     domainIdentityService: { ensure: async () => ok({ repairs: [] }), deregister: async () => ok(undefined) },
     domainVerifier: { verify: async () => ok({} as never) },
     calendarForwarder: { forwardInvite: async () => ok(undefined), sendReply: async () => ok({ messageId: "stub" }) } as never,
-    postApprovalCalendarDeps: { threadDb: {} as never, accountDb: {} as never, emailService: {} as never, serviceDomain: "platform.email.rhosys.cloud" } as never,
     schedulerClient: { scheduleMessage: async () => ok(undefined), deleteSchedule: async () => ok(undefined) } as never,
     emailContentStore: { createReadUrl: async () => "https://signed.test/key", getRawEmailUrl: async () => rawEmailUrlStub.value } as never,
     triggerDigest: async () => {},

@@ -32,9 +32,28 @@ export type ProviderSendError =
   // Retrying the identical payload will fail identically.
   | { kind: "provider_send_rejected"; cause: unknown }
 
+export type ReportSendingFailureError =
+  // The source delivered the message without an SMTP session of ours to refuse (an EMX exchange).
+  | { kind: "report_dsn_failure_unsupported" }
+  | { kind: "report_dsn_failure_throttled"; cause: unknown }
+  // The provider refused to bounce this message (e.g. SES past its 24-hour window, or an id it never received).
+  | { kind: "report_dsn_failure_rejected"; cause: unknown }
+  | { kind: "report_dsn_failure_failed"; cause: unknown }
+
 // ---------------------------------------------------------------------------
 // Provider adapter result types
 // ---------------------------------------------------------------------------
+
+export interface DSNEnvelopeSenderReportMessage {
+  providerMessageId: string
+  recipient: string
+  bounceSender: string
+  status: "block_reject" | "report_violation"
+}
+
+export interface ResponseFromEnvelopeSender {
+  sesDeliveryConfirmationMessageId: string
+}
 
 export interface ActivationResult {
   /** Opaque provider-issued cursor (Gmail historyId, Outlook deltaLink, JMAP queryState). */
@@ -81,7 +100,17 @@ export interface SendResult {
 // Provider adapter interface
 // ---------------------------------------------------------------------------
 
-export interface ProviderAdapter {
+/** What every inbound source (SES and each EMX platform) can do with a message it delivered to us. */
+export interface InboundExchangeAdapter {
+  /**
+   * Refuses the message with an RFC 3464 DSN to its envelope sender. A source that cannot bounce
+   * returns `report_dsn_failure_unsupported` — never an absent method.
+   */
+  reportDSNFailureToEnvelopeSender(req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>>
+}
+
+/** An EMX exchange: the inbound capabilities plus the connection lifecycle and sending. */
+export interface ProviderAdapter extends InboundExchangeAdapter {
   /**
    * Verifies the mailbox is reachable and returns what the exchange record needs to store.
    *

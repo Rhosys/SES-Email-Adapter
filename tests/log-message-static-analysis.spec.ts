@@ -30,7 +30,7 @@ const sourceFiles = collectSourceFiles(SRC_DIR);
 
 // ---------------------------------------------------------------------------
 // Property 3: No terse-only messages at TRACK/WARN/ERROR/CRITICAL level
-// Every call to .track(), .warn(), .error(), or .critical() SHALL have a
+// Every call to .reportToDevTeam(), .warn(), .error(), or .critical() SHALL have a
 // message argument that contains at least one space character.
 // **Validates: Requirements 6.1, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8**
 // ---------------------------------------------------------------------------
@@ -43,13 +43,13 @@ describe("Property 3: No terse-only messages at TRACK/WARN/ERROR/CRITICAL level"
 
 // ---------------------------------------------------------------------------
 // Property 4: All TRACK/WARN/ERROR/CRITICAL calls include a code field
-// Every call to .track(), .warn(), .error(), or .critical() that passes a
+// Every call to .reportToDevTeam(), .warn(), .error(), or .critical() that passes a
 // context object SHALL include a `code` field in that context object.
 // **Validates: Requirements 6.2**
 // ---------------------------------------------------------------------------
 
 describe("Property 4: All TRACK/WARN/ERROR/CRITICAL calls include a code field", () => {
-  it("every .track()/.warn()/.error()/.critical() call with a context object includes code field", () => {
+  it("every .reportToDevTeam()/.warn()/.error()/.critical() call with a context object includes code field", () => {
     interface Violation {
       file: string;
       line: number;
@@ -65,9 +65,9 @@ describe("Property 4: All TRACK/WARN/ERROR/CRITICAL calls include a code field",
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i]!;
 
-        // Match log calls: .track(, .warn(, .error(, .critical(
-        // Also match optional chaining: ?.track(, ?.warn(, etc.
-        const logCallMatch = line.match(/\.\??(?:track|warn|error|critical)\(/);
+        // Match log calls: .reportToDevTeam(, .warn(, .error(, .critical(
+        // Also match optional chaining: ?.reportToDevTeam(, ?.warn(, etc.
+        const logCallMatch = line.match(/\.\??(?:reportToDevTeam|warn|error|critical)\(/);
         if (!logCallMatch) continue;
 
         // Check if this call has a context object (second argument).
@@ -111,8 +111,8 @@ describe("Property 4: All TRACK/WARN/ERROR/CRITICAL calls include a code field",
         // A context object is present if after the first string argument there's a `,` followed by `{`
         // The first argument is a string (quoted with " or ` or ')
         // We look for pattern: message-string, { ... }
-        const hasContextObject = /\.\??(?:track|warn|error|critical)\([^)]*,\s*\{/.test(callContent.replace(/\n/g, " ")) ||
-          /\.\??(?:track|warn|error|critical)\([\s\S]*?,\s*\{/.test(callContent);
+        const hasContextObject = /\.\??(?:reportToDevTeam|warn|error|critical)\([^)]*,\s*\{/.test(callContent.replace(/\n/g, " ")) ||
+          /\.\??(?:reportToDevTeam|warn|error|critical)\([\s\S]*?,\s*\{/.test(callContent);
 
         if (!hasContextObject) continue;
 

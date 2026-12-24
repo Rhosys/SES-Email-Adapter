@@ -205,7 +205,7 @@ describe("ThreadMatcher.searchByVector", () => {
     expect(result._unsafeUnwrap()).toEqual([]);
   });
 
-  it("returns err(DbError) when the transaction throws", async () => {
+  it("returns err(AuroraError) when the transaction throws", async () => {
     rdsMock
       .on(BeginTransactionCommand).rejects(new Error("Connection refused"));
 
@@ -213,7 +213,7 @@ describe("ThreadMatcher.searchByVector", () => {
 
     expect(result.isErr()).toBe(true);
     const error = result._unsafeUnwrapErr();
-    expect(error.kind).toBe("db_error");
+    expect(error).toMatchObject({ kind: "aurora_error", type: "unrecognized", operation: "searchByVector" });
     expect(error.message).toContain("Connection refused");
   });
 

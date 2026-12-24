@@ -86,7 +86,7 @@ vi.mock("../src/processor/incoming-email-processor.js", () => ({
 }));
 
 vi.mock("../src/processor/sqs-dispatcher.js", () => ({
-  SqsDispatcherImpl: vi.fn().mockImplementation(() => ({})),
+  SqsDispatcher: vi.fn().mockImplementation(() => ({})),
 }));
 
 vi.mock("../src/processor/mime.js", () => ({
@@ -190,7 +190,7 @@ const mockLogger = {
   getInvocationId: vi.fn().mockReturnValue("test-invocation-id"),
   trackPoint: vi.fn(),
   info: vi.fn(),
-  track: vi.fn(),
+  reportToDevTeam: vi.fn(),
   warn: vi.fn(),
   error: vi.fn(),
   critical: vi.fn(),
@@ -306,6 +306,25 @@ describe("Handler: SQS/SNS envelope routing", () => {
     expect(mockLogger.error).not.toHaveBeenCalled();
   });
 
+  // A bounce is a DSN to the envelope sender for the message SES received, so the SES message id
+  // and the SMTP MAIL FROM travel with the message from the receipt notification.
+  it("carries the SES message id and the envelope MAIL FROM onto the inbound message", async () => {
+    const event = makeSqsEvent({
+      notificationType: "Received",
+      mail: { messageId: "ses-msg-6", timestamp: "2026-07-11T00:00:00Z", destination: ["alias@customer.com"], source: "bounces+123@em.sender.org" },
+      receipt: {
+        recipients: ["alias@customer.com"],
+        dkimVerdict: { status: "PASS" },
+        dmarcVerdict: { status: "PASS" },
+        action: { objectKey: "inbound/ses-msg-6" },
+      },
+    });
+
+    await handler(event, dummyContext);
+
+    expect(mockProcessRecord.mock.calls[0]![0]).toMatchObject({ providerMessageId: "ses-msg-6", envelopeSender: "bounces+123@em.sender.org" });
+  });
+
   it("more than one matched recipient on one envelope → logs ERROR naming the ambiguity, still processes the first", async () => {
     const event = makeSqsEvent({
       notificationType: "Received",
@@ -383,6 +402,39 @@ describe("Handler: SQS/SNS envelope routing", () => {
     expect(mockProcessNotification).toHaveBeenCalledWith(payload);
     expect(mockProcessRecord).not.toHaveBeenCalled();
     expect(mockLogger.error).not.toHaveBeenCalled();
+    expect(result).toEqual({ batchItemFailures: [] });
+  });
+});
+
+// The SES account's bounce-rate alarm publishes to the same SNS topic as SES feedback. A CloudWatch
+// alarm notification is told apart by its AlarmArn, which no SES event carries.
+describe("Handler: SES reputation alarm on the SES feedback topic", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const alarm = (NewStateValue: "ALARM" | "OK") => ({
+    AlarmName: "SES-Email-Adapter-ses-bounce-rate",
+    AlarmDescription: null,
+    AWSAccountId: "342695602194",
+    NewStateValue,
+    NewStateReason: "Threshold Crossed: 1 datapoint [0.012 (21/12/26 10:00:00)] was greater than or equal to the threshold (0.01).",
+    StateChangeTime: "2026-12-21T10:05:00.000+0000",
+    Region: "EU (Frankfurt)",
+    AlarmArn: "arn:aws:cloudwatch:eu-central-1:342695602194:alarm:SES-Email-Adapter-ses-bounce-rate",
+    OldStateValue: NewStateValue === "ALARM" ? "OK" : "ALARM",
+    Trigger: { MetricName: "Reputation.BounceRate", Namespace: "AWS/SES", Statistic: "AVERAGE", Period: 3600, EvaluationPeriods: 1, ComparisonOperator: "GreaterThanOrEqualToThreshold", Threshold: 0.01 },
+  });
+
+  it.each([
+    { state: "ALARM" as const },
+    { state: "OK" as const },
+  ])("a $state alarm notification is TRACKed with the whole alarm, not handed to the SES feedback processor", async ({ state }) => {
+    const payload = alarm(state);
+    const result = await handler(makeSqsEvent(payload), dummyContext);
+    expect(mockProcessNotification).not.toHaveBeenCalled();
+    expect(mockLogger.error).not.toHaveBeenCalled();
+    expect(mockLogger.reportToDevTeam).toHaveBeenCalledWith(expect.stringContaining(state), expect.objectContaining({ code: "handler.ses_reputation_alarm", alarm: payload }));
     expect(result).toEqual({ batchItemFailures: [] });
   });
 });

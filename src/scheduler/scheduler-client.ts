@@ -10,9 +10,9 @@ import {
 import { ok, err, dbError } from "../errors.js";
 import type { DbError, Result } from "../errors.js";
 import type { Logger } from "../logger.js";
-import { buildScheduleName } from "./schedule-name.js";
+import { buildCalendarScheduleName, buildScheduleName } from "./schedule-name.js";
 import type { FollowupMessage } from "./followup-handler.js";
-import type { RsvpReminderMessage } from "./rsvp-reminder.js";
+import type { CalendarReminderMessage, CalendarReminderPurpose } from "./calendar-reminder.js";
 
 // ---------------------------------------------------------------------------
 // Interfaces
@@ -27,18 +27,19 @@ export interface FollowupScheduleParams {
   suffix: string;   // schedule name suffix
 }
 
-export interface RsvpReminderScheduleParams {
+export interface CalendarReminderScheduleParams {
+  purpose: CalendarReminderPurpose;
   accountId: string;
   threadId: string;
-  /** The calendar_event signal this reminder is for — one veventUid per signal. Also the schedule-name key. */
-  calendarSignalId: string;
+  /** The calendar event signal this reminder is for, by its DynamoDB keys. */
+  signalLookupId: string;
+  sortKey: string;
   fireAt: string;   // ISO 8601
-  suffix: string;   // schedule name suffix
 }
 
 export interface SchedulerClient {
   createFollowupSchedule(params: FollowupScheduleParams): Promise<Result<void, DbError>>;
-  createRsvpReminderSchedule(params: RsvpReminderScheduleParams): Promise<Result<void, DbError>>;
+  createCalendarReminderSchedule(params: CalendarReminderScheduleParams): Promise<Result<void, DbError>>;
   deleteFollowup(scheduleName: string): Promise<Result<void, DbError>>;
   getSchedule(scheduleName: string): Promise<Result<{ name: string; scheduleExpression: string } | null, DbError>>;
 }
@@ -67,30 +68,30 @@ export class EventBridgeSchedulerClient implements SchedulerClient {
       sqsMessageAttributeMessageType: "signal_followup",
       accountId: params.accountId,
       threadId: params.threadId,
+      followupAt: params.fireAt,
     };
-    return this.createSchedule(params.accountId, params.scheduleKeyId, params.suffix, params.fireAt, payload);
+    return this.createSchedule(buildScheduleName(params.accountId, params.scheduleKeyId, params.suffix), params.accountId, params.fireAt, payload);
   }
 
-  async createRsvpReminderSchedule(params: RsvpReminderScheduleParams): Promise<Result<void, DbError>> {
-    const payload: RsvpReminderMessage = {
-      sqsMessageAttributeMessageType: "rsvp_reminder",
+  async createCalendarReminderSchedule(params: CalendarReminderScheduleParams): Promise<Result<void, DbError>> {
+    const payload: CalendarReminderMessage = {
+      sqsMessageAttributeMessageType: params.purpose,
       accountId: params.accountId,
       threadId: params.threadId,
-      calendarSignalId: params.calendarSignalId,
+      signalLookupId: params.signalLookupId,
+      sortKey: params.sortKey,
     };
-    return this.createSchedule(params.accountId, params.calendarSignalId, params.suffix, params.fireAt, payload);
+    return this.createSchedule(buildCalendarScheduleName(params.accountId, params.signalLookupId, params.sortKey, params.purpose), params.accountId, params.fireAt, payload);
   }
 
   // Shared EventBridge Scheduler mechanics: build the one-shot schedule, and on a
-  // ConflictException (the schedule already exists — a re-snooze) update it in place.
+  // ConflictException (the schedule already exists — a re-snooze or a redelivery) update it in place.
   private async createSchedule(
+    scheduleName: string,
     accountId: string,
-    scheduleKeyId: string,
-    suffix: string,
     fireAtIso: string,
-    payload: FollowupMessage | RsvpReminderMessage,
+    payload: FollowupMessage | CalendarReminderMessage,
   ): Promise<Result<void, DbError>> {
-    const scheduleName = buildScheduleName(accountId, scheduleKeyId, suffix);
     const fireAt = fireAtIso.replace(/Z$/, "").replace(/\.\d+$/, "");
     const scheduleExpression = `at(${fireAt})`;
     const input = JSON.stringify(payload);
@@ -169,7 +170,7 @@ export class EventBridgeSchedulerClient implements SchedulerClient {
         });
         return ok(undefined);
       }
-      this.logger.track("DeleteSchedule failed", {
+      this.logger.reportToDevTeam("DeleteSchedule failed", {
         code: "scheduler.delete.failed",
         scheduleName,
         error: e,

@@ -1,0 +1,288 @@
+# Design Document: Inbound Sender Bounce
+
+## Overview
+
+```
+SES inbound ─► S3 + SNS ─► signals queue ─► main Lambda ─► create-handler (providerMessageId, envelopeSender)
+EMX inbound ─────────────► signals queue ─► main Lambda ─► emx-inbound-worker (providerMessageId, envelopeSender)
+                                                             │
+                                                             ▼
+                                                Processor ── content sanitizer (+ verifiedDkimDomains)
+                                                             │ receipt-time block path → continueProcessingInboundSignal  
+                                                             │ shouldBounceDSNFailureBeSentToEnvelopeSender(...)
+                                                             ▼
+                                     report-dsn-failure queue ─► main Lambda (own ESM) ─► ReportDSNFailureToEnvelopeSenderWorker
+                                                                                          └─ resolveInboundExchangeAdapter(alias) .reportDSNFailureToEnvelopeSender
+                                                                                               ├─ no emxId / exchange inactive: SesExchange → SendBounce
+                                                                                               └─ active exchange: adapters[emx.platform] → report_dsn_failure_unsupported
+```
+
+SES has already answered 250 before any of this runs; the DSN is the only refusal channel. No receipt-rule changes.
+
+## Threat model
+
+| Sender | Envelope_Sender | Verified DKIM `d=` matches envelope org? | Bounce |
+|---|---|---|---|
+| Type II via provider default (SES, SendGrid, Postmark) | provider bounce address | yes — providers sign with their own domain | yes |
+| Type II via provider with custom MAIL FROM | `em123.spammer.com` | yes — `d=spammer.com` | yes |
+| Type II on own infrastructure | own domain | yes if they sign | yes |
+| Type II with forged envelope | victim address | no | no — indistinguishable from type I |
+| Type I | victim address | no (any `d=victim` signature fails verification) | no |
+
+### Why SES verdicts are not enough
+
+`dkimVerdict: PASS` means at least one valid signature aligned with the header `From:` domain (`GRAY` = "not signed, or From and signature domain do not match"). It does not name the domain, does not mean every signature passed, and says nothing about the envelope. A type I message with a valid `d=spammer.com` signature plus a forged `d=bank.com` signature gets `PASS`; reading `d=` tags from headers would wrongly authenticate `victim@bank.com`. Only per-signature verification distinguishes them.
+
+### Why not `Authentication-Results`
+
+Sender-controlled text. AWS's own receipt-notification example contains no SES `Authentication-Results` header, so we cannot rely on its existence, and if present its trust would rest only on header position.
+
+## Components
+
+### 1. Adapter model — `src/external-exchanges/provider-adapter.ts`
+
+`EMX_PLATFORMS` is unchanged (`gmail`, `outlook`, `imap`, `jmap`). SES is not a platform value: it is selected by a branch in `resolveInboundExchangeAdapter`, exactly as `resolveRoute` selects the SES send route.
+
+```ts
+/** What every inbound source can do with a message it delivered to us. */
+export interface InboundExchangeAdapter {
+  reportDSNFailureToEnvelopeSender(req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>>;
+}
+
+/** An EMX exchange: the inbound capabilities plus the connection lifecycle and sending. */
+export interface ProviderAdapter extends InboundExchangeAdapter { /* activate, renew, deactivate, fetchMessage, sendMessage — unchanged */ }
+
+export interface DSNEnvelopeSenderReportMessage {
+  providerMessageId: string;
+  recipient: string;
+  bounceSender: string;
+  status: "block_reject" | "report_violation";
+}
+export interface ResponseFromEnvelopeSender { sesDeliveryConfirmationMessageId: string }
+
+export type ReportSendingFailureError =
+  | { kind: "report_dsn_failure_unsupported" }
+  | { kind: "report_dsn_failure_throttled"; cause: unknown }
+  | { kind: "report_dsn_failure_rejected"; cause: unknown }
+  | { kind: "report_dsn_failure_failed"; cause: unknown };
+```
+
+Unsupported is a returned failure, never an absent method — the existing `provider-adapter.ts` convention ("never as an absent method").
+
+Adapter record: the existing `Record<EmxPlatform, ProviderAdapter>` (`composite-root.ts:211`), also injected into the ReportDSNFailureToEnvelopeSenderWorker. The ReportDSNFailureToEnvelopeSenderWorker receives `SesExchange` directly.
+
+The adapter for a bounce is resolved the way `ReplySenderService.resolveRoute` (`reply-sender.ts:187`) already resolves the send route — from the recipient's alias, not from a field on the message:
+
+```ts
+private async resolveInboundExchangeAdapter(accountId: string, recipient: string): Promise<Result<InboundExchangeAdapter, DbError>> {
+  const aliasResult = await this.accountDb.getAlias(accountId, recipient);
+  if (aliasResult.isErr()) return err(aliasResult.error);
+  const emxId = aliasResult.value?.emxId;
+  if (!emxId) return ok(this.sesExchange);
+
+  const emxResult = await this.exchangesDb.getExternalExchange(accountId, emxId);
+  if (emxResult.isErr()) return err(emxResult.error);
+  const emx = emxResult.value;
+  if (!emx || emx.status !== "active") return ok(this.sesExchange);
+  return ok(this.adapters[emx.platform]);
+}
+```
+
+Same branches as `resolveRoute`: no `emxId` → SES; exchange missing or not active → SES; active exchange → `adapters[emx.platform]`. When the alias and the actual delivery path disagree, the result is a missed bounce (`unsupported`, or an SES `MessageRejected` for an id SES never received) — never a bounce to the wrong address.
+
+### 2. `SesExchange` — `src/external-exchanges/ses-exchange.ts`
+
+```ts
+export class SesExchange implements InboundExchangeAdapter {
+  async reportDSNFailureToEnvelopeSender(req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>> {
+    try {
+      const result = await this.ses.send(new SendBounceCommand({
+        OriginalMessageId: req.providerMessageId,
+        BounceSender: req.bounceSender,
+        Explanation: EXPLANATIONS[req.status],
+        BouncedRecipientInfoList: [{
+          Recipient: req.recipient,
+          RecipientDsnFields: { Action: "failed", Status: "5.7.1", DiagnosticCode: "smtp; 550 5.7.1 Message refused by recipient policy" },
+        }],
+      }));
+      return ok({ sesDeliveryConfirmationMessageId: result.MessageId ?? "" });
+    } catch (e) {
+      if (isThrottling(e)) return err({ kind: "report_dsn_failure_throttled", cause: e });
+      if (isMessageRejected(e)) return err({ kind: "report_dsn_failure_rejected", cause: e });
+      return err({ kind: "report_dsn_failure_failed", cause: e });
+    }
+  }
+}
+```
+
+SES v1 client: add pinned `@aws-sdk/client-ses`; `new SESClient({})` in `composite-root.ts` (Lambda default region = SES receiving region).
+
+### 3. Message plumbing and persistence
+
+Required strings on both the in-memory message and the persisted signal:
+
+```ts
+interface InboundSignalMessage {
+  // ...existing fields
+  providerMessageId: string;
+  envelopeSender: string;
+}
+
+interface InboundEmailSignalData extends EmailSignalDataBase {
+  // ...existing fields
+  providerMessageId: string;
+  envelopeSender: string;
+}
+```
+
+Producers:
+
+- `create-handler.ts:396`: `providerMessageId: ses.mail.messageId`, `envelopeSender: ses.mail.source`.
+- `emx-inbound-worker.ts:89`: `providerMessageId` (already in scope from the payload), `envelopeSender: topmostReturnPath(fetchResult.value.rawMime)`.
+- `reprocessSignal` (`incoming-email-processor.ts:2189`): `providerMessageId: existing.data.providerMessageId`, `envelopeSender: existing.data.envelopeSender`.
+
+Persistence: every inbound-email signal built in `processInbound` copies both fields from `msg` into `data` — `buildSignal` (via `buildArgs`), the sender-policy pre-classify literal (`:1277`), and the Spoof block literal (`:1121`).
+
+Existing signals are treated as having both fields from a type standpoint; there is no fallback, date cutoff, or optional handling. Reprocess never reads them for a decision — `shouldBounceDSNFailureBeSentToEnvelopeSender` returns false under `opts.force` before reading `envelopeSender`.
+
+`topmostReturnPath` scans the raw header block (up to the first empty line) and returns the address from the first `Return-Path:` line, angle brackets stripped, or `""` when absent. RFC 5321 §4.4 has the final delivering MTA (the provider) prepend this header from `MAIL FROM`, so the topmost one is the provider's; any sender-supplied copy sits below it. It scans the header block directly in the worker because the field is set before `processInbound` runs; a header-line scan is outside the sanitizer boundary, which contains body decoding only (ADR 011). The value never decides a bounce — EMX exchange adapters return `report_dsn_failure_unsupported`.
+
+### 4. DKIM verification — isolated content sanitizer
+
+The sanitizer is the only component that parses raw MIME, and DKIM verification needs the raw body (body hash). It runs outside a VPC, so DNS TXT lookups for `{s}._domainkey.{d}` are available.
+
+```ts
+// result.parsed.verifiedDkimDomains
+const verifiedDkimDomains = await verifyDkimDomains(rawMime); // mailauth dkimVerify → results where status.result === "pass" → signingDomain
+```
+
+Library: `mailauth` (pinned). Returned through `content-sanitizer-client.ts` alongside the existing parsed output.
+
+### 5. Eligibility — `src/processor/incoming-email-processor.ts`
+
+```ts
+export function isEnvelopeAuthenticated(envelopeSender: string, verifiedDkimDomains: string[]): boolean {
+  if (!envelopeSender || envelopeSender === "<>") return false;
+  const envelopeOrg = getETLD1(envelopeSender.split("@")[1] ?? "");
+  return !!envelopeOrg && verifiedDkimDomains.some((d) => getETLD1(d) === envelopeOrg);
+}
+
+export function shouldBounceDSNFailureBeSentToEnvelopeSender(input: {
+  status: SignalStatus;
+  accountId: string;
+  headers: Record<string, string>;
+  envelopeSender: string;          // signal.data.envelopeSender, so a redelivery decides the same
+  verifiedDkimDomains: string[];   // signal.data.verifiedDkimDomains
+  opts?: ProcessInboundOptions;
+}): boolean {
+  return (input.status === "block_reject" || input.status === "report_violation")
+    && !isSystemAccount(input.accountId)
+    && !isAutomatedMessage(input.headers)
+    && !input.opts?.force
+    && isEnvelopeAuthenticated(input.envelopeSender, input.verifiedDkimDomains);
+}
+```
+
+### 6. Bounce request in `continueProcessingInboundSignal`
+`createSignal` stores `verifiedDkimDomains` on the signal. `continueProcessingInboundSignal` runs for a created signal and for one found on a redelivery: reputation → stats → (if `shouldBounceDSNFailureBeSentToEnvelopeSender` with `signal.data.verifiedDkimDomains`) `signalQueue.sendToReportDSNFailureQueue(payload)`. The Spoof block stores no sender and never bounces.
+
+
+```ts
+// src/types/index.ts
+interface ReportDSNFailureToEnvelopeSenderPayload {
+  accountId: string;
+  providerMessageId: string;
+  recipient: string;
+  status: "block_reject" | "report_violation";
+  receivedAt: string;      // only to classify a rejection as window_expired
+}
+```
+
+`SignalQueue.sendToReportDSNFailureQueue` mirrors `sendToLongPoller`, reads `REPORT_DSN_FAILURE_QUEUE_URL`, `messageType: "report_dsn_failure_to_envelope_sender"` (added to `SQS_MESSAGE_TYPES`).
+
+### 7. ReportDSNFailureToEnvelopeSenderWorker — `src/processor/report-dsn-failure-to-envelope-sender-worker.ts`
+
+```ts
+async process(p: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, unknown>> {
+  const adapter = await this.resolveInboundExchangeAdapter(p.accountId, p.recipient);
+  if (adapter.isErr()) return err(adapter.error);
+
+  const bounceSender = `MAILER-DAEMON@${p.recipient.split("@")[1]}`;
+  const logContext = { payload: p, bounceSender };
+
+  const result = await adapter.value.reportDSNFailureToEnvelopeSender({ providerMessageId: p.providerMessageId, recipient: p.recipient, bounceSender, status: p.status });
+  if (result.isOk()) { this.logger.track("Bounce sent to authenticated envelope sender.", { code: "report_dsn_failure_to_envelope_sender.sent", ...logContext, sesDeliveryConfirmationMessageId: result.value.sesDeliveryConfirmationMessageId }); return ok(undefined); }
+
+  switch (result.error.kind) {
+    case "report_dsn_failure_unsupported":
+      this.logger.info("Bounce not supported by this exchange platform.", { code: "report_dsn_failure_to_envelope_sender.unsupported", ...logContext });
+      return ok(undefined);
+    case "report_dsn_failure_rejected":
+      if (DateTime.fromISO(p.receivedAt).plus({ hours: 24 }) < DateTime.utc()) {
+        this.logger.track(`Bounce not sent — SES bounce window expired: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.window_expired", ...logContext, error: result.error });
+      } else {
+        this.logger.track(`Bounce rejected by SES: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.rejected", ...logContext, error: result.error });
+      }
+      return ok(undefined);
+    case "report_dsn_failure_throttled":
+      this.logger.track(`Bounce throttled by SES; SQS redelivers: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.throttled", ...logContext, error: result.error });
+      return err(result.error);
+    case "report_dsn_failure_failed":
+      this.logger.track(`Bounce failed at SES; SQS redelivers: ${errorMessage(result.error.cause)}`, { code: "report_dsn_failure_to_envelope_sender.failed", ...logContext, error: result.error });
+      return err(result.error);
+  }
+}
+```
+
+- `bounceSender` is always `MAILER-DAEMON@{recipient domain}`, never the platform domain. SES requires it to be a verified identity; when the customer's domain is not verified for sending, SES rejects the call and the rejection is TRACKed as `rejected`.
+- Age is never a gate; it only labels an SES rejection.
+- No per-sender cap and no record of sent DSNs: `SendBounce` documents only a 1-per-second account rate and the 24-hour window, and no RFC limits DSNs per sender (RFC 3834's per-period limit covers personal/group responders and excludes DSNs, §1.1). An SQS redelivery after a successful send sends a duplicate DSN; that is accepted.
+
+## Infrastructure — `deploy/`
+
+```hcl
+# storage.tf
+resource "aws_sqs_queue" "report_dsn_failure" {
+  name                       = "${var.service_name}-report-dsn-failure"
+  visibility_timeout_seconds = 120
+  message_retention_seconds  = 86400
+}
+
+# compute.tf
+resource "aws_lambda_event_source_mapping" "report_dsn_failure" {
+  event_source_arn        = aws_sqs_queue.report_dsn_failure.arn
+  function_name           = aws_lambda_alias.production.arn
+  batch_size              = 1
+  function_response_types = ["ReportBatchItemFailures"]
+  scaling_config { maximum_concurrency = 2 }
+}
+```
+
+- `SESSend`: add `ses:SendBounce`.
+- `SQSSend` / `SQSConsume`: add `aws_sqs_queue.report_dsn_failure.arn`.
+- Main Lambda env: `REPORT_DSN_FAILURE_QUEUE_URL`.
+
+A second ESM on `signals` cannot be used: mappings on one queue compete for every message, and a mapping deletes messages that fail its filter criteria. `maximum_concurrency = 2` is the SQS ESM minimum; `SendBounce` is 1 TPS, and throttling is absorbed by SQS redelivery.
+
+## Risks
+
+- **Account reputation**: `SendBounce` has no tenant/configuration set, and its reference does not say whether DSNs count toward the account bounce rate. RFC 5321 §4.5.5 sends a DSN with a null (`<>`) reverse-path and generates no notification for a message with a null reverse-path, so a DSN that fails to deliver produces no bounce back to us. Tracking account reputation is a follow-up (tasks.md §Follow-ups).
+- **Bounce classification at the provider**: a `5.7.1` policy DSN may be classified as transient/content-rejected and not count toward the sender's hard-bounce rate. Not verified for SES or SendGrid.
+- **1 TPS**: bursts above ~1/s queue up; anything still queued after 24h surfaces as `window_expired`.
+
+## Related defects (fixed after this spec)
+
+- Fixed in `c4afde8`: the content sanitizer dropped every header mailparser did not return as a plain string (repeated headers, `Return-Path`, `References`, `List-*`). Headers are now read from the raw header lines.
+- Fixed in this change: `emx-inbound-worker.ts` hard-coded `dkimVerdict`/`dmarcVerdict` `PASS` for EMX exchange mail. The verdicts now come from DKIM we verify, else from the mail server's ARC seal when it matches `ARC_SEAL_DOMAINS`, else `GRAY`.
+
+## Testing
+
+- `isEnvelopeAuthenticated` / `shouldBounceDSNFailureBeSentToEnvelopeSender` — `it.each` over status × envelope (empty, `<>`, aligned, subdomain-aligned, unaligned) × verified domains × system × automated × force.
+- `verifyDkimDomains` — fixtures: valid single signature, valid + forged second signature (only valid domain returned), body-modified message (none), DNS failure (none).
+- Processor — each receipt-time path enqueues once when eligible; `block_hidden` and the Spoof block never enqueue; enqueue failure returns `err`.
+- `SesExchange` — error mapping (throttling, MessageRejected, other).
+- EMX exchange adapters — `reportDSNFailureToEnvelopeSender` returns `report_dsn_failure_unsupported`.
+- ReportDSNFailureToEnvelopeSenderWorker — sent, unsupported, window_expired TRACK, rejected TRACK, throttled/failed TRACK and `err`, Bounce_Sender is `MAILER-DAEMON@{recipient domain}`.
+- `create-handler` — SES message carries `providerMessageId`, `envelopeSender`; `report_dsn_failure_to_envelope_sender` routed before the SNS fallback.
+- Persistence — every inbound-email signal path (active, quarantine, each block path, Spoof block) persists `providerMessageId` and `envelopeSender`; `reprocessSignal` passes the stored values through.
+- `resolveInboundExchangeAdapter` — no alias, alias without `emxId`, missing exchange, inactive exchange → SES; active exchange → `adapters[emx.platform]`.

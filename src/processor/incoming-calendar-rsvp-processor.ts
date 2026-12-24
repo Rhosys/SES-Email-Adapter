@@ -32,11 +32,13 @@ import { MailparserMimeParser } from "../mime-parser.js";
 import type { CalendarForwarder } from "./calendar/calendar-forwarder.js";
 import { parseIcs } from "./calendar/ics-parser.js";
 import { collapseCalendarSignals } from "../api/calendar-collapse.js";
-import { isCalendarEventSignal } from "../types/calendar.js";
+import { isCalendarMeetingSignal } from "../types/calendar.js";
+import { calendarMeetingKey } from "./calendar/signal-lookup.js";
 import type { Logger } from "../logger.js";
 import { isEmailSignal } from "../types/index.js";
 import { extractFirstInReplyTo } from "./message-id.js";
-import type { Thread, AnySignal, CalendarRsvpResponse } from "../types/index.js";
+import type { Thread, AnySignal, Signal, CalendarRsvpResponse } from "../types/index.js";
+import type { CalendarMeetingData, CalendarRsvpData } from "../types/calendar.js";
 
 // ---------------------------------------------------------------------------
 // Narrow database surface — only what the RSVP loop touches. Kept minimal so the
@@ -45,7 +47,7 @@ import type { Thread, AnySignal, CalendarRsvpResponse } from "../types/index.js"
 
 export interface RsvpThreadStore {
   getThread(accountId: string, id: string): Promise<Result<Thread | null, DbError>>;
-  setCalendarEventRsvp(accountId: string, signalLookupId: string, rsvpResponse: CalendarRsvpResponse, sentRsvp?: { sesMessageId: string; outboundMsgId: string }): Promise<Result<boolean, DbError>>;
+  setCalendarEventRsvp(accountId: string, answered: Signal<CalendarMeetingData>, rsvpResponse: CalendarRsvpResponse, sentRsvp?: { sesMessageId: string; outboundMsgId: string }): Promise<Result<Signal<CalendarRsvpData>, DbError>>;
   // Load the thread's signals so the relay path can find the ORIGINAL stored invite for the
   // RSVP's event and collapse the group to its latest state. The inbound REPLY tells us the
   // event identity (via the HMAC proxy UID); the stored invite is what we actually relay.
@@ -88,7 +90,7 @@ export class IncomingCalendarRsvpProcessor {
       // Most likely the user hit "reply" on a forwarded invite instead of RSVPing. Tracked so
       // we can see how often that happens and decide whether such replies need handling.
       const inReplyToMsgId = inReplyTo ? extractFirstInReplyTo(inReplyTo) : null;
-      this.logger.track("Calendar RSVP: no calendar attachment on message — dropping.", {
+      this.logger.reportToDevTeam("Calendar RSVP: no calendar attachment on message — dropping.", {
         code: "processor.calendar_response.no_ics",
         recipient,
         compositeMailMessageId: msg.compositeMailMessageId,
@@ -131,9 +133,18 @@ export class IncomingCalendarRsvpProcessor {
       this.logger.warn("Calendar RSVP: failed to parse .ics — dropping.", {
         code: "processor.calendar_response.ics_parse_failed",
         recipient,
-        reason: parseResult.error.reason,
+        error: parseResult.error,
       });
       return ok(undefined);
+    }
+    for (const untracked of parseResult.value.untrackedProperties) {
+      this.logger.warn(`iCalendar property ${untracked.property} on ${untracked.component} is not tracked; it is not kept or forwarded.`, {
+        code: "ics_parser.untracked_property",
+        levelThreshold: 20,
+        untracked,
+        recipient,
+        calendarEvent: parseResult.value.calendarData,
+      });
     }
 
     // --- 3. Stateless validation (METHOD:REPLY + PARTSTAT + proxy-UID HMAC) ---
@@ -147,7 +158,8 @@ export class IncomingCalendarRsvpProcessor {
       return ok(undefined);
     }
 
-    const { decision, accountId, threadId, originalVeventUid } = validation.value;
+    const { decision, accountId, threadId, originalVeventUid, recurrenceId } = validation.value;
+    const answeredMeetingKey = calendarMeetingKey({ veventUid: originalVeventUid, ...(recurrenceId !== undefined ? { recurrenceId } : {}) });
 
     // --- 4. Look up the thread (identity is HMAC-authoritative from here on) ---
     const threadResult = await this.threadStore.getThread(accountId, threadId);
@@ -169,14 +181,14 @@ export class IncomingCalendarRsvpProcessor {
     const groupResult = await this.threadStore.listSignals(accountId, threadId, { limit: 100 });
     if (groupResult.isErr()) return err(groupResult.error);
     const inviteGroup = groupResult.value.items
-      .filter(isCalendarEventSignal)
-      .filter(s => s.data.veventUid === originalVeventUid);
+      .filter(isCalendarMeetingSignal)
+      .filter(s => calendarMeetingKey(s.data) === answeredMeetingKey);
     if (inviteGroup.length === 0) {
       this.logger.warn("Calendar RSVP: no stored invite found for the event — dropping.", {
         code: "processor.calendar_response.invite_not_found",
         accountId,
         threadId,
-        veventUid: originalVeventUid,
+        rsvp: validation.value,
       });
       return ok(undefined);
     }
@@ -224,18 +236,18 @@ export class IncomingCalendarRsvpProcessor {
     const sentMessageId = replyResult.value.messageId;
     const recordResult = await this.threadStore.setCalendarEventRsvp(
       accountId,
-      winnerSignal.signalLookupId,
+      winnerSignal,
       { decision, respondedAt: DateTime.utc().toISO()! },
       sentMessageId ? { sesMessageId: sentMessageId, outboundMsgId: replyResult.value.outboundMsgId } : undefined,
     );
     if (recordResult.isErr()) return err(recordResult.error);
 
-    this.logger.track("Calendar RSVP processed successfully.", {
+    this.logger.reportToDevTeam("Calendar RSVP processed successfully.", {
       code: "processor.calendar_response.success",
       accountId,
       threadId,
-      decision,
-      originalVeventUid,
+      rsvp: validation.value,
+      calendarEvent: winnerSignal,
     });
 
     return ok(undefined);

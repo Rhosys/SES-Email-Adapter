@@ -1,5 +1,7 @@
+import { PRODUCT_NAME } from "../constants.js";
+
 /** Centralised tag prefix — single source of truth for the codename namespace. */
-export const TAG_PREFIX = "X-Numaeel-";
+export const TAG_PREFIX = `X-${PRODUCT_NAME}-`;
 
 /** Pre-built tag name constants for use in feedback processing. */
 export const TAG_TYPE = `${TAG_PREFIX}Type`;
@@ -20,8 +22,8 @@ export const TAG_HOP_COUNT = `${TAG_PREFIX}Hop-Count`;
 export const MAX_HOP_COUNT = 100;
 
 /** Parses the hop-count header off an inbound message's headers map; missing/malformed reads as no prior hop. */
-export function parseHopCount(headers: Record<string, string>): number | undefined {
-  const value = headers[TAG_HOP_COUNT.toLowerCase()];
+export function parseHopCount(headers: Record<string, string[]>): number | undefined {
+  const value = headers[TAG_HOP_COUNT.toLowerCase()]?.[0];
   if (!value) return undefined;
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;

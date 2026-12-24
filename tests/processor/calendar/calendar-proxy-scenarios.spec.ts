@@ -14,12 +14,9 @@ import { CalendarForwarder } from "../../../src/processor/calendar/calendar-forw
 import type { ForwardInviteOpts } from "../../../src/processor/calendar/calendar-forwarder.js";
 import { IncomingCalendarRsvpProcessor } from "../../../src/processor/incoming-calendar-rsvp-processor.js";
 import type { RsvpThreadStore } from "../../../src/processor/incoming-calendar-rsvp-processor.js";
-import { handlePostApprovalCalendar } from "../../../src/processor/calendar/post-approval-handler.js";
-import type { PostApprovalCalendarHandlerDeps } from "../../../src/processor/calendar/post-approval-handler.js";
-import { CalendarExtractor } from "../../../src/processor/calendar/calendar-event-extraction.js";
 import { buildProxyUid as buildProxyUidRaw } from "../../../src/processor/calendar/proxy-uid.js";
 import { buildCalendarSignalLookupId } from "../../../src/processor/calendar/signal-lookup.js";
-import type { CalendarEventData } from "../../../src/types/calendar.js";
+import type { CalendarMeetingData } from "../../../src/types/calendar.js";
 import type { Signal, Thread, Attachment, AnySignal } from "../../../src/types/index.js";
 import type { InboundSignalMessage } from "../../../src/processor/incoming-email-processor.js";
 import type { EmailContentStore } from "../../../src/content-store.js";
@@ -36,6 +33,7 @@ import ICAL from "ical.js";
 // ---------------------------------------------------------------------------
 
 import { makeHmacGeneratorFake } from "../../helpers/hmac-generator-fake.js";
+import { originalCalendar } from "../../helpers/original-calendar.js";
 import { mimeCalendarPart } from "../../helpers/mime.js";
 
 const hmac = makeHmacGeneratorFake();
@@ -74,10 +72,10 @@ function rawIcsOf(emailService: EmailService): string {
   return mimeCalendarPart(rawData).body;
 }
 
-function makeCalendarSignal(overrides: Partial<CalendarEventData> = {}): Signal<CalendarEventData> {
+function makeCalendarSignal(overrides: Partial<CalendarMeetingData> = {}): Signal<CalendarMeetingData> {
   return {
     id: "sgn-cal-001",
-    signalLookupId: buildCalendarSignalLookupId(ORGANIZER_EMAIL, VEVENT_UID),
+    signalLookupId: buildCalendarSignalLookupId({ from: ORGANIZER_EMAIL, organizer: ORGANIZER_EMAIL, veventUid: VEVENT_UID }),
     accountId: VALID_ACC_ID,
     threadId: VALID_ARC_ID,
     source: "signal",
@@ -99,9 +97,10 @@ function makeCalendarSignal(overrides: Partial<CalendarEventData> = {}): Signal<
       sequence: 1,
       status: "CONFIRMED",
       linkedSignalId: "sgn-email-001",
+      original: originalCalendar(),
       ...overrides,
     },
-  } as Signal<CalendarEventData>;
+  } as Signal<CalendarMeetingData>;
 }
 
 function makeForwarder(emailService?: EmailService): CalendarForwarder {
@@ -171,7 +170,7 @@ function rawRsvpEmailFrom(icsContent: string): Uint8Array {
 }
 
 /** The ORIGINAL stored REQUEST invite the relay path loads and relays off (veventUid = VEVENT_UID). */
-function makeStoredInvite(): Signal<CalendarEventData> {
+function makeStoredInvite(): Signal<CalendarMeetingData> {
   return makeCalendarSignal();
 }
 
@@ -216,6 +215,8 @@ function makeRsvpMessage(): InboundSignalMessage {
     primaryRecipient: `${VALID_ARC_ID}@${VALID_ACC_ID}.${SERVICE_DOMAIN}`,
     dkimVerdict: "PASS",
     dmarcVerdict: "PASS",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
   };
 }
 
@@ -254,10 +255,9 @@ describe("Scenario: calendar invite from approved sender is forwarded to user's 
     const comp = new ICAL.Component(parsed);
     expect(comp.getFirstPropertyValue("method")).toBe("REQUEST");
 
-    // The ATTENDEE is the user's real calendar address
+    // The organizer's attendees are kept, and the user is listed at their real calendar address
     const vevent = comp.getFirstSubcomponent("vevent")!;
-    const attendee = vevent.getFirstProperty("attendee")!;
-    expect(attendee.getFirstValue()).toBe(`mailto:${FORWARDING_ADDRESS}`);
+    expect(vevent.getAllProperties("attendee").map(p => p.getFirstValue())).toEqual(["mailto:bob@company.com", `mailto:${FORWARDING_ADDRESS}`]);
   });
 });
 
@@ -433,8 +433,8 @@ describe("Scenario: native calendar REPLY is validated and forwarded to organize
     expect(sendCall.to).toEqual([ORGANIZER_EMAIL]);
 
     // RSVP was recorded on the stored invite for the original UID.
-    const [, signalLookupId, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
-    expect(signalLookupId).toBe(makeStoredInvite().signalLookupId);
+    const [, calendarSignal, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect(calendarSignal.signalLookupId).toBe(makeStoredInvite().signalLookupId);
     expect(rsvp.decision).toBe("accepted");
   });
 });
@@ -487,134 +487,6 @@ describe("Scenario: invalid accountId checksum is not routed to the RSVP process
 });
 
 // ===========================================================================
-// Scenario 8: Quarantined email with .ics approved → calendar signal created
-//             → forwarded to calendarForwardingAddress
-// ===========================================================================
-
-describe("Scenario: approving quarantined email triggers calendar forwarding", () => {
-  // WHY: When a user approves a quarantined sender, pending calendar invites must
-  // be delivered retroactively. Without post-approval forwarding, the user would
-  // need to manually find and add the event — defeating the purpose of the proxy.
-
-  it("creates calendar signal and forwards .ics when quarantined signal is approved", async () => {
-    const VALID_ICS = [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//Test//Test//EN",
-      "METHOD:REQUEST",
-      "BEGIN:VEVENT",
-      `UID:${VEVENT_UID}`,
-      "DTSTART:20250315T140000Z",
-      "DTEND:20250315T150000Z",
-      "SUMMARY:Quarterly Planning",
-      `ORGANIZER;CN=${ORGANIZER_CN}:mailto:${ORGANIZER_EMAIL}`,
-      "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@company.com",
-      "SEQUENCE:1",
-      "END:VEVENT",
-      "END:VCALENDAR",
-    ].join("\r\n");
-
-    const threadDb = {
-      saveSignal: vi.fn().mockResolvedValue(ok(undefined)),
-      saveCalendarEventSignal: vi.fn().mockResolvedValue(ok(undefined)),
-      updateThread: vi.fn().mockResolvedValue(ok(undefined)),
-    } as unknown as PostApprovalCalendarHandlerDeps["threadDb"];
-
-    const accountDb = {
-      getAccount: vi.fn().mockResolvedValue(ok({ defaultCalendarInviteForwardingTargetId: FORWARDING_ADDRESS })),
-    } as unknown as PostApprovalCalendarHandlerDeps["accountDb"];
-
-    const calendarIForwardingServiceEmailService = makeEmailService();
-    const calendarForwarder = new CalendarForwarder({
-      emailService: calendarIForwardingServiceEmailService,
-      serviceDomain: SERVICE_DOMAIN,
-      hmac,
-    });
-
-    const contentStore = {
-      createReadUrl: vi.fn().mockResolvedValue("https://signed-url"),
-      getContent: vi.fn().mockResolvedValue(new TextEncoder().encode(VALID_ICS)),
-      saveRawEmail: vi.fn().mockResolvedValue(undefined),
-      createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }),
-      saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined),
-    } as unknown as PostApprovalCalendarHandlerDeps["contentStore"];
-
-    const deps: PostApprovalCalendarHandlerDeps = {
-      threadDb,
-      accountDb,
-      contentStore,
-      calendarForwarder,
-      logger: createMockLogger(),
-    };
-
-    const signal: Signal = {
-      id: "sgn-email-quarantined-001",
-      signalLookupId: "ses-quarantined-001",
-      threadId: "arc-001",
-      accountId: "acct-test-001",
-      source: "email",
-      type: "email",
-      status: "active",
-      labels: [],
-      createdAt: "2025-03-15T09:00:00Z",
-      data: {
-        receivedAt: "2025-03-15T09:00:00Z",
-        from: { address: ORGANIZER_EMAIL, name: ORGANIZER_CN },
-        to: [{ address: ALIAS_ADDRESS }],
-        cc: [],
-        subject: "Quarterly Planning",
-        attachments: [
-          { filename: "invite.ics", mimeType: "text/calendar", sizeBytes: 500, s3Key: "emails/quarantined/invite.ics" },
-        ] as Attachment[],
-        headers: {},
-        recipientAddress: ALIAS_ADDRESS,
-        workflow: "job",
-        workflowData: { workflow: "job", isReply: false, sentiment: "neutral", requiresReply: false, jobType: "interview_request" },
-        tags: [],
-        summary: "Quarterly Planning",
-        s3Key: "emails/quarantined-001",
-      actions: [],
-      },
-    } as Signal;
-
-    const arc: Thread = {
-      id: "arc-001",
-      accountId: "acct-test-001",
-      workflow: "job",
-      labels: [],
-      status: "active",
-      summary: "Quarterly Planning",
-      lastSignalAt: "2025-03-15T09:00:00Z",
-      createdAt: "2025-03-15T09:00:00Z",
-      updatedAt: "2025-03-15T09:00:00Z",
-      sender: { address: "sender@example.com" },
-      recipientAddress: "user@example.com",
-      subject: "Test email",
-    };
-
-    // The caller (signalsApi.ts) runs extraction before the thread's single create/update
-    // write, then passes the result in — mirror that here rather than calling with 3 args.
-    const extraction = await new CalendarExtractor(deps.contentStore, deps.logger).extract(signal.data.attachments ?? []);
-    await handlePostApprovalCalendar(signal, arc, deps, extraction);
-
-    // Calendar signal was saved
-    expect(threadDb.saveCalendarEventSignal).toHaveBeenCalledOnce();
-    const savedSignal = (threadDb.saveCalendarEventSignal as ReturnType<typeof vi.fn>).mock.calls[0]![0];
-    expect(savedSignal.type).toBe("calendar_event");
-    expect(savedSignal.source).toBe("signal");
-    expect(savedSignal.data.organizer).toBe(ORGANIZER_EMAIL);
-    expect(savedSignal.data.veventUid).toBe(VEVENT_UID);
-    expect(savedSignal.data.linkedSignalId).toBe("sgn-email-quarantined-001");
-
-    // Calendar invite was forwarded
-    const emailSend = calendarIForwardingServiceEmailService.sendRaw as ReturnType<typeof vi.fn>;
-    expect(emailSend).toHaveBeenCalledOnce();
-    const sendArgs = emailSend.mock.calls[0]![0];
-    expect(sendArgs.to).toEqual([FORWARDING_ADDRESS]);
-  });
-});
-
-// ===========================================================================
 // Scenario 9: API returns CalendarData from the calendar signal (not the
 //             email signal) when listing arc signals
 // ===========================================================================
@@ -640,17 +512,12 @@ describe("Scenario: CalendarData is sourced from calendar signal, not email sign
     expect(calendarSignal.data.method).toBe("REQUEST");
     expect(calendarSignal.data.veventUid).toBe(VEVENT_UID);
 
-    // signalLookupId enables O(1) event state lookup
-    expect(calendarSignal.signalLookupId).toBe(`cal-${ORGANIZER_EMAIL}-${VEVENT_UID}`);
+    expect(calendarSignal.signalLookupId).toBe(buildCalendarSignalLookupId({ from: ORGANIZER_EMAIL, organizer: ORGANIZER_EMAIL, veventUid: VEVENT_UID }));
 
     // linkedSignalId traces back to the originating email signal
     expect(calendarSignal.data.linkedSignalId).toBe("sgn-email-001");
   });
 
-  it("buildCalendarSignalLookupId produces the correct key format", () => {
-    const lookupId = buildCalendarSignalLookupId(ORGANIZER_EMAIL, VEVENT_UID);
-    expect(lookupId).toBe(`cal-${ORGANIZER_EMAIL}-${VEVENT_UID}`);
-  });
 });
 
 // ===========================================================================
@@ -674,9 +541,9 @@ describe("Scenario: native RSVP decision is recorded on the calendar event", () 
 
     await processor.process(makeRsvpMessage());
 
-    const [accountId, signalLookupId, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    const [accountId, calendarSignal, rsvp] = (threadStore.setCalendarEventRsvp as ReturnType<typeof vi.fn>).mock.calls[0]!;
     expect(accountId).toBe(VALID_ACC_ID);
-    expect(signalLookupId).toBe(`cal-${ORGANIZER_EMAIL}-${VEVENT_UID}`);
+    expect(calendarSignal.signalLookupId).toBe(buildCalendarSignalLookupId({ from: ORGANIZER_EMAIL, organizer: ORGANIZER_EMAIL, veventUid: VEVENT_UID }));
     expect(rsvp.decision).toBe("tentative");
     expect(rsvp.respondedAt).toBeDefined();
   });

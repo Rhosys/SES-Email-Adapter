@@ -253,24 +253,20 @@ describe("ICS conformance — real-world calendar provider samples", () => {
     expect(Object.keys(calendarData)).not.toContain("alarm");
   });
 
-  it("Google Calendar: X-GOOGLE-CONFERENCE preserved as x-property", () => {
+  it("Google Calendar: X-GOOGLE-CONFERENCE preserved", () => {
     const result = parseIcs(toBytes(GOOGLE_CALENDAR_ICS));
     expect(result.isOk()).toBe(true);
     const { calendarData } = result._unsafeUnwrap();
 
-    expect(calendarData.xProperties).toBeDefined();
-    expect(calendarData.xProperties!["X-GOOGLE-CONFERENCE"]).toBe(
-      "https://meet.google.com/abc-defg-hij"
-    );
+    expect(calendarData.original.vevent.xGoogleConference?.value).toBe("https://meet.google.com/abc-defg-hij");
   });
 
-  it("Outlook: X-MICROSOFT-CDO-BUSYSTATUS preserved as x-property", () => {
+  it("Outlook: X-MICROSOFT-CDO-BUSYSTATUS preserved", () => {
     const result = parseIcs(toBytes(OUTLOOK_ICS));
     expect(result.isOk()).toBe(true);
     const { calendarData } = result._unsafeUnwrap();
 
-    expect(calendarData.xProperties).toBeDefined();
-    expect(calendarData.xProperties!["X-MICROSOFT-CDO-BUSYSTATUS"]).toBe("BUSY");
+    expect(calendarData.original.vevent.xMicrosoftCdoBusystatus?.value).toBe("BUSY");
   });
 
   it("Google Calendar: attendees parsed with CN and PARTSTAT", () => {
@@ -315,9 +311,10 @@ describe("ICS conformance — RFC 5545 edge cases via ical.js", () => {
     expect(result.isOk()).toBe(true);
     const { calendarData } = result._unsafeUnwrap();
     // ical.js may reorder RRULE parts — verify all parts are present
-    expect(calendarData.recurrenceRule).toContain("FREQ=MONTHLY");
-    expect(calendarData.recurrenceRule).toContain("BYDAY=2MO");
-    expect(calendarData.recurrenceRule).toContain("COUNT=12");
+    const [rrule] = calendarData.original.vevent.rrule ?? [];
+    expect(rrule?.value).toContain("FREQ=MONTHLY");
+    expect(rrule?.value).toContain("BYDAY=2MO");
+    expect(rrule?.value).toContain("COUNT=12");
   });
 
   it("handles RECURRENCE-ID for exception to recurring event", () => {
@@ -595,7 +592,7 @@ describe("ICS conformance — adversarial samples", () => {
     expect(toBytes(ics).byteLength).toBeGreaterThan(MAX_FILE_SIZE);
     const result = parseIcs(toBytes(ics));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("File exceeds 1 MB size limit");
+    expect(result._unsafeUnwrapErr().type).toBe("file_too_large");
   });
 
   it("rejects VTIMEZONE bomb — 101 timezone definitions", () => {
@@ -630,7 +627,7 @@ describe("ICS conformance — adversarial samples", () => {
 
     const result = parseIcs(toBytes(ics));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Suspected VTIMEZONE bomb");
+    expect(result._unsafeUnwrapErr().type).toBe("vtimezone_bomb");
   });
 
   it("rejects deeply nested components exceeding depth 5", () => {
@@ -669,7 +666,7 @@ describe("ICS conformance — adversarial samples", () => {
 
     const result = parseIcs(toBytes(ics));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Excessive nesting depth");
+    expect(result._unsafeUnwrapErr().type).toBe("excessive_nesting");
   });
 
   it("truncates excessive attendees to 100 — attacker floods ATTENDEE list", () => {
@@ -702,35 +699,15 @@ describe("ICS conformance — adversarial samples", () => {
   });
 
   it.each([
-    {
-      label: "completely garbage binary data",
-      ics: "\x00\x01\x02\x03\x04\x05 random binary garbage \xFF\xFE",
-      expectedReasonPattern: /^Malformed iCal structure:/,
-    },
-    {
-      label: "HTML disguised as .ics",
-      ics: "<html><body><script>alert('xss')</script></body></html>",
-      expectedReasonPattern: /^Malformed iCal structure:/,
-    },
-    {
-      label: "JSON payload in .ics extension",
-      ics: '{"event": "fake", "method": "REQUEST"}',
-      expectedReasonPattern: /^Malformed iCal structure:/,
-    },
-    {
-      label: "VCALENDAR with no content between BEGIN/END",
-      ics: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR",
-      expectedReasonPattern: /no VEVENT component found/,
-    },
-    {
-      label: "truncated mid-property",
-      ics: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:trunc",
-      expectedReasonPattern: /^Malformed iCal structure:/,
-    },
-  ])("rejects malformed input: $label", ({ ics, expectedReasonPattern }) => {
+    { label: "completely garbage binary data", ics: "\x00\x01\x02\x03\x04\x05 random binary garbage \xFF\xFE", expectedType: "malformed_ical" },
+    { label: "HTML disguised as .ics", ics: "<html><body><script>alert('xss')</script></body></html>", expectedType: "malformed_ical" },
+    { label: "JSON payload in .ics extension", ics: '{"event": "fake", "method": "REQUEST"}', expectedType: "malformed_ical" },
+    { label: "VCALENDAR with no content between BEGIN/END", ics: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR", expectedType: "no_vevent" },
+    { label: "truncated mid-property", ics: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:trunc", expectedType: "malformed_ical" },
+  ])("rejects malformed input: $label", ({ ics, expectedType }) => {
     const result = parseIcs(toBytes(ics));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toMatch(expectedReasonPattern);
+    expect(result._unsafeUnwrapErr().type).toBe(expectedType);
   });
 
   it("handles .ics with VALARM containing ACTION:PROCEDURE (security risk)", () => {
@@ -821,6 +798,6 @@ describe("ICS conformance — adversarial samples", () => {
 
     const result = parseIcs(toBytes(ics));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Parsed calendar data exceeds 100 KB limit");
+    expect(result._unsafeUnwrapErr().type).toBe("parsed_data_too_large");
   });
 });

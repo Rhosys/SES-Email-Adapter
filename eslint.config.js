@@ -37,13 +37,13 @@ export default [
     rules: {
       "no-restricted-imports": ["error", {
         paths: [
-          { name: "jsqr", message: "Content parsing must happen in src/isolated/ (ADR 011)." },
-          { name: "pngjs", message: "Content parsing must happen in src/isolated/ (ADR 011)." },
-          { name: "jpeg-js", message: "Content parsing must happen in src/isolated/ (ADR 011)." },
-          { name: "jszip", message: "Content parsing must happen in src/isolated/ (ADR 011)." },
-          { name: "mailparser", message: "Content parsing must happen in src/isolated/ (ADR 011)." },
-          { name: "dompurify", message: "Content parsing must happen in src/isolated/ (ADR 011)." },
-          { name: "happy-dom", message: "Content parsing must happen in src/isolated/ (ADR 011)." },
+          { name: "jsqr", message: "Message body decoding must happen in src/isolated/ (ADR 011)." },
+          { name: "pngjs", message: "Message body decoding must happen in src/isolated/ (ADR 011)." },
+          { name: "jpeg-js", message: "Message body decoding must happen in src/isolated/ (ADR 011)." },
+          { name: "jszip", message: "Message body decoding must happen in src/isolated/ (ADR 011)." },
+          { name: "mailparser", message: "Message body decoding must happen in src/isolated/ (ADR 011)." },
+          { name: "dompurify", message: "Message body decoding must happen in src/isolated/ (ADR 011)." },
+          { name: "happy-dom", message: "Message body decoding must happen in src/isolated/ (ADR 011)." },
         ],
       }],
     },

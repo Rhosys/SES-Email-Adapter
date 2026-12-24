@@ -9,6 +9,9 @@ import type { BodyHeightEstimate } from "../types/index.js";
 import { S3ObjectStorage, type PresignedPost, type UploadField, type S3UploadError } from "../s3-object-storage.js";
 import { type Result } from "neverthrow";
 import { resolveContentType, ensureFilenameExtension, buildContentDisposition } from "./mime.js";
+import { verifyDkimDomains } from "./dkim-verifier.js";
+import { parseHeaderLines, toEmailHeaderFields } from "./email-headers.js";
+import type { EmailHeaderFields } from "../types/index.js";
 
 // Lambda timeout is 60s (see deploy/compute.tf). Emitting a TRACK log past this
 // threshold surfaces invocations that are close to timing out, before they start
@@ -169,13 +172,16 @@ interface ContentSanitizeResponse {
     /** Estimated rendered height (px) of htmlBody at several frame widths — a layout-free heuristic, see estimateBodyHeights. */
     htmlBodyHeights?: BodyHeightEstimate[];
     attachments: AttachmentRef[];
-    headers: Record<string, string>;
+    headers: Record<string, string[]>;
+    headerFields: EmailHeaderFields;
     sentAt?: string;
     assets?: ExtractedAsset[];
     links?: ExtractedLink[];
     droppedAttachments?: DroppedAttachment[];
     inlineImages?: InlineImageRef[];
     bounce?: BounceInfo;
+    /** Lowercased d= of every DKIM-Signature that verified against DNS — see verifyDkimDomains. */
+    verifiedDkimDomains: string[];
   };
 }
 
@@ -328,9 +334,19 @@ async function uploadViaPresignedPost(
 // Handler
 // ---------------------------------------------------------------------------
 
-// Wraps processEmail so that any exception we didn't anticipate becomes a structured
-// ContentSanitizeError instead of an opaque Lambda "Unhandled" FunctionError — the
-// processor can then surface the real message/type instead of just "Unhandled".
+/**
+ * Content Sanitizer Lambda entry point. Decodes the inbound message body — MIME part tree,
+ * transfer encodings, HTML, images, archives — inside an execution environment that holds no
+ * AWS credentials, and returns only structured results to the processor.
+ *
+ * It exists to contain exploits in the body-decoding libraries (mailparser, happy-dom,
+ * DOMPurify, image decoders, jszip), not to keep malicious bytes out of the system: every byte
+ * is sender-controlled and is stored and read elsewhere regardless. Reading a single header line
+ * does not require this boundary (ADR 011).
+ *
+ * Unanticipated exceptions are returned as a structured ContentSanitizeError rather than an
+ * opaque Lambda "Unhandled" FunctionError, so the processor can surface the real message/type.
+ */
 export async function handler(event: ContentSanitizeRequest): Promise<ContentSanitizeResponse | ContentSanitizeError> {
   const start = Date.now();
   let logger: Logger | undefined;
@@ -354,7 +370,7 @@ export async function handler(event: ContentSanitizeRequest): Promise<ContentSan
   // the await itself never returns. This is a plain timer, not a Promise.race, precisely
   // so it still fires even if the awaited work hangs all the way to the Lambda timeout.
   const slowInvocationTimer = setTimeout(() => {
-    logger?.track("Content sanitizer invocation exceeded 50s — at risk of Lambda timeout.", { code: "content_sanitizer.slow_invocation", elapsedMs: Date.now() - start, accountId: event.accountId, rawMime: diagnostics.rawMime?.toString("latin1") });
+    logger?.reportToDevTeam("Content sanitizer invocation exceeded 50s — at risk of Lambda timeout.", { code: "content_sanitizer.slow_invocation", elapsedMs: Date.now() - start, accountId: event.accountId, rawMime: diagnostics.rawMime?.toString("latin1") });
   }, SLOW_INVOCATION_THRESHOLD_MS);
 
   // One happy-dom Window for the whole invocation (DOMPurify + post-processing + link
@@ -453,7 +469,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
     const parseElapsedMs = Date.now() - parseStart;
     logger?.trackPoint("mime_parse_complete");
     if (parseElapsedMs > SLOW_PARSE_THRESHOLD_MS) {
-      logger?.track("MIME parse exceeded 10s.", { code: "content_sanitizer.slow_parse", elapsedMs: parseElapsedMs, sizeBytes: rawMime.length, accountId: event.accountId, rawMime: rawMime.toString("latin1") });
+      logger?.reportToDevTeam("MIME parse exceeded 10s.", { code: "content_sanitizer.slow_parse", elapsedMs: parseElapsedMs, sizeBytes: rawMime.length, accountId: event.accountId, rawMime: rawMime.toString("latin1") });
     }
   } catch (e) {
     return {
@@ -600,7 +616,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
   logger?.trackPoint("attachments_processed", { attachmentRefCount: attachmentRefs.length, inlineImageCount: inlineImages.length, inlineImageRefCount: inlineImageRefs.length, droppedCount: droppedAttachments.length });
   if (droppedAttachments.length > 0) {
     const reasonSummary = summarizeDroppedReasons(droppedAttachments);
-    logger?.track(`Attachment(s) dropped from message: ${reasonSummary}`, {
+    logger?.reportToDevTeam(`Attachment(s) dropped from message: ${reasonSummary}`, {
       code: "content_sanitizer.attachments_dropped",
       accountId: event.accountId,
       droppedCount: droppedAttachments.length,
@@ -722,17 +738,7 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
   const replyTo = parseAddress(parsed.replyTo);
   const subject = parsed.subject ?? "";
 
-  // Extract headers as flat Record<string, string> — only include headers
-  // that are natively strings. Structured headers (address objects) are already
-  // captured as from/to/cc fields and must not be coerced.
-  const headers: Record<string, string> = {};
-  if (parsed.headers) {
-    for (const [key, value] of parsed.headers) {
-      if (typeof value === "string") {
-        headers[key] = value;
-      }
-    }
-  }
+  const headers = parseHeaderLines(parsed.headerLines);
   logger?.trackPoint("headers_extracted", { headerCount: Object.keys(headers).length });
 
   // 7. Extract scannable assets (QR codes, PKPass barcodes) — best-effort
@@ -757,6 +763,8 @@ async function processEmail(event: ContentSanitizeRequest, window: Window, logge
       subject,
       attachments: attachmentRefs,
       headers,
+      headerFields: toEmailHeaderFields(headers),
+      verifiedDkimDomains: await verifyDkimDomains(rawMime, undefined, logger),
     },
   };
 

@@ -12,6 +12,7 @@ const mockClient = {
   connect: vi.fn().mockResolvedValue(undefined),
   mailboxOpen: vi.fn().mockResolvedValue(mockMailbox),
   logout: vi.fn().mockResolvedValue(undefined),
+  on: vi.fn(),
   search: vi.fn().mockResolvedValue([]),
   fetchOne: vi.fn().mockResolvedValue(null),
   mailbox: mockMailbox,
@@ -60,7 +61,7 @@ const mockLogger: Logger = {
   getInvocationId: vi.fn().mockReturnValue("test"),
   trackPoint: vi.fn(),
   info: vi.fn(),
-  track: vi.fn(),
+  reportToDevTeam: vi.fn(),
   warn: vi.fn(),
   error: vi.fn(),
   critical: vi.fn(),
@@ -338,5 +339,13 @@ describe("ImapAdapter.deactivate", () => {
     // No ImapFlow methods should be called
     expect(mockClient.connect).not.toHaveBeenCalled();
     expect(mockClient.logout).not.toHaveBeenCalled();
+  });
+});
+
+describe("ImapAdapter.reportDSNFailureToEnvelopeSender", () => {
+  it("returns report_dsn_failure_unsupported without connecting, because an IMAP mailbox received the message on its own server", async () => {
+    const result = await createAdapter().reportDSNFailureToEnvelopeSender({ providerMessageId: "msg-1", recipient: "user@example.com", bounceSender: "MAILER-DAEMON@example.com", status: "block_reject" });
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "report_dsn_failure_unsupported" });
+    expect(mockClient.connect).not.toHaveBeenCalled();
   });
 });

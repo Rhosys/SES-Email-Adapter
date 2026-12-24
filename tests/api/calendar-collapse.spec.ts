@@ -1,16 +1,17 @@
 import { describe, it, expect } from "vitest";
 import { collapseCalendarSignals } from "../../src/api/calendar-collapse.js";
 import type { Signal } from "../../src/types/index.js";
-import type { CalendarEventData } from "../../src/types/calendar.js";
+import type { CalendarMeetingData, CalendarMeetingMethod } from "../../src/types/calendar.js";
+import { originalCalendar } from "../helpers/original-calendar.js";
 
 function cal(overrides: {
   id: string;
   veventUid?: string;
-  method?: string;
+  method?: CalendarMeetingMethod;
   sequence?: number;
   createdAt?: string;
-  data?: Partial<CalendarEventData>;
-}): Signal<CalendarEventData> {
+  data?: Partial<CalendarMeetingData>;
+}): Signal<CalendarMeetingData> {
   const veventUid = overrides.veventUid ?? "uid-1";
   return {
     id: overrides.id,
@@ -34,12 +35,23 @@ function cal(overrides: {
       method: overrides.method ?? "REQUEST",
       sequence: overrides.sequence ?? 0,
       linkedSignalId: "sgn-email-1",
+      original: originalCalendar(),
       ...overrides.data,
     },
   };
 }
 
 describe("collapseCalendarSignals", () => {
+  it("a recurring meeting's master and its RECURRENCE-ID occurrence are two meetings, each its own winner", () => {
+    const master = cal({ id: "s1", sequence: 0, data: { original: originalCalendar({ rrule: [{ value: "FREQ=WEEKLY" }] }) } });
+    const occurrence = cal({ id: "s2", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: { recurrenceId: "2025-03-22T10:00:00.000Z" } });
+
+    const result = collapseCalendarSignals([master, occurrence]);
+
+    expect([...result.winners.keys()].sort()).toEqual(["s1", "s2"]);
+    expect(result.superseded.size).toBe(0);
+  });
+
   it("an invite that did not ask the alias to respond is not rsvpable", () => {
     const result = collapseCalendarSignals([cal({ id: "s1", data: { rsvpRequested: false } })]);
     expect(result.winners.get("s1")).toEqual({ rsvpable: false });
@@ -90,9 +102,7 @@ describe("collapseCalendarSignals", () => {
     const result = collapseCalendarSignals([update]);
 
     expect(result.winners.get("s2")).toEqual({ rsvpable: true });
-    expect(result.orphans).toEqual([
-      { veventUid: "uid-1", signalId: "s2", method: "REQUEST", sequence: 3, reason: "update_without_prior" },
-    ]);
+    expect(result.orphans).toEqual([{ calendarEvent: update, reason: "update_without_prior" }]);
   });
 
   it("cancellation with prior: cancelledAt set from CANCEL, prior superseded, no orphan", () => {
@@ -112,9 +122,7 @@ describe("collapseCalendarSignals", () => {
     const result = collapseCalendarSignals([cancel]);
 
     expect(result.winners.get("s2")).toEqual({ rsvpable: false, cancelledAt: "2025-03-16T09:00:00Z" });
-    expect(result.orphans).toEqual([
-      { veventUid: "uid-1", signalId: "s2", method: "CANCEL", sequence: 0, reason: "cancellation_without_prior" },
-    ]);
+    expect(result.orphans).toEqual([{ calendarEvent: cancel, reason: "cancellation_without_prior" }]);
   });
 
   it("cancellation supersedes an update: cancelled wins, no previousValues diff computed", () => {
@@ -175,6 +183,71 @@ describe("collapseCalendarSignals", () => {
     expect(result.superseded.has("s1")).toBe(true);
     expect(result.superseded.has("s2")).toBe(true);
     expect(result.winners.get("s3")).toEqual({ rsvpable: true });
+  });
+
+  it("same sequence: a REQUEST processed after a CANCEL with a later DTSTAMP stays cancelled", () => {
+    const cancel = cal({ id: "s1", method: "CANCEL", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: { dtstamp: "2025-03-16T08:00:00Z" } });
+    const lateRequest = cal({ id: "s2", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:05:00Z", data: { dtstamp: "2025-03-15T08:00:00Z" } });
+
+    const result = collapseCalendarSignals([cancel, lateRequest]);
+
+    expect(result.winners.has("s1")).toBe(true);
+    expect(result.winners.get("s1")?.cancelledAt).toBeDefined();
+    expect(result.superseded.has("s2")).toBe(true);
+  });
+
+  it("same sequence: the later DTSTAMP wins even when it was processed first", () => {
+    const laterStamped = cal({ id: "s1", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: { dtstamp: "2025-03-16T08:00:00Z", location: "Room B" } });
+    const earlierStamped = cal({ id: "s2", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:05:00Z", data: { dtstamp: "2025-03-15T08:00:00Z" } });
+
+    const result = collapseCalendarSignals([laterStamped, earlierStamped]);
+
+    expect(result.winners.has("s1")).toBe(true);
+    expect(result.superseded.has("s2")).toBe(true);
+  });
+
+  it.each([
+    { label: "neither has DTSTAMP", cancelStamp: undefined, requestStamp: undefined },
+    { label: "only the REQUEST has DTSTAMP", cancelStamp: undefined, requestStamp: "2025-03-16T08:00:00Z" },
+    { label: "only the CANCEL has DTSTAMP", cancelStamp: "2025-03-16T08:00:00Z", requestStamp: undefined },
+    { label: "DTSTAMPs are equal", cancelStamp: "2025-03-16T08:00:00Z", requestStamp: "2025-03-16T08:00:00Z" },
+  ])("same sequence: the CANCEL wins when $label, even if the REQUEST was processed later", ({ cancelStamp, requestStamp }) => {
+    const cancel = cal({ id: "s1", method: "CANCEL", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: cancelStamp ? { dtstamp: cancelStamp } : {} });
+    const request = cal({ id: "s2", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:05:00Z", data: requestStamp ? { dtstamp: requestStamp } : {} });
+
+    const result = collapseCalendarSignals([request, cancel]);
+
+    expect(result.winners.has("s1")).toBe(true);
+    expect(result.superseded.has("s2")).toBe(true);
+  });
+
+  it("same sequence: a REQUEST with a later DTSTAMP than the CANCEL wins", () => {
+    const cancel = cal({ id: "s1", method: "CANCEL", sequence: 1, createdAt: "2025-03-16T09:00:00Z", data: { dtstamp: "2025-03-15T08:00:00Z" } });
+    const request = cal({ id: "s2", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:05:00Z", data: { dtstamp: "2025-03-16T08:00:00Z" } });
+
+    const result = collapseCalendarSignals([cancel, request]);
+
+    expect(result.winners.get("s2")?.cancelledAt).toBeUndefined();
+    expect(result.superseded.has("s1")).toBe(true);
+  });
+
+  it("same sequence, same method, no DTSTAMP: the later processed one wins", () => {
+    const first = cal({ id: "s1", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:00:00Z" });
+    const second = cal({ id: "s2", method: "REQUEST", sequence: 1, createdAt: "2025-03-16T09:05:00Z" });
+
+    const result = collapseCalendarSignals([second, first]);
+
+    expect(result.winners.has("s2")).toBe(true);
+    expect(result.superseded.has("s1")).toBe(true);
+  });
+
+  it("a higher sequence wins over a later DTSTAMP", () => {
+    const higher = cal({ id: "s1", method: "REQUEST", sequence: 2, createdAt: "2025-03-16T09:00:00Z", data: { dtstamp: "2025-03-15T08:00:00Z" } });
+    const lower = cal({ id: "s2", method: "CANCEL", sequence: 1, createdAt: "2025-03-16T09:05:00Z", data: { dtstamp: "2025-03-16T08:00:00Z" } });
+
+    const result = collapseCalendarSignals([lower, higher]);
+
+    expect(result.winners.has("s1")).toBe(true);
   });
 
   it("rsvpable is false when the winner is a REQUEST with no organizer", () => {

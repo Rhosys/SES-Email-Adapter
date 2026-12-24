@@ -70,10 +70,12 @@ const rdsMock = mockClient(RDSDataClient);
 
 describe("MultiClusterAuroraWriterImpl", () => {
   let writer: MultiClusterAuroraWriterImpl;
+  let logger: ReturnType<typeof createMockLogger>;
 
   beforeEach(() => {
     rdsMock.reset();
-    writer = new MultiClusterAuroraWriterImpl(createMockLogger());
+    logger = createMockLogger();
+    writer = new MultiClusterAuroraWriterImpl(logger);
   });
 
   describe("upsertEmbedding", () => {
@@ -217,11 +219,29 @@ describe("MultiClusterAuroraWriterImpl", () => {
         signalId: "sig_1",
       });
 
-      expect(result.isErr()).toBe(true);
+      expect(result.isErr() && result.error).toMatchObject({ kind: "aurora_error", type: "service_unavailable", operation: "upsertEmbedding" });
 
       // 3 attempts total (initial + 2 retries)
       const beginCalls = rdsMock.commandCalls(BeginTransactionCommand);
       expect(beginCalls).toHaveLength(3);
+      const exhausted = logger.calls.filter(c => c.context?.["code"] === "aurora.retries_exhausted");
+      expect(exhausted.map(c => c.method)).toEqual(["warn"]);
+    });
+
+    it("returns aurora_schema_mismatch without retrying when the table shape does not match the code", async () => {
+      rdsMock.on(BeginTransactionCommand).rejects(Object.assign(new Error('column "signal_id" of relation "thread_embeddings" does not exist'), { name: "BadRequestException" }));
+
+      const result = await writer.upsertEmbedding({
+        registryId: "test-cluster-1",
+        threadId: "arc_1",
+        accountId: "acct_1",
+        recipientAddress: "a@b.com",
+        embedding: [1],
+        signalId: "sig_1",
+      });
+
+      expect(result.isErr() && result.error).toMatchObject({ kind: "aurora_schema_mismatch", operation: "upsertEmbedding" });
+      expect(rdsMock.commandCalls(BeginTransactionCommand)).toHaveLength(1);
     });
 
     it("returns err for non-transient errors", async () => {
@@ -238,11 +258,13 @@ describe("MultiClusterAuroraWriterImpl", () => {
         signalId: "sig_1",
       });
 
-      expect(result.isErr()).toBe(true);
+      expect(result.isErr() && result.error).toMatchObject({ kind: "aurora_error", type: "unrecognized" });
 
       // Only 1 call — no retries
       const beginCalls = rdsMock.commandCalls(BeginTransactionCommand);
       expect(beginCalls).toHaveLength(1);
+      const nonTransient = logger.calls.filter(c => c.context?.["code"] === "aurora.non_transient");
+      expect(nonTransient.map(c => c.method)).toEqual(["error"]);
     });
   });
 
@@ -497,7 +519,7 @@ describe("MultiClusterAuroraWriterImpl", () => {
           signalId: "sig-nontransient",
         });
 
-        expect(result.isErr()).toBe(true);
+        expect(result.isErr() && result.error).toMatchObject({ kind: "aurora_error", type: "request_rejected" });
 
         // Only 1 attempt — no retries for non-transient errors
         const beginCalls = rdsMock.commandCalls(BeginTransactionCommand);

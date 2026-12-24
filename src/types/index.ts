@@ -7,6 +7,7 @@
 // The processor quarantines tagged signals; the workflow captures what kind of
 // email it is (or is pretending to be), which is more actionable than just "spam".
 import type { Workflow } from "./workflow-registry.js";
+import { PRODUCT_NAME } from "../constants.js";
 export { WORKFLOWS } from "./workflow-registry.js";
 export type { Workflow } from "./workflow-registry.js";
 
@@ -14,8 +15,18 @@ export type { Workflow } from "./workflow-registry.js";
 // SQS message types — discriminator for routing in the Lambda handler
 // ---------------------------------------------------------------------------
 
-export const SQS_MESSAGE_TYPES = ["reindex", "side_effect", "draft_send", "signal_followup", "rsvp_reminder", "digest_dispatch", "digest_send", "emx_inbound", "emx_dispatch", "emx_idle"] as const;
+export const SQS_MESSAGE_TYPES = ["reindex", "side_effect", "draft_send", "signal_followup", "rsvp_reminder", "digest_dispatch", "digest_send", "emx_inbound", "emx_dispatch", "emx_idle", "calendar_day_of_reminder", "report_dsn_failure_to_envelope_sender"] as const;
 export type SqsMessageType = (typeof SQS_MESSAGE_TYPES)[number];
+
+/** A refused inbound email whose authenticated envelope sender is to be told, by DSN, that it was not delivered. */
+export interface ReportDSNFailureToEnvelopeSenderPayload {
+  accountId: string;
+  providerMessageId: string;
+  recipient: string;
+  status: "block_reject" | "report_violation";
+  /** Only used to classify an SES rejection as the bounce window having expired. */
+  receivedAt: string;
+}
 
 export type WorkflowData =
   | AuthData
@@ -267,7 +278,7 @@ export type StatsCategory = (typeof STATS_CATEGORIES)[number];
 export const SIGNAL_SOURCES = ["email", "user", "ses_feedback", "signal"] as const;
 export type SignalSource = (typeof SIGNAL_SOURCES)[number];
 
-export const SIGNAL_TYPES = ["email", "deliverability", "invalid_rule_function", "invalid_template_function", "auto_send_blocked", "calendar_event", "calendar_invite_invalid", "domain_misconfiguration"] as const;
+export const SIGNAL_TYPES = ["email", "deliverability", "invalid_rule_function", "invalid_template_function", "auto_send_blocked", "calendar_event", "domain_misconfiguration"] as const;
 export type SignalType = (typeof SIGNAL_TYPES)[number];
 
 // interrupt = push notification popup; ambient = badge only; silent = no push
@@ -329,8 +340,8 @@ export interface Alias {
 // Platform-level senders: not stored in the DB (not user-owned aliases), just hardcoded
 // local-part + display name pairs used to build a "Name <local@MAIL_DOMAIN>" From address.
 export const PLATFORM_ALIASES = {
-  notifications: { localPart: "noreply", name: "Numaeel" },
-  digest: { localPart: "digest", name: "Numaeel Digest" },
+  notifications: { localPart: "noreply", name: PRODUCT_NAME },
+  digest: { localPart: "digest", name: `${PRODUCT_NAME} Digest` },
 } as const;
 
 export function platformFromAddress(key: keyof typeof PLATFORM_ALIASES, domain: string): string {
@@ -499,6 +510,31 @@ export interface UnsubscribeInfo {
   url: string;
 }
 
+/**
+ * The headers an inbound email's processing relies on, read once from its raw header lines.
+ * Null when the email carries no such header (and on signals stored before these were kept).
+ */
+export interface EmailHeaderFields {
+  messageId: string | null;
+  inReplyTo: string | null;
+  /** Every msg-id in References, oldest first. */
+  references: string[] | null;
+  /** The topmost Return-Path, which the final delivering MTA prepends; "<>" for a null sender. */
+  returnPath: string | null;
+  autoSubmitted: string | null;
+  listUnsubscribe: string | null;
+  listUnsubscribePost: string | null;
+  /** X-Forwarded-To, else X-Original-To, else Resent-To. */
+  forwardedTo: string | null;
+  contentLanguage: string | null;
+  hopCount: number | null;
+}
+
+export const NO_EMAIL_HEADER_FIELDS: EmailHeaderFields = {
+  messageId: null, inReplyTo: null, references: null, returnPath: null, autoSubmitted: null,
+  listUnsubscribe: null, listUnsubscribePost: null, forwardedTo: null, contentLanguage: null, hopCount: null,
+};
+
 // ---------------------------------------------------------------------------
 // Shared fields across inbound and outbound email signals
 // ---------------------------------------------------------------------------
@@ -518,7 +554,8 @@ interface EmailSignalDataBase {
   subject: string;
   sentAt?: string;
   attachments: Attachment[];
-  headers: Record<string, string>;
+  /** Every header line, name lowercased, values in the order they appear (topmost first). */
+  headers: Record<string, string[]>;
   // Envelope recipient — the address that actually received this email
   recipientAddress: string;
   tags: string[];
@@ -531,7 +568,7 @@ interface EmailSignalDataBase {
 // ---------------------------------------------------------------------------
 // Inbound email signal (source: "email") — no textBody, htmlBody stored with truncation guard
 // ---------------------------------------------------------------------------
-export interface InboundEmailSignalData extends EmailSignalDataBase {
+export interface InboundEmailSignalData extends EmailSignalDataBase, EmailHeaderFields {
   workflow: Workflow;
   workflowData: WorkflowData;
   /** Classifier-extracted organization really behind the email (not the delivering platform). Feeds the thread-matching veto. */
@@ -543,6 +580,15 @@ export interface InboundEmailSignalData extends EmailSignalDataBase {
   htmlBodyHeights?: BodyHeightEstimate[];
   /** Inline CID images stored via S3 (not embedded as data URIs) — see InlineImageRef. */
   inlineImages?: InlineImageRef[];
+  /** The delivering provider's id for this message, kept so a bounce can name it after the inbound message is gone. */
+  providerMessageId: string;
+  /** The SMTP MAIL FROM the message was delivered with — where a bounce goes. Empty when unknown. */
+  envelopeSender: string;
+  /**
+   * Domains whose DKIM signatures the sanitizer verified on the original email. Stored because
+   * the sanitizer runs only on the original email, and the bounce decision may run on a redelivery.
+   */
+  verifiedDkimDomains: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -605,7 +651,8 @@ export interface SignalBase {
   // Inbound (SES) signals: "ses-{sesMessageId}" — enables O(1) dedup lookup.
   // User/system signals: same as `id` (the sgn- prefixed ID).
   signalLookupId: string;
-  threadId?: string | null; // Null while the signal is quarantined/blocked and pending user action — it belongs to no thread
+  /** `null` while the signal belongs to no thread (quarantined, blocked, a delivery failure): always written explicitly, never omitted. */
+  threadId: string | null;
   gsi3pk?: string;       // GSI3 key for In-Reply-To lookup (ACCT#{accountId}#MSGID#{msgId})
   accountId: string;
   source: SignalSource;
@@ -632,7 +679,6 @@ export type AnySignal =
   | Signal<InvalidTemplateFunctionData>
   | Signal<AutoSendBlockedData>
   | Signal<import("./calendar.js").CalendarEventData>
-  | Signal<import("./calendar.js").CalendarInviteInvalidData>
   | Signal<import("./calendar.js").DomainMisconfigurationData>;
 
 // Type guard functions for narrowing AnySignal by type field
@@ -802,7 +848,7 @@ export const RULE_ACTION_TYPES = [
   "assign_label", "assign_workflow", "archive", "forward",
   "block_hidden", "block_reject", "quarantine_visible", "quarantine_hidden",
   "set_urgency", "suppress_notification", "approve_sender",
-  "auto_draft", "forwardCalendarInvite",
+  "auto_draft", "forwardCalendarInvite", "approve_signal",
 ] as const;
 export type RuleActionType = (typeof RULE_ACTION_TYPES)[number];
 
@@ -1071,60 +1117,62 @@ export interface SuppressedAddress {
 export const SES_EVENT_TYPES = ["Bounce", "Complaint", "Delivery", "Send", "Reject", "Open", "Click", "RenderingFailure", "DeliveryDelay", "Subscription"] as const;
 export type SesEventType = (typeof SES_EVENT_TYPES)[number];
 
-export interface SesFeedback {
-  // SESv2 configuration-set event publishing (what this deployment uses — see
-  // aws_sesv2_configuration_set_event_destination) puts the discriminator in
-  // `eventType`. The older identity-level notification format (SetIdentityNotificationTopic)
-  // — and SES's own inbound-receiving notifications, which use "Received" — puts it in
-  // `notificationType` instead. Accept either so a message is recognised regardless of
-  // which SNS destination style produced it.
-  eventType?: SesEventType;
-  notificationType?: SesEventType;
-  bounce?: {
-    bounceType: "Permanent" | "Transient" | "Undetermined";
-    bounceSubType: string;
-    bouncedRecipients: Array<{ emailAddress: string; status?: string; action?: string; diagnosticCode?: string }>;
-    timestamp: string;
-    feedbackId?: string;
-    reportingMTA?: string;
-    remoteMtaIp?: string;
-  };
-  complaint?: {
-    complainedRecipients: Array<{ emailAddress: string }>;
-    complaintFeedbackType?: string;
-    complaintSubType?: string | null;
-    timestamp: string;
-    feedbackId?: string;
-    userAgent?: string;
-    arrivalDate?: string;
-  };
-  delivery?: {
-    timestamp: string;
-    processingTimeMillis?: number;
-    recipients: string[];
-    smtpResponse?: string;
-    reportingMTA?: string;
-    remoteMtaIp?: string;
-  };
-  mail: {
-    messageId: string;
-    source: string;
-    timestamp?: string;
-    sourceArn?: string;
-    sendingAccountId?: string;
-    tenant?: { tenantName: string; tenantId: string };
-    destination?: string[];
-    headersTruncated?: boolean;
-    headers?: Array<{ name: string; value: string }>;
-    commonHeaders?: { from?: string[]; to?: string[]; date?: string; messageId?: string; subject?: string };
-    // SES event publishing delivers every message tag as an ARRAY of values (e.g.
-    // `"X-Numaeel-SignalId": ["sgn-…"]`), never a bare string.
-    tags?: Record<string, string[]>;
-  };
+/**
+ * SESv2 configuration-set event publishing (what this deployment uses — see
+ * aws_sesv2_configuration_set_event_destination) puts the discriminator in `eventType`. The older
+ * identity-level notification format (SetIdentityNotificationTopic) puts it in `notificationType`
+ * instead. Exactly one of the two is present, so a message is recognised regardless of which SNS
+ * destination style produced it.
+ */
+export type SesFeedbackDiscriminator<T extends SesEventType> =
+  | { eventType: T; notificationType?: never }
+  | { notificationType: T; eventType?: never };
+
+export interface SesBounce {
+  bounceType: "Permanent" | "Transient" | "Undetermined";
+  bounceSubType: string;
+  bouncedRecipients: Array<{ emailAddress: string; status?: string; action?: string; diagnosticCode?: string }>;
+  timestamp: string;
+  feedbackId?: string;
+  reportingMTA?: string;
+  remoteMtaIp?: string;
 }
 
-export function resolveSesEventType(feedback: { eventType?: string; notificationType?: string }): string | undefined {
-  return feedback.eventType ?? feedback.notificationType;
+export interface SesComplaint {
+  complainedRecipients: Array<{ emailAddress: string }>;
+  complaintFeedbackType?: string;
+  complaintSubType?: string | null;
+  timestamp: string;
+  feedbackId?: string;
+  userAgent?: string;
+  arrivalDate?: string;
+}
+
+export type SesUnactionedEventType = Exclude<SesEventType, "Bounce" | "Complaint">;
+
+export type SesBounceFeedback = SesFeedbackDiscriminator<"Bounce"> & { bounce: SesBounce; mail: SesMail };
+export type SesComplaintFeedback = SesFeedbackDiscriminator<"Complaint"> & { complaint: SesComplaint; mail: SesMail };
+export type SesUnactionedFeedback = SesFeedbackDiscriminator<SesUnactionedEventType> & { mail: SesMail };
+export type SesFeedback = SesBounceFeedback | SesComplaintFeedback | SesUnactionedFeedback;
+
+export function isSesFeedbackOfType<T extends SesEventType>(feedback: SesFeedback, type: T): feedback is Extract<SesFeedback, SesFeedbackDiscriminator<T>> {
+  return (feedback.eventType ?? feedback.notificationType) === type;
+}
+
+export interface SesMail {
+  messageId: string;
+  source: string;
+  timestamp?: string;
+  sourceArn?: string;
+  sendingAccountId?: string;
+  tenant?: { tenantName: string; tenantId: string };
+  destination?: string[];
+  headersTruncated?: boolean;
+  headers?: Array<{ name: string; value: string }>;
+  commonHeaders?: { from?: string[]; to?: string[]; date?: string; messageId?: string; subject?: string };
+  // SES event publishing delivers every message tag as an ARRAY of values (e.g.
+  // `"X-Numaeel-SignalId": ["sgn-…"]`), never a bare string.
+  tags?: Record<string, string[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1133,14 +1181,16 @@ export function resolveSesEventType(feedback: { eventType?: string; notification
 
 export type {
   CalendarEventData,
+  CalendarMeetingData,
+  CalendarRsvpData,
   CalendarAttendee,
   CalendarRsvpResponse,
-  CalendarInviteInvalidData,
   DomainMisconfigurationData,
 } from "./calendar.js";
 
 export {
   isCalendarEventSignal,
-  isCalendarInviteInvalidSignal,
+  isCalendarMeetingSignal,
+  isCalendarRsvpSignal,
   isDomainMisconfigurationSignal,
 } from "./calendar.js";

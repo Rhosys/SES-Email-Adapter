@@ -5,7 +5,6 @@ import { EnumValue } from "../types/workflow-registry.js";
 import type { ClassificationInput } from "./classifier.js";
 import { SPAM_TAGS } from "./tags.js";
 
-export const RELEVANT_HEADERS = new Set<string>(["content-language"]);
 
 const MAX_BODY_LENGTH = 4000;
 

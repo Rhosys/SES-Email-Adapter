@@ -58,7 +58,7 @@ export class UnsubscribeApi {
         return err(c, 500, "Internal Server Error");
       }
 
-      logger.track("Digest unsubscribe processed — digest disabled.", { code: "api.unsubscribe.digest_disabled", accountId });
+      logger.reportToDevTeam("Digest unsubscribe processed — digest disabled.", { code: "api.unsubscribe.digest_disabled", accountId });
       return c.json({ status: "unsubscribed" }, 200);
     });
   }

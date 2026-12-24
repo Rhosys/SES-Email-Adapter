@@ -3,7 +3,13 @@ import { ok, err } from "neverthrow";
 import type { Result } from "neverthrow";
 
 import type { Attachment } from "../../types/index.js";
-import type { CalendarEventData, CalendarAttendee } from "../../types/calendar.js";
+import type { CalendarMeetingData, CalendarAttendee, ParsedCalendarEvent } from "../../types/calendar.js";
+import { isCalendarMeetingMethod } from "../../types/calendar.js";
+import { calendarMeetingKey } from "./signal-lookup.js";
+import { originalCalendarOf, readOriginalCalendarParts, readOriginalVevent } from "./ics-original-values.js";
+import type { UntrackedIcalProperty } from "./ics-original-values.js";
+import type { CalendarMeetingMethod, IcalParameterValue, OriginalCalendar } from "../../types/calendar.js";
+import { attendeesForUser } from "./calendar-attendees.js";
 import type { Logger } from "../../logger.js";
 
 // ---------------------------------------------------------------------------
@@ -11,18 +17,27 @@ import type { Logger } from "../../logger.js";
 // ---------------------------------------------------------------------------
 
 export interface IcsParseResult {
-  calendarData: CalendarEventData;
+  calendarData: ParsedCalendarEvent;
   rawIcsContent: string;
+  untrackedProperties: UntrackedIcalProperty[];
 }
 
 export interface IcsEventsParseResult {
-  events: CalendarEventData[];
+  events: ParsedCalendarEvent[];
   rawIcsContent: string;
+  untrackedProperties: UntrackedIcalProperty[];
 }
 
+/** Why the parser refused an .ics. Every one is an expected outcome of hostile or broken input. */
+export type IcsParseErrorType = "file_too_large" | "malformed_ical" | "no_vevent" | "excessive_nesting" | "vtimezone_bomb" | "parse_timeout" | "parsed_data_too_large";
+
 export interface IcsParseError {
-  reason: string;
+  kind: "ics_parse_error";
+  type: IcsParseErrorType;
+  message: string;
 }
+
+const icsParseError = (type: IcsParseErrorType, message: string): IcsParseError => ({ kind: "ics_parse_error", type, message });
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -142,7 +157,7 @@ interface ParsedVCalendar {
 function parseVCalendar(icsBytes: Uint8Array): Result<ParsedVCalendar, IcsParseError> {
   // --- Size limit ---
   if (icsBytes.byteLength > MAX_FILE_SIZE) {
-    return err({ reason: "File exceeds 1 MB size limit" });
+    return err(icsParseError("file_too_large", "File exceeds 1 MB size limit"));
   }
 
   const rawIcsContent = new TextDecoder().decode(icsBytes);
@@ -154,19 +169,19 @@ function parseVCalendar(icsBytes: Uint8Array): Result<ParsedVCalendar, IcsParseE
     jCalData = ICAL.parse(rawIcsContent);
   } catch (e) {
     const message = e instanceof Error ? e.message : "unknown parse error";
-    return err({ reason: `Malformed iCal structure: ${message}` });
+    return err(icsParseError("malformed_ical", `Malformed iCal structure: ${message}`));
   }
 
   if (Date.now() - startTime > PARSE_TIMEOUT_MS) {
-    return err({ reason: "Parse timeout exceeded 5 seconds" });
+    return err(icsParseError("parse_timeout", "Parse timeout exceeded 5 seconds"));
   }
 
   // --- Nesting depth check ---
   if (!Array.isArray(jCalData) || jCalData.length < 3) {
-    return err({ reason: "Malformed iCal structure: invalid jCal data" });
+    return err(icsParseError("malformed_ical", "Malformed iCal structure: invalid jCal data"));
   }
   if (!checkNestingDepth(jCalData as unknown[], 1)) {
-    return err({ reason: "Excessive nesting depth" });
+    return err(icsParseError("excessive_nesting", "Excessive nesting depth"));
   }
 
   const vcalendar = new ICAL.Component(jCalData as unknown[]);
@@ -174,7 +189,7 @@ function parseVCalendar(icsBytes: Uint8Array): Result<ParsedVCalendar, IcsParseE
   // --- VTIMEZONE bomb check ---
   const vtimezones = vcalendar.getAllSubcomponents("vtimezone");
   if (vtimezones.length > MAX_VTIMEZONE_COMPONENTS) {
-    return err({ reason: "Suspected VTIMEZONE bomb" });
+    return err(icsParseError("vtimezone_bomb", "Suspected VTIMEZONE bomb"));
   }
 
   // --- Strip all VALARM components ---
@@ -200,27 +215,27 @@ function parseVCalendar(icsBytes: Uint8Array): Result<ParsedVCalendar, IcsParseE
  * Extracts structured CalendarEventData from a single VEVENT component.
  * Pure function — no I/O.
  */
-function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: string | null): CalendarEventData {
+function parametersExcept(property: InstanceType<typeof ICAL.Property>, excluded: string[]): Record<string, IcalParameterValue> | undefined {
+  const parameters = (property.toJSON() as [string, Record<string, IcalParameterValue>])[1];
+  const kept = Object.fromEntries(Object.entries(parameters).filter(([name]) => !excluded.includes(name)));
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: string | null, original: OriginalCalendar, aliasAddress?: string): ParsedCalendarEvent {
   const title = (vevent.getFirstPropertyValue("summary") as string | null) ?? "";
   const description = vevent.getFirstPropertyValue("description") as string | null;
   const location = vevent.getFirstPropertyValue("location") as string | null;
   const urlRaw = vevent.getFirstPropertyValue("url") as string | null;
   const uid = (vevent.getFirstPropertyValue("uid") as string | null) ?? "";
   const status = vevent.getFirstPropertyValue("status") as string | null;
-  const transparency = vevent.getFirstPropertyValue("transp") as string | null;
   const sequenceRaw = vevent.getFirstPropertyValue("sequence");
   const sequence = typeof sequenceRaw === "number" ? sequenceRaw : 0;
 
   // Time fields
   const dtstart = vevent.getFirstPropertyValue("dtstart");
   const dtend = vevent.getFirstPropertyValue("dtend");
-  const created = vevent.getFirstPropertyValue("created");
-  const lastModified = vevent.getFirstPropertyValue("last-modified");
+  const dtstamp = vevent.getFirstPropertyValue("dtstamp");
   const recurrenceId = vevent.getFirstPropertyValue("recurrence-id");
-
-  // RRULE
-  const rruleProp = vevent.getFirstProperty("rrule");
-  const recurrenceRule = rruleProp ? rruleProp.getFirstValue()?.toString() : undefined;
 
   // --- ORGANIZER ---
   const organizerProp = vevent.getFirstProperty("organizer");
@@ -237,39 +252,33 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
       organizerCn = Array.isArray(cn) ? cn[0] : cn;
     }
   }
+  const organizerParameters = organizerProp ? parametersExcept(organizerProp, ["cn"]) : undefined;
 
-  // --- ATTENDEES (max 100, silently truncated) ---
+  // --- ATTENDEES ---
+  // With the alias known, attendeesForUser decides the list; without it (an inbound REPLY) the
+  // list is capped at MAX_ATTENDEES as a size limit on untrusted input.
   const attendeeProps = vevent.getAllProperties("attendee");
-  const attendees: CalendarAttendee[] = [];
-  for (const prop of attendeeProps.slice(0, MAX_ATTENDEES)) {
+  const readAttendees: CalendarAttendee[] = [];
+  for (const prop of aliasAddress !== undefined ? attendeeProps : attendeeProps.slice(0, MAX_ATTENDEES)) {
     const value = prop.getFirstValue() as string | null;
     if (!value) continue;
     const address = value.replace(/^mailto:/i, "");
     const cn = prop.getParameter("cn");
     const partstat = prop.getParameter("partstat");
     const role = prop.getParameter("role");
-    const rsvp = prop.getParameter("rsvp");
-    const rsvpValue = Array.isArray(rsvp) ? rsvp[0] : rsvp;
-    attendees.push({
+    const otherParameters = parametersExcept(prop, ["cn", "partstat", "role"]);
+    readAttendees.push({
       address,
       ...(cn ? { cn: Array.isArray(cn) ? cn[0] : cn } : {}),
       ...(partstat ? { partstat: Array.isArray(partstat) ? partstat[0] : partstat } : {}),
       ...(role ? { role: Array.isArray(role) ? role[0] : role } : {}),
-      ...(typeof rsvpValue === "string" ? { rsvp: rsvpValue.toUpperCase() === "TRUE" } : {}),
+      ...(otherParameters !== undefined ? { otherParameters } : {}),
     });
   }
-
-  // --- X-Properties ---
-  const allProps = vevent.getAllProperties();
-  const xProperties: Record<string, string> = {};
-  for (const prop of allProps) {
-    if (prop.name.startsWith("x-")) {
-      const val = prop.getFirstValue();
-      if (typeof val === "string") {
-        xProperties[prop.name.toUpperCase()] = val;
-      }
-    }
-  }
+  const eventMethod = method ?? "PUBLISH";
+  const attendees = aliasAddress !== undefined && isCalendarMeetingMethod(eventMethod.toUpperCase())
+    ? attendeesForUser(readAttendees, aliasAddress, eventMethod.toUpperCase() as CalendarMeetingMethod)
+    : readAttendees;
 
   // --- URL sanitization ---
   const sanitizedUrl = urlRaw ? sanitizeUrl(urlRaw) : undefined;
@@ -281,8 +290,7 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
   // event template): an end before the start isn't a usable range, so drop it rather
   // than surface a nonsensical date span.
   const endTimeIso = dtendIso && startTimeIso && dtendIso < startTimeIso ? undefined : dtendIso;
-  const createdIso = created ? icalTimeToIso(created) : undefined;
-  const lastModifiedIso = lastModified ? icalTimeToIso(lastModified) : undefined;
+  const dtstampIso = dtstamp ? icalTimeToIso(dtstamp) : undefined;
   const recurrenceIdIso = recurrenceId ? icalTimeToIso(recurrenceId) : undefined;
 
   return {
@@ -294,21 +302,19 @@ function buildEventData(vevent: InstanceType<typeof ICAL.Component>, method: str
     ...(sanitizedUrl !== undefined ? { url: sanitizedUrl } : {}),
     organizer,
     ...(organizerCn !== undefined ? { organizerCn } : {}),
+    ...(organizerParameters !== undefined ? { organizerParameters } : {}),
     attendees,
     veventUid: uid,
     // Absent METHOD → informational PUBLISH. Only an explicit METHOD:REQUEST solicits a reply.
     method: method ?? "PUBLISH",
     sequence,
+    ...(dtstampIso !== undefined ? { dtstamp: dtstampIso } : {}),
     ...(status !== null ? { status } : {}),
-    ...(transparency !== null ? { transparency } : {}),
-    ...(createdIso !== undefined ? { created: createdIso } : {}),
-    ...(lastModifiedIso !== undefined ? { lastModified: lastModifiedIso } : {}),
-    ...(recurrenceRule !== undefined ? { recurrenceRule } : {}),
     ...(recurrenceIdIso !== undefined ? { recurrenceId: recurrenceIdIso } : {}),
-    ...(Object.keys(xProperties).length > 0 ? { xProperties } : {}),
     originalVeventUid: uid,
     linkedSignalId: "",
-  } satisfies CalendarEventData;
+    original,
+  } satisfies ParsedCalendarEvent;
 }
 
 /**
@@ -324,23 +330,26 @@ export function parseIcs(icsBytes: Uint8Array): Result<IcsParseResult, IcsParseE
 
   const vevent = vcalendar.getFirstSubcomponent("vevent");
   if (!vevent) {
-    return err({ reason: "Malformed iCal structure: no VEVENT component found" });
+    return err(icsParseError("no_vevent", "Malformed iCal structure: no VEVENT component found"));
   }
 
-  const calendarData = buildEventData(vevent, method);
+  const calendarParts = readOriginalCalendarParts(vcalendar);
+  const veventParts = readOriginalVevent(vevent);
+  const { untracked } = veventParts;
+  const calendarData = buildEventData(vevent, method, originalCalendarOf(calendarParts, veventParts));
 
   // --- Output size limit ---
   const serialized = JSON.stringify(calendarData);
   if (Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_SIZE) {
-    return err({ reason: "Parsed calendar data exceeds 100 KB limit" });
+    return err(icsParseError("parsed_data_too_large", "Parsed calendar data exceeds 100 KB limit"));
   }
 
   // --- Post-parse timeout check ---
   if (Date.now() - startTime > PARSE_TIMEOUT_MS) {
-    return err({ reason: "Parse timeout exceeded 5 seconds" });
+    return err(icsParseError("parse_timeout", "Parse timeout exceeded 5 seconds"));
   }
 
-  return ok({ calendarData, rawIcsContent });
+  return ok({ calendarData, rawIcsContent, untrackedProperties: [...calendarParts.untracked, ...untracked] });
 }
 
 /**
@@ -351,30 +360,36 @@ export function parseIcs(icsBytes: Uint8Array): Result<IcsParseResult, IcsParseE
  * Enforces size/complexity limits, strips VALARM, sanitizes URLs.
  * Pure function — no I/O.
  */
-export function parseIcsEvents(icsBytes: Uint8Array): Result<IcsEventsParseResult, IcsParseError> {
+export function parseIcsEvents(icsBytes: Uint8Array, opts: { aliasAddress?: string } = {}): Result<IcsEventsParseResult, IcsParseError> {
   const parsed = parseVCalendar(icsBytes);
   if (parsed.isErr()) return err(parsed.error);
   const { vcalendar, method, rawIcsContent, startTime } = parsed.value;
 
   const vevents = vcalendar.getAllSubcomponents("vevent");
   if (vevents.length === 0) {
-    return err({ reason: "Malformed iCal structure: no VEVENT component found" });
+    return err(icsParseError("no_vevent", "Malformed iCal structure: no VEVENT component found"));
   }
 
-  const events = vevents.map((vevent) => buildEventData(vevent, method));
+  const calendarParts = readOriginalCalendarParts(vcalendar);
+  const untrackedProperties = [...calendarParts.untracked];
+  const events = vevents.map((vevent) => {
+    const veventParts = readOriginalVevent(vevent);
+    untrackedProperties.push(...veventParts.untracked);
+    return buildEventData(vevent, method, originalCalendarOf(calendarParts, veventParts), opts.aliasAddress);
+  });
 
   // --- Output size limit ---
   const serialized = JSON.stringify(events);
   if (Buffer.byteLength(serialized, "utf8") > MAX_OUTPUT_SIZE) {
-    return err({ reason: "Parsed calendar data exceeds 100 KB limit" });
+    return err(icsParseError("parsed_data_too_large", "Parsed calendar data exceeds 100 KB limit"));
   }
 
   // --- Post-parse timeout check ---
   if (Date.now() - startTime > PARSE_TIMEOUT_MS) {
-    return err({ reason: "Parse timeout exceeded 5 seconds" });
+    return err(icsParseError("parse_timeout", "Parse timeout exceeded 5 seconds"));
   }
 
-  return ok({ events, rawIcsContent });
+  return ok({ events, rawIcsContent, untrackedProperties });
 }
 
 /**
@@ -400,111 +415,78 @@ export function hasCalendarAttachment(attachments: Attachment[]): boolean {
 // Event grouping / collapse
 // ---------------------------------------------------------------------------
 
-const REPLY_LIKE_METHODS = new Set(["REPLY", "COUNTER"]);
-
 export interface CalendarEventRecord {
-  event: CalendarEventData;
+  event: ParsedCalendarEvent;
   rawIcsContent: string;
 }
 
 export interface CollapsedCalendarEvent {
   key: string;
-  data: CalendarEventData;
+  data: CalendarMeetingData;
   rawIcsContent: string;
 }
 
 export interface CollapseCalendarEventsResult {
   collapsed: CollapsedCalendarEvent[];
-  // REPLY/COUNTER groups with no accompanying REQUEST/CANCEL/PUBLISH record in the
-  // same batch — there's no base snapshot to attach the attendee status to, so
-  // no calendar_event can be built from them here.
-  skippedReplyOnly: number;
-}
-
-/** Grouping key: RECURRENCE-ID exceptions are distinct from their master series. */
-function eventGroupKey(event: CalendarEventData): string {
-  return event.recurrenceId ? `${event.veventUid}::${event.recurrenceId}` : event.veventUid;
 }
 
 /**
  * Groups extracted VEVENTs (potentially from multiple .ics attachments on one
  * signal) by event identity (UID, or UID+RECURRENCE-ID for occurrence
  * exceptions), then collapses each group down to the one CalendarEventData
- * snapshot that should become that event's calendar_event signal:
+ * that should become that event's calendar_event signal:
  *
+ * - Only REQUEST, CANCEL and PUBLISH are stored. Any other METHOD (REPLY,
+ *   COUNTER, ADD, REFRESH, DECLINECOUNTER, …) is dropped with a TRACK log.
  * - Any CANCEL record in the group cancels the event (status set to CANCELLED).
- * - Otherwise the highest-SEQUENCE REQUEST/PUBLISH record wins as the snapshot.
- * - REPLY/COUNTER records never become the snapshot themselves — they only
- *   overlay their attendee's PARTSTAT onto the winning snapshot's attendees.
- * - A group made up entirely of REPLY/COUNTER records (no REQUEST/CANCEL/PUBLISH
- *   in this same batch to carry title/organizer/start/etc.) can't produce a
- *   valid calendar_event and is skipped — reported via `skippedReplyOnly` and a
- *   TRACK log so it's visible rather than silently dropped.
+ * - Otherwise the highest-SEQUENCE record wins.
  */
 function collapseCalendarEventsWith(records: CalendarEventRecord[], logger: Logger): CollapseCalendarEventsResult {
-  const groups = new Map<string, CalendarEventRecord[]>();
+  const groups = new Map<string, { event: CalendarMeetingData; rawIcsContent: string }[]>();
   for (const record of records) {
-    const key = eventGroupKey(record.event);
-    const group = groups.get(key);
-    if (group) {
-      group.push(record);
-      continue;
-    }
-    groups.set(key, [record]);
-  }
-
-  const collapsed: CollapsedCalendarEvent[] = [];
-  let skippedReplyOnly = 0;
-
-  for (const [key, group] of groups) {
-    const fullRecords = group.filter((r) => !REPLY_LIKE_METHODS.has(r.event.method));
-    const replyRecords = group.filter((r) => REPLY_LIKE_METHODS.has(r.event.method));
-
-    if (fullRecords.length === 0) {
-      skippedReplyOnly++;
-      logger.track("REPLY/COUNTER calendar record has no matching invite in this batch; cannot build a calendar_event from it alone.", {
-        code: "ics_parser.reply_only_group_skipped",
-        key,
-        veventUid: group[0]!.event.veventUid,
-        count: replyRecords.length,
+    const method = record.event.method.toUpperCase();
+    if (!isCalendarMeetingMethod(method)) {
+      logger.reportToDevTeam(`Calendar record with METHOD ${method} is not stored; only REQUEST, CANCEL and PUBLISH become calendar event signals.`, {
+        code: "ics_parser.unhandled_method",
+        method,
+        calendarEvent: record.event,
       });
       continue;
     }
+    const event: CalendarMeetingData = { ...record.event, method };
+    const key = calendarMeetingKey(event);
+    const group = groups.get(key);
+    if (group) {
+      group.push({ event, rawIcsContent: record.rawIcsContent });
+      continue;
+    }
+    groups.set(key, [{ event, rawIcsContent: record.rawIcsContent }]);
+  }
 
-    const winnerRecord = [...fullRecords].sort((a, b) => a.event.sequence - b.event.sequence).at(-1)!;
-    const cancelled = fullRecords.some((r) => r.event.method === "CANCEL");
+  const collapsed: CollapsedCalendarEvent[] = [];
+
+  for (const [key, group] of groups) {
+    const winnerRecord = [...group].sort((a, b) => a.event.sequence - b.event.sequence).at(-1)!;
+    const cancelled = group.some((r) => r.event.method === "CANCEL");
 
     if (group.length > 1) {
-      logger.track(`Calendar event ${key} assembled from ${group.length} record(s) across attachments; collapsed to one signal.`, {
+      logger.reportToDevTeam(`Calendar event assembled from ${group.length} record(s) across attachments; collapsed to one signal.`, {
         code: "ics_parser.multiple_records_collapsed",
-        key,
-        veventUid: winnerRecord.event.veventUid,
-        recordCount: group.length,
+        calendarEvents: group.map(r => r.event),
+        winner: winnerRecord.event,
         cancelled,
       });
     }
 
-    let attendees = winnerRecord.event.attendees;
-    for (const reply of replyRecords) {
-      for (const incoming of reply.event.attendees) {
-        if (!incoming.partstat) continue;
-        const idx = attendees.findIndex((a) => a.address.toLowerCase() === incoming.address.toLowerCase());
-        if (idx === -1) continue;
-        if (attendees === winnerRecord.event.attendees) attendees = [...attendees];
-        attendees[idx] = { ...attendees[idx]!, partstat: incoming.partstat };
-      }
-    }
-
-    const data: CalendarEventData = {
+    const data: CalendarMeetingData = {
       ...winnerRecord.event,
-      attendees,
       ...(cancelled ? { status: "CANCELLED" } : {}),
     };
 
     collapsed.push({ key, data, rawIcsContent: winnerRecord.rawIcsContent });
   }
 
-  return { collapsed, skippedReplyOnly };
+  return { collapsed };
 }
 
 // ---------------------------------------------------------------------------
@@ -528,7 +510,7 @@ export class IcsParser {
     const calendarAttachments = attachments.filter(isCalendarAttachment);
 
     if (calendarAttachments.length > 1) {
-      this.logger.track(
+      this.logger.reportToDevTeam(
         `Multiple calendar attachments found on signal (${calendarAttachments.length}). Extracting events from all of them.`,
         {
           code: "ics_parser.multiple_calendar_attachments",

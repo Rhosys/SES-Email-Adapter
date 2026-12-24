@@ -24,7 +24,7 @@ describe("isRsvpRequested", () => {
   it("is true when the alias is listed with RSVP=TRUE (case-insensitive address)", () => {
     const data = parse(["ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:Meetup@WarrenParad.net"]);
     expect(isRsvpRequested(data, "meetup@warrenparad.net")).toBe(true);
-    expect(findAliasAttendee(data, "meetup@warrenparad.net")).toMatchObject({ partstat: "NEEDS-ACTION", rsvp: true });
+    expect(findAliasAttendee(data, "meetup@warrenparad.net")).toMatchObject({ partstat: "NEEDS-ACTION", otherParameters: { rsvp: "TRUE" } });
   });
 
   it("is false when the alias is listed without RSVP (RFC 5545 default FALSE)", () => {

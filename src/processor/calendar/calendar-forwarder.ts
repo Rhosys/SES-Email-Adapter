@@ -19,7 +19,8 @@
 // ---------------------------------------------------------------------------
 
 import type { EmailService, EmailServiceError } from "../../email/email-service.js";
-import type { Signal, CalendarEventData } from "../../types/index.js";
+import type { Signal, CalendarMeetingData } from "../../types/index.js";
+import type { ParsedCalendarEvent } from "../../types/calendar.js";
 import type { AccountDatabase } from "../../database/account-database.js";
 import type { renderTemplate } from "../../email/template-renderer.js";
 import type { DbError, Result } from "../../errors.js";
@@ -27,11 +28,11 @@ import { ok, err, dbError } from "../../errors.js";
 import type { Logger } from "../../logger.js";
 import { buildProxyUid, validateProxyUid } from "./proxy-uid.js";
 import { buildForwardIcs, buildReplyIcs } from "./ics-builder.js";
-import { findAliasAttendee, isRsvpRequested } from "./rsvp-request.js";
+import { isRsvpRequested } from "./rsvp-request.js";
 import { buildMimeMessage } from "../../email/mime-builder.js";
 import { formatAddress } from "../../email/address.js";
 import { buildOutboundMsgId } from "../message-id.js";
-import { TAG_SIGNAL_ID, TAG_THREAD_ID, TAG_ACCOUNT_ID } from "../../email/ses-tags.js";
+import { TAG_PREFIX, TAG_SIGNAL_ID, TAG_THREAD_ID, TAG_ACCOUNT_ID } from "../../email/ses-tags.js";
 import type { HmacSecretGenerator } from "./hmac-secret-generator.js";
 import { DateTime } from "luxon";
 
@@ -40,7 +41,7 @@ import { DateTime } from "luxon";
 // ---------------------------------------------------------------------------
 
 export interface ForwardInviteOpts {
-  calendarSignal: Signal<CalendarEventData>;
+  calendarSignal: Signal<CalendarMeetingData>;
   calendarForwardingAddress: string;
   accountId: string;
   threadId: string;
@@ -62,7 +63,7 @@ export interface SendRsvpToOrganizerOpts {
    * sendRsvpToOrganizer validates this invite (must be a REQUEST carrying an organizer) before
    * emitting a REPLY to that organizer.
    */
-  originalCalendarMeetingInvite: CalendarEventData;
+  originalCalendarMeetingInvite: CalendarMeetingData;
   /**
    * Whether the invite's latest collapsed state is a cancellation. Derived from the whole event
    * group (a later CANCEL, or a CANCEL since reinstated by a newer REQUEST), which a single
@@ -115,6 +116,12 @@ export interface ValidatedRsvp {
   accountId: string;
   threadId: string;
   originalVeventUid: string;
+  /**
+   * The occurrence answered, from the REPLY's RECURRENCE-ID. Not covered by the HMAC: the master
+   * and its occurrences share one proxy UID, so this only chooses among the authenticated meeting's
+   * own calendar event signals.
+   */
+  recurrenceId?: string;
   organizerAddress: string;
 }
 
@@ -195,7 +202,7 @@ export class CalendarForwarder {
     const calendarData = calendarSignal.data;
 
     if (!calendarForwardingAddress) {
-      logger.track("Calendar forwarding skipped — no calendarForwardingAddress configured.", {
+      logger.reportToDevTeam("Calendar forwarding skipped — no calendarForwardingAddress configured.", {
         code: "processor.calendar_forwarder.no_forwarding_address",
         accountId,
         signalId: calendarSignal.id,
@@ -225,8 +232,8 @@ export class CalendarForwarder {
       proxyUid,
       proxyOrganizer,
       organizerCn: organizerName,
+      aliasAddress,
       attendeeAddress: calendarForwardingAddress,
-      aliasAttendee: findAliasAttendee(calendarData, aliasAddress),
     });
 
     // Sender: the alias itself when the account has verified the alias's domain for sending
@@ -260,7 +267,7 @@ export class CalendarForwarder {
       method: calendarData.method,
       tenant: sendAsAlias ? accountId : this.emailService.platformTenant,
       sendType: "calendar-forward",
-      headers: [{ Name: "X-Numaeel-Calendar-Signal-Id", Value: calendarSignal.id }],
+      headers: [{ Name: `${TAG_PREFIX}Calendar-Signal-Id`, Value: calendarSignal.id }],
       permanentLogCode: "calendar_forwarder.send_permanent",
       logContext: { accountId, signalId: calendarSignal.id },
     }, logger);
@@ -302,7 +309,7 @@ export class CalendarForwarder {
     // Cancelled: the invite's latest collapsed state is a CANCEL. Accept the RSVP, don't relay.
     if (cancelled) {
       logger.info("RSVP for a cancelled calendar invite — accepted but not relayed to the organizer.", {
-        code: "rsvp.invite_cancelled", accountId, veventUid,
+        code: "rsvp.invite_cancelled", accountId, calendarEvent: originalCalendarMeetingInvite,
       });
       return ok({ messageId: "", outboundMsgId: "" });
     }
@@ -311,7 +318,7 @@ export class CalendarForwarder {
     // RSVP to. Expected traffic, not a failure — drop with INFO.
     if (originalCalendarMeetingInvite.method.toUpperCase() !== "REQUEST") {
       logger.info("RSVP for a non-REQUEST calendar invite — not RSVP-eligible. Dropping.", {
-        code: "rsvp.not_rsvpable_method", accountId, veventUid, method: originalCalendarMeetingInvite.method,
+        code: "rsvp.not_rsvpable_method", accountId, calendarEvent: originalCalendarMeetingInvite,
       });
       return ok({ messageId: "", outboundMsgId: "" });
     }
@@ -330,13 +337,14 @@ export class CalendarForwarder {
     // never normal traffic, hence ERROR. Short-circuit before building the MIME or calling SES.
     if (!organizerAddress.trim()) {
       logger.error("RSVP invite has no organizer address — non-conformant (RFC 5546 requires ORGANIZER on a REQUEST). Dropping.", {
-        code: "rsvp.no_organizer_address", accountId, veventUid,
+        code: "rsvp.no_organizer_address", accountId, calendarEvent: originalCalendarMeetingInvite,
       });
       return ok({ messageId: "", outboundMsgId: "" });
     }
 
     const icsContent = buildReplyIcs({
       veventUid,
+      ...(originalCalendarMeetingInvite.original.vevent.recurrenceId !== undefined ? { recurrenceId: originalCalendarMeetingInvite.original.vevent.recurrenceId } : {}),
       sequence: originalCalendarMeetingInvite.sequence,
       attendeeAddress: aliasAddress,
       decision: PARTSTAT_MAP[decision],
@@ -368,7 +376,7 @@ export class CalendarForwarder {
    * on the forwarded invite). Any rejection is returned typed, with its log code,
    * for the caller to log-and-drop — nothing here writes or sends.
    */
-  async validateRsvp(calendarData: CalendarEventData): Promise<Result<ValidatedRsvp, RsvpRejection>> {
+  async validateRsvp(calendarData: ParsedCalendarEvent): Promise<Result<ValidatedRsvp, RsvpRejection>> {
     // Must be a REPLY. REQUEST/CANCEL/PUBLISH at this address are not RSVPs.
     if (calendarData.method.toUpperCase() !== "REPLY") {
       return err({ kind: "not_reply_method", code: "processor.calendar_response.no_reply_method", method: calendarData.method });
@@ -398,12 +406,16 @@ export class CalendarForwarder {
     }
 
     const { accountId, threadId, originalVeventUid } = uidResult.value;
-    return ok({ decision, accountId, threadId, originalVeventUid, organizerAddress: calendarData.organizer });
+    return ok({
+      decision, accountId, threadId, originalVeventUid,
+      ...(calendarData.recurrenceId !== undefined ? { recurrenceId: calendarData.recurrenceId } : {}),
+      organizerAddress: calendarData.organizer,
+    });
   }
 
   /** Human-readable text (and, with a renderer, HTML) describing a forwarded invite. */
   private async buildForwardBody(
-    calendarData: CalendarEventData,
+    calendarData: CalendarMeetingData,
     ctx: { aliasAddress: string; organizerName: string; cancelled: boolean; rsvpRequested: boolean; timezone: string },
   ): Promise<{ text: string; html?: string }> {
     const when = formatEventWhen(calendarData.startTime, calendarData.endTime, ctx.timezone);

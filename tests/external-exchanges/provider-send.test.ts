@@ -307,3 +307,18 @@ describe("OutlookProvider.sendMessage", () => {
     expect(result._unsafeUnwrapErr().kind).toBe("provider_send_failed");
   });
 });
+
+// An EMX exchange delivered the message from its own server, so there is no SMTP session of
+// ours to refuse and no provider API that generates a DSN for it. Bouncing is unsupported, and is
+// returned as a failure (never an absent method) so the ReportDSNFailureToEnvelopeSenderWorker can acknowledge it.
+describe("reportDSNFailureToEnvelopeSender — EMX exchange adapters cannot bounce", () => {
+  const BOUNCE = { providerMessageId: "msg-1", recipient: "user@example.com", bounceSender: "MAILER-DAEMON@example.com", status: "block_reject" as const };
+
+  it("Gmail returns report_dsn_failure_unsupported", async () => {
+    expect((await new GmailProvider(deps()).reportDSNFailureToEnvelopeSender(BOUNCE))._unsafeUnwrapErr()).toEqual({ kind: "report_dsn_failure_unsupported" });
+  });
+
+  it("Outlook returns report_dsn_failure_unsupported", async () => {
+    expect((await new OutlookProvider(deps()).reportDSNFailureToEnvelopeSender(BOUNCE))._unsafeUnwrapErr()).toEqual({ kind: "report_dsn_failure_unsupported" });
+  });
+});

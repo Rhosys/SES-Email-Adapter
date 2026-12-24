@@ -60,7 +60,7 @@ export async function deliverWebhook(url: string, payload: WebhookPayload, logge
     clearTimeout(timeout);
 
     if (!response.ok) {
-      logger.track("Webhook delivery failed — non-2xx response.", {
+      logger.reportToDevTeam("Webhook delivery failed — non-2xx response.", {
         code: "processor.side_effect.webhook_failed",
         url,
         statusCode: response.status,
@@ -71,7 +71,7 @@ export async function deliverWebhook(url: string, payload: WebhookPayload, logge
     logger.info("Webhook delivered", { code: "processor.webhook.delivered", url, statusCode: response.status });
     return ok({ statusCode: response.status });
   } catch (e) {
-    logger.track("Webhook delivery failed — network error or timeout.", {
+    logger.reportToDevTeam("Webhook delivery failed — network error or timeout.", {
       code: "processor.side_effect.webhook_error",
       url,
       error: e,

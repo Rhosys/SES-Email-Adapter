@@ -5,13 +5,16 @@ import { ok } from "neverthrow";
 import { IncomingEmailProcessor, SYSTEM_RULES } from "../../src/processor/incoming-email-processor.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { makeSharedNewDeps, makeRuleEvaluator3 } from "../processor/_shared-new-deps.js";
-import type { ThreadMatcherPort, SqsDispatcher, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import type { ThreadMatcherPort, ReplySender, SideEffectPayload } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import type { Notifier } from "../../src/notifier/types.js";
 import { makeThreadDbMock, makeAccountDbMock, makeProcessingDbMock, applyCtx } from "../processor/_helpers.js";
 import type { ContentSanitizerClient } from "../../src/processor/content-sanitizer-client.js";
 import type { SignalClassifier } from "../../src/classifier/classifier.js";
 import type { EmbeddingGenerator } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Signal, Thread, Alias, ThreadUrgency } from "../../src/types/index.js";
 import type { EmailService } from "../../src/email/email-service.js";
 import { createMockLogger, type MockLogger } from "../helpers/mock-logger.js";
@@ -95,7 +98,8 @@ function makeContentSanitizer(): ContentSanitizerClient {
         textBody: "Hello",
         htmlBody: "<p>Hello</p>",
         attachments: [],
-        headers: { "authentication-results": "spf=pass dkim=pass" },
+        headers: { "authentication-results": ["spf=pass dkim=pass"] },
+        headerFields: NO_EMAIL_HEADER_FIELDS,
         sentAt: "2024-01-15T09:00:00Z",
       },
       urlMapping: {},
@@ -137,10 +141,6 @@ function makeArcMatcher(): ThreadMatcherPort {
   };
 }
 
-function makeSqsDispatcher(): SqsDispatcher {
-  return { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) };
-}
-
 function makeNotifier(): Notifier {
   return mock<Notifier>();
 }
@@ -173,7 +173,11 @@ function makeSignal(overrides: Partial<Signal> = {}): Signal {
       textBody: "Hello",
       attachments: [],
       headers: {},
+      ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "user@example.com",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
+      verifiedDkimDomains: [],
       workflow: "conversation",
       workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false },
       tags: [],
@@ -217,17 +221,22 @@ describe("DeviceNotifier wiring: processor invokes notifier with urgency", () =>
     vi.clearAllMocks();
     mockLogger = createMockLogger();
     notifier = makeNotifier();
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never,
       ...makeSharedNewDeps(),
       ...makeStore(),
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined) } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }) } as never,
       classifier: makeClassifier(),
       embeddingGenerator: makeEmbeddingGenerator(),
       auroraWriter: makeAuroraWriter(),
       threadMatcher: makeArcMatcher(),
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
-      sqsDispatcher: makeSqsDispatcher(),
+      sqsDispatcher,
+      signalQueue,
       notifier,
       forwardingService: makeForwarder(),
       replySender: makeReplySender(),
@@ -241,14 +250,15 @@ describe("DeviceNotifier wiring: processor invokes notifier with urgency", () =>
   });
 
   it.each([
-    { label: "critical urgency on thread", urgency: "critical" as ThreadUrgency },
-    { label: "high urgency on thread", urgency: "high" as ThreadUrgency },
-    { label: "normal urgency on thread", urgency: "normal" as ThreadUrgency },
-    { label: "low urgency on thread", urgency: "low" as ThreadUrgency },
-    { label: "silent urgency on thread", urgency: "silent" as ThreadUrgency },
+    { label: "critical urgency on the email", urgency: "critical" as ThreadUrgency },
+    { label: "high urgency on the email", urgency: "high" as ThreadUrgency },
+    { label: "normal urgency on the email", urgency: "normal" as ThreadUrgency },
+    { label: "low urgency on the email", urgency: "low" as ThreadUrgency },
+    { label: "silent urgency on the email", urgency: "silent" as ThreadUrgency },
   ])("$label → notifier.notify receives $urgency as 4th argument", async ({ urgency }) => {
-    const signal = makeSignal();
-    const thread = makeThread({ urgency });
+    const base = makeSignal();
+    const signal = { ...base, data: { ...base.data, urgency } } as Signal;
+    const thread = makeThread();
     const payload: SideEffectPayload = { signal, thread };
 
     await processor.processSideEffect(payload);
@@ -262,10 +272,9 @@ describe("DeviceNotifier wiring: processor invokes notifier with urgency", () =>
     );
   });
 
-  it("defaults to 'normal' when thread.urgency is undefined", async () => {
+  it("defaults to 'normal' when the email has no urgency", async () => {
     const signal = makeSignal();
-    const thread = makeThread();
-    delete thread.urgency;
+    const thread = makeThread({ urgency: "critical" });
     const payload: SideEffectPayload = { signal, thread };
 
     await processor.processSideEffect(payload);
@@ -340,17 +349,22 @@ describe("DeviceNotifier wiring: handler instantiates with correct dependencies"
     // At runtime, we verify the processor uses the notifier by checking
     // that processSideEffect calls it.
     const notifier = makeNotifier();
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     const processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never,
       ...makeSharedNewDeps(),
       ...makeStore(),
-      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined) } as never,
+      contentSanitizer: makeContentSanitizer(), emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }) } as never,
       classifier: makeClassifier(),
       embeddingGenerator: makeEmbeddingGenerator(),
       auroraWriter: makeAuroraWriter(),
       threadMatcher: makeArcMatcher(),
       ruleEvaluator: makeRuleEvaluator3(mockLogger),
       logger: mockLogger,
-      sqsDispatcher: makeSqsDispatcher(),
+      sqsDispatcher,
+      signalQueue,
       notifier,
       forwardingService: makeForwarder(),
       replySender: makeReplySender(),

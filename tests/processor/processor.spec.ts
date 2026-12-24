@@ -6,7 +6,9 @@ import { IncomingEmailProcessor, SYSTEM_RULES, extractForwardedAddress } from ".
 import { deriveGroupingKey } from "../../src/grouping-key.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { baseUrgency } from "../../src/processor/priority.js";
-import type { ThreadMatcherPort, RuleEvaluator, ReplySender, InboundSignalMessage, SqsDispatcher } from "../../src/processor/incoming-email-processor.js";
+import type { ThreadMatcherPort, RuleEvaluator, ReplySender, InboundSignalMessage } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import type { Notifier } from "../../src/notifier/types.js";
 import { mock } from "vitest-mock-extended";
 import { makeThreadDbMock, makeAccountDbMock, makeProcessingDbMock, applyCtx } from "./_helpers.js";
@@ -16,6 +18,7 @@ import type { UserCodeExecutorClient } from "../../src/processor/user-code-clien
 import type { SignalClassifier, ClassificationOutput } from "../../src/classifier/classifier.js";
 import type { EmbeddingGenerator, EmbeddingResult } from "../../src/embedding/embedding-generator.js";
 import type { MultiClusterAuroraWriter } from "../../src/database/thread-matcher.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Thread, Rule, Signal, Alias, AccountFilteringConfig, InboundEmailSignalData } from "../../src/types/index.js";
 import { dbError } from "../../src/errors.js";
 import type { EmailService } from "../../src/email/email-service.js";
@@ -51,6 +54,12 @@ vi.mock("../../src/embedding/cluster-registry.js", () => {
 // ---------------------------------------------------------------------------
 
 const TEST_ACCOUNT_ID = "acct-001";
+const REPROCESS_DATA: InboundEmailSignalData = {
+  s3Key: "emails/msg-reprocess", recipientAddress: "user@example.com", receivedAt: "2024-01-15T10:00:00Z",
+  summary: "", actions: [], from: { address: "sender@example.com" }, to: [], cc: [], subject: "", attachments: [], headers: {}, ...NO_EMAIL_HEADER_FIELDS, tags: [],
+  workflow: "conversation", workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false },
+  providerMessageId: "msg-reprocess", envelopeSender: "sender@example.com", verifiedDkimDomains: [],
+};
 
 // Default context: sender example.com is pre-approved so most tests exercise the happy path without triggering the filter-mode fallback.
 // Tests that specifically test sender filtering use explicit mockResolvedValueOnce overrides.
@@ -114,7 +123,8 @@ function makeContentSanitizer(): ContentSanitizerClient {
         textBody: "Hello world",
         htmlBody: "<p>Hello world</p>",
         attachments: [],
-        headers: { "authentication-results": "spf=pass dkim=pass" },
+        headers: { "authentication-results": ["spf=pass dkim=pass"] },
+        headerFields: NO_EMAIL_HEADER_FIELDS,
         sentAt: "2024-01-15T09:00:00Z",
       },
       urlMapping: {},
@@ -189,6 +199,8 @@ function makeMessage(opts: {
     primaryRecipient: opts.primaryRecipient ?? "user@example.com",
     dkimVerdict: opts.dkimVerdict ?? "PASS",
     dmarcVerdict: opts.dmarcVerdict ?? "PASS",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
   };
 }
 
@@ -265,7 +277,11 @@ describe("IncomingEmailProcessor", () => {
     auroraWriter = makeAuroraWriter();
     threadMatcher = makeThreadMatcher();
     ruleEvaluator = makeRuleEvaluator(mockLogger);
-    processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, logger: mockLogger, notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) }, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
+    processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, logger: mockLogger, notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher, signalQueue, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
   });
 
   afterEach(() => {
@@ -552,8 +568,11 @@ describe("IncomingEmailProcessor", () => {
     let sqsDispatcher: SqsDispatcher;
 
     beforeEach(() => {
-      sqsDispatcher = { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) };
-      processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, sqsDispatcher, logger: mockLogger, notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
+      sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+      const signalQueue = new SignalQueue(mockLogger);
+      vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+      vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
+      processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, sqsDispatcher, signalQueue, logger: mockLogger, notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
     });
 
     it("dispatches side-effect with forward action in matchedRules when forward rule matches", async () => {
@@ -734,8 +753,11 @@ describe("IncomingEmailProcessor", () => {
     let sqsDispatcher: SqsDispatcher;
 
     beforeEach(() => {
-      sqsDispatcher = { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) };
-      processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, sqsDispatcher, logger: mockLogger, notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
+      sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+      const signalQueue = new SignalQueue(mockLogger);
+      vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+      vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
+      processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, sqsDispatcher, signalQueue, logger: mockLogger, notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
     });
 
     it("dispatches side-effect after saving a new Signal", async () => {
@@ -766,11 +788,13 @@ describe("IncomingEmailProcessor", () => {
 
     it("dispatches side-effect even without explicit notifier configured", async () => {
       // Processor with default notifier — side-effect dispatch still happens
+      const signalQueue = new SignalQueue(mockLogger);
+      vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
       const processorWithoutNotifier = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never,
         ...SHARED_NEW_DEPS,
-        threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, logger: mockLogger,
+        threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, logger: mockLogger,
         notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
-        replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher,
+        replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher, signalQueue,
         draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
         calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
       });
@@ -790,7 +814,11 @@ describe("IncomingEmailProcessor", () => {
 
     beforeEach(() => {
       notifier = makeNotifier();
-      processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, logger: mockLogger, forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) }, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
+      const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+      const signalQueue = new SignalQueue(mockLogger);
+      vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+      vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
+      processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, logger: mockLogger, forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher, signalQueue, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
     });
 
     it("quarantines signal on brand new address when account filtering was never configured, and creates the alias (ingest invariant)", async () => {
@@ -1338,7 +1366,11 @@ describe("IncomingEmailProcessor", () => {
       ])));
 
       const notifier = makeNotifier();
-      const proc = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, logger: mockLogger, forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) }, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
+      const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+      const signalQueue = new SignalQueue(mockLogger);
+      vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+      vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
+      const proc = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, logger: mockLogger, forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher, signalQueue, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
       await proc.processInbound(makeMessage(), 1);
 
       expect(threadDb.createThread).not.toHaveBeenCalled();
@@ -1353,7 +1385,11 @@ describe("IncomingEmailProcessor", () => {
       ])));
 
       const notifier = makeNotifier();
-      const proc = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, logger: mockLogger, forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) }, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
+      const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+      const signalQueue = new SignalQueue(mockLogger);
+      vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+      vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
+      const proc = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, logger: mockLogger, forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher, signalQueue, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
       await proc.processInbound(makeMessage(), 1);
 
       expect(threadDb.createThread).not.toHaveBeenCalled();
@@ -1438,10 +1474,10 @@ describe("IncomingEmailProcessor", () => {
     });
 
     it("reprocessSignal re-derives the account/alias from the recipient rather than trusting its argument", async () => {
-      const storedSignal = {
-        id: "sgn-reprocess", signalLookupId: "ses-msg-reprocess", accountId: TEST_ACCOUNT_ID,
+      const storedSignal: Signal<InboundEmailSignalData> = {
+        id: "sgn-reprocess", signalLookupId: "ses-msg-reprocess", accountId: TEST_ACCOUNT_ID, threadId: null,
         status: "active", source: "email", type: "email", labels: [], createdAt: "2024-01-15T10:00:00Z",
-        data: { s3Key: "emails/msg-reprocess", recipientAddress: "user@example.com", receivedAt: "2024-01-15T10:00:00Z" },
+        data: REPROCESS_DATA,
       };
       (threadDb as unknown as { getSignalById: ReturnType<typeof vi.fn> }).getSignalById =
         vi.fn().mockReturnValue(Promise.resolve(ok(storedSignal)));
@@ -1449,7 +1485,7 @@ describe("IncomingEmailProcessor", () => {
         vi.fn().mockReturnValue(Promise.resolve(ok(storedSignal)));
       vi.mocked(accountDb.getAliasByGlobalAddress).mockReturnValue(Promise.resolve(ok(DEFAULT_EMAIL_CONFIG)));
 
-      const result = await processor.reprocessSignal(TEST_ACCOUNT_ID, "ses-msg-reprocess");
+      const result = await processor.reprocessSignal(storedSignal);
 
       expect(result.isOk()).toBe(true);
       // Re-derivation ran against the recipient address from the stored signal.
@@ -1476,21 +1512,19 @@ describe("IncomingEmailProcessor", () => {
     const OLD_THREAD = "thr-old";
     // Signal as it exists BEFORE reprocess — attached to its source thread. Recency repair keys off
     // this thread (the one the signal is being moved off of), not the reprocess lookup argument.
-    const sourceSignal = {
+    const sourceSignal: Signal<InboundEmailSignalData> = {
       id: "sgn-reprocess", signalLookupId: "ses-msg-reprocess", accountId: TEST_ACCOUNT_ID, threadId: OLD_THREAD,
       status: "active", source: "email", type: "email", labels: [], createdAt: "2024-01-15T10:00:00Z",
-      data: { s3Key: "emails/msg-reprocess", recipientAddress: "user@example.com", receivedAt: "2024-01-15T10:00:00Z" },
+      data: REPROCESS_DATA,
     };
     // Signal returned by getSignalByMessageId after reprocess — reassigned to a new thread.
     const reassignedSignal = { ...sourceSignal, threadId: "thr-new" };
 
     beforeEach(() => {
-      // getSignalByMessageId is called twice: first the entry lookup (signal on its source thread),
-      // then the post-reprocess re-fetch (reassigned to the new thread).
+      // The caller passes the signal on its source thread; getSignalByMessageId is the
+      // post-reprocess re-fetch (reassigned to the new thread).
       (threadDb as unknown as { getSignalByMessageId: ReturnType<typeof vi.fn> }).getSignalByMessageId =
-        vi.fn()
-          .mockReturnValueOnce(Promise.resolve(ok(sourceSignal)))
-          .mockReturnValue(Promise.resolve(ok(reassignedSignal)));
+        vi.fn().mockReturnValue(Promise.resolve(ok(reassignedSignal)));
       vi.mocked(accountDb.getAliasByGlobalAddress).mockReturnValue(Promise.resolve(ok(DEFAULT_EMAIL_CONFIG)));
       vi.mocked(threadDb.getThread).mockReturnValue(Promise.resolve(ok({ id: OLD_THREAD, accountId: TEST_ACCOUNT_ID, status: "active", lastSignalAt: "2024-05-01T00:00:00Z" } as never)));
     });
@@ -1502,7 +1536,7 @@ describe("IncomingEmailProcessor", () => {
         { type: "email", data: { receivedAt: "2024-03-01T00:00:00Z" } },
       ] } as never)));
 
-      const result = await processor.reprocessSignal(TEST_ACCOUNT_ID, "ses-msg-reprocess");
+      const result = await processor.reprocessSignal(sourceSignal);
 
       expect(result.isOk()).toBe(true);
       expect(threadDb.updateThread).toHaveBeenCalledWith(TEST_ACCOUNT_ID, OLD_THREAD, "active", "2024-04-10T00:00:00Z", {});
@@ -1511,7 +1545,7 @@ describe("IncomingEmailProcessor", () => {
     it("sets the old thread's lastSignalAt to the Unix epoch when no signals remain", async () => {
       vi.mocked(threadDb.listSignals).mockReturnValue(Promise.resolve(ok({ items: [] } as never)));
 
-      const result = await processor.reprocessSignal(TEST_ACCOUNT_ID, "ses-msg-reprocess");
+      const result = await processor.reprocessSignal(sourceSignal);
 
       expect(result.isOk()).toBe(true);
       expect(threadDb.updateThread).toHaveBeenCalledWith(TEST_ACCOUNT_ID, OLD_THREAD, "active", "1970-01-01T00:00:00.000Z", {});
@@ -1526,7 +1560,7 @@ describe("IncomingEmailProcessor", () => {
         { type: "email", data: { receivedAt: "2024-05-01T00:00:00Z" } },
       ] } as never)));
 
-      const result = await processor.reprocessSignal(TEST_ACCOUNT_ID, "ses-msg-reprocess");
+      const result = await processor.reprocessSignal(sourceSignal);
 
       expect(result.isOk()).toBe(true);
       expect(threadDb.updateThread).not.toHaveBeenCalled();
@@ -1551,7 +1585,11 @@ describe("IncomingEmailProcessor", () => {
 
     beforeEach(() => {
       notifier = makeNotifier();
-      processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, logger: mockLogger, forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) }, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
+      const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+      const signalQueue = new SignalQueue(mockLogger);
+      vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+      vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
+      processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, notifier, logger: mockLogger, forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher, signalQueue, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
     });
 
     it("blocks notice emails silently — no arc created, signal saved as blocked", async () => {
@@ -1620,8 +1658,11 @@ describe("IncomingEmailProcessor", () => {
     let sqsDispatcher: SqsDispatcher;
 
     beforeEach(() => {
-      sqsDispatcher = { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) };
-      processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, sqsDispatcher, logger: mockLogger, notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: makeReplySender(), draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
+      sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+      const signalQueue = new SignalQueue(mockLogger);
+      vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+      vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
+      processor = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, sqsDispatcher, signalQueue, logger: mockLogger, notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: makeReplySender(), draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
     });
 
     it("dispatches a side-effect for a test-workflow signal (pong decided in the side-effect pass)", async () => {
@@ -1674,7 +1715,9 @@ describe("IncomingEmailProcessor", () => {
     });
 
     it("still dispatches side-effect when replySender is configured", async () => {
-      const processorWithReplier = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, logger: mockLogger, notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
+      const signalQueue = new SignalQueue(mockLogger);
+      vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+      const processorWithReplier = new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never, ...SHARED_NEW_DEPS, threadDb, accountDb, processingDb, contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never, classifier, embeddingGenerator, auroraWriter, threadMatcher, ruleEvaluator, logger: mockLogger, notifier: makeNotifier(), forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) }, replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply-msg-id" })) }, sqsDispatcher, signalQueue, draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never, calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }) });
       vi.mocked(classifier.classify as ReturnType<typeof vi.fn>).mockResolvedValueOnce(ok(testClassification));
 
       const result = await processorWithReplier.processInbound(makeMessage(), 1);
@@ -1731,6 +1774,8 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Your message wasn't delivered.",
           attachments: [],
           headers: {},
+          headerFields: NO_EMAIL_HEADER_FIELDS,
+          verifiedDkimDomains: [],
           bounce: {
             action: "failed",
             status: "5.1.1",
@@ -1750,13 +1795,13 @@ describe("IncomingEmailProcessor", () => {
     });
 
     it("TRACKs an unmatched DSN (no Message-ID resolved to one of our sends) with full context", async () => {
-      const trackSpy = vi.spyOn(mockLogger, "track");
+      const trackSpy = vi.spyOn(mockLogger, "reportToDevTeam");
 
       await processor.processInbound(makeMessage(), 1);
 
       expect(trackSpy).toHaveBeenCalledWith(
         expect.stringContaining("did not resolve to any send of ours"),
-        expect.objectContaining({ code: "processor.inbound_bounce.unmatched", failedAddress: "no-reply@mindstone.com" }),
+        expect.objectContaining({ code: "processor.dsn_bounce_report_from_recipient_inbox_provider.unmatched", failedAddress: "no-reply@mindstone.com" }),
       );
     });
 
@@ -1780,6 +1825,8 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Hi there",
           attachments: [],
           headers: {},
+          headerFields: NO_EMAIL_HEADER_FIELDS,
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -1802,6 +1849,8 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Your message wasn't delivered.",
           attachments: [],
           headers: {},
+          headerFields: NO_EMAIL_HEADER_FIELDS,
+          verifiedDkimDomains: [],
           bounce,
         },
         urlMapping: {},
@@ -1851,7 +1900,9 @@ describe("IncomingEmailProcessor", () => {
           subject: "Delivery Status Notification (Failure)",
           textBody: "Your message wasn't delivered.",
           attachments: [],
-          headers: { "in-reply-to": `<${referencedMsgId}>` },
+          headers: { "in-reply-to": [`<${referencedMsgId}>`] },
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, inReplyTo: `<${referencedMsgId}>` },
+          verifiedDkimDomains: [],
           bounce: { action: "failed", status: "4.2.2", originalRecipient: "organizer@organizer.com" },
         },
         urlMapping: {},
@@ -1863,7 +1914,7 @@ describe("IncomingEmailProcessor", () => {
       vi.mocked(threadDb.findSignalByEmailMessageId).mockReturnValueOnce(Promise.resolve(ok({
         id: "sgn-cal-1", signalLookupId: "ses-rsvp-1", threadId: "thr-1", accountId: TEST_ACCOUNT_ID, status: "active", source: "signal", type: "calendar_event",
       })));
-      const trackSpy = vi.spyOn(mockLogger, "track");
+      const trackSpy = vi.spyOn(mockLogger, "reportToDevTeam");
 
       await processor.processInbound(makeMessage(), 1);
 
@@ -2020,7 +2071,9 @@ describe("IncomingEmailProcessor", () => {
           subject: "Forwarded email",
           textBody: "Hello",
           attachments: [],
-          headers: { "x-forwarded-to": "john@gmail.com" },
+          headers: { "x-forwarded-to": ["john@gmail.com"] },
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, forwardedTo: "john@gmail.com" },
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -2041,7 +2094,9 @@ describe("IncomingEmailProcessor", () => {
           subject: "Forwarded email",
           textBody: "Hello",
           attachments: [],
-          headers: { "x-original-to": "<alice@example.com>" },
+          headers: { "x-original-to": ["<alice@example.com>"] },
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, forwardedTo: "<alice@example.com>" },
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -2062,7 +2117,9 @@ describe("IncomingEmailProcessor", () => {
           subject: "Forwarded email",
           textBody: "Hello",
           attachments: [],
-          headers: { "resent-to": "Bob Smith <bob@example.com>" },
+          headers: { "resent-to": ["Bob Smith <bob@example.com>"] },
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, forwardedTo: "Bob Smith <bob@example.com>" },
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -2084,9 +2141,11 @@ describe("IncomingEmailProcessor", () => {
           textBody: "Hello",
           attachments: [],
           headers: {
-            "x-forwarded-to": "primary@gmail.com",
-            "x-original-to": "secondary@gmail.com",
+            "x-forwarded-to": ["primary@gmail.com"],
+            "x-original-to": ["secondary@gmail.com"],
           },
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, forwardedTo: "primary@gmail.com" },
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -2108,7 +2167,9 @@ describe("IncomingEmailProcessor", () => {
           subject: "Regular email",
           textBody: "Hello",
           attachments: [],
-          headers: { "authentication-results": "spf=pass" },
+          headers: { "authentication-results": ["spf=pass"] },
+          headerFields: NO_EMAIL_HEADER_FIELDS,
+          verifiedDkimDomains: [],
         },
         urlMapping: {},
       })));
@@ -2122,23 +2183,23 @@ describe("IncomingEmailProcessor", () => {
 
   describe("extractForwardedAddress", () => {
     it("returns null when no forwarding headers present", () => {
-      expect(extractForwardedAddress({ "content-type": "text/plain" })).toBeNull();
+      expect(extractForwardedAddress(null)).toBeNull();
     });
 
     it("returns bare address from X-Forwarded-To", () => {
-      expect(extractForwardedAddress({ "x-forwarded-to": "john@gmail.com" })).toBe("john@gmail.com");
+      expect(extractForwardedAddress("john@gmail.com")).toBe("john@gmail.com");
     });
 
     it("returns address from angle-bracket form", () => {
-      expect(extractForwardedAddress({ "x-original-to": "<alice@example.com>" })).toBe("alice@example.com");
+      expect(extractForwardedAddress("<alice@example.com>")).toBe("alice@example.com");
     });
 
     it("returns address from display-name form", () => {
-      expect(extractForwardedAddress({ "resent-to": "Bob Smith <bob@example.com>" })).toBe("bob@example.com");
+      expect(extractForwardedAddress("Bob Smith <bob@example.com>")).toBe("bob@example.com");
     });
 
     it("is case-insensitive for header names", () => {
-      expect(extractForwardedAddress({ "X-Forwarded-To": "carol@example.com" })).toBe("carol@example.com");
+      expect(extractForwardedAddress("carol@example.com")).toBe("carol@example.com");
     });
   });
 });

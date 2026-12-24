@@ -3,11 +3,12 @@ import { createHash } from "node:crypto"
 import { SQSClient, SendMessageCommand, SendMessageBatchCommand } from "@aws-sdk/client-sqs"
 import { ok, err, dbError } from "../errors.js"
 import type { DbError, Result } from "../errors.js"
-import type { SqsMessageType } from "../types/index.js"
+import type { ReportDSNFailureToEnvelopeSenderPayload, SqsMessageType } from "../types/index.js"
 import type { Logger } from "../logger.js"
 
 const QUEUE_URL = process.env["SIGNAL_QUEUE_URL"]!
 const LONG_POLLER_QUEUE_URL = process.env["LONG_POLLER_QUEUE_URL"]!
+const REPORT_DSN_FAILURE_QUEUE_URL = process.env["REPORT_DSN_FAILURE_QUEUE_URL"]!
 
 const sqs = new SQSClient({})
 
@@ -51,6 +52,23 @@ export class SignalQueue {
       return ok(undefined)
     } catch (e) {
       this.logger.warn("SignalQueue: sendToLongPoller failed", { code: "signal_queue.send_long_poller_failed", messageType, error: e })
+      return err(dbError(e))
+    }
+  }
+
+  async sendToReportDSNFailureQueue(payload: ReportDSNFailureToEnvelopeSenderPayload): Promise<Result<void, DbError>> {
+    const messageType: SqsMessageType = "report_dsn_failure_to_envelope_sender"
+    try {
+      await sqs.send(new SendMessageCommand({
+        QueueUrl: REPORT_DSN_FAILURE_QUEUE_URL,
+        MessageBody: JSON.stringify(payload),
+        MessageAttributes: {
+          messageType: { DataType: "String", StringValue: messageType },
+        },
+      }))
+      return ok(undefined)
+    } catch (e) {
+      this.logger.warn("SignalQueue: sendToReportDSNFailureQueue failed", { code: "signal_queue.send_report_dsn_failure_failed", payload, error: e })
       return err(dbError(e))
     }
   }

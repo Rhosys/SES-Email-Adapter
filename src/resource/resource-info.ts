@@ -1,3 +1,4 @@
+import { ok, err, type Result } from "neverthrow";
 import type {
   Workflow, WorkflowData, ResourceAsset,
   PackageData, TravelData, PaymentsData, HealthcareData, JobData, EventsData,
@@ -13,11 +14,18 @@ export interface ResourceInfo {
   description?: string;
 }
 
+/** A resource workflow whose data lacks the fields it needs. A field named "a or b" is satisfied by either one. */
+export interface MissingResourceFieldsError { kind: "missing_resource_fields"; workflow: Workflow; fields: string[] }
+
+function missingFields(workflow: Workflow, fields: Record<string, string | undefined>): Result<never, MissingResourceFieldsError> {
+  return err({ kind: "missing_resource_fields", workflow, fields: Object.entries(fields).filter(([, value]) => !value).map(([name]) => name) });
+}
+
 /**
  * Selects a resolution instant + natural resource key from workflowData, for the
- * workflows whose data carries a forward-looking date. Returns null for every
- * other workflow, or when this specific workflowData instance is missing its
- * date field, its natural key, or its precomputed instant (e.g. the classifier
+ * workflows whose data carries a forward-looking date. Returns ok(null) for every other
+ * workflow, and an error naming the fields when this specific workflowData instance is
+ * missing its date field, its natural key, or its precomputed instant (e.g. the classifier
  * emitted an unparseable date, so no "<field>Instant" sibling was produced) — a
  * resource is simply not created/updated from that signal rather than being
  * written with a poisoned TTL.
@@ -35,12 +43,14 @@ export interface ResourceInfo {
 export function deriveResourceInfo(
   workflow: Workflow,
   workflowData: WorkflowData,
-): ResourceInfo | null {
+): Result<ResourceInfo | null, MissingResourceFieldsError> {
   switch (workflow) {
     case "package": {
       const d = workflowData as PackageData;
-      if (!d.estimatedDelivery || !d.estimatedDeliveryInstant || !d.orderNumber) return null;
-      return { expectedResolutionDate: d.estimatedDeliveryInstant, displayDate: d.estimatedDelivery, resourceKey: d.orderNumber, assets: [] };
+      if (!d.estimatedDelivery || !d.estimatedDeliveryInstant || !d.orderNumber) {
+        return missingFields(workflow, { estimatedDelivery: d.estimatedDelivery, estimatedDeliveryInstant: d.estimatedDeliveryInstant, orderNumber: d.orderNumber });
+      }
+      return ok({ expectedResolutionDate: d.estimatedDeliveryInstant, displayDate: d.estimatedDelivery, resourceKey: d.orderNumber, assets: [] });
     }
 
     case "travel": {
@@ -48,26 +58,34 @@ export function deriveResourceInfo(
       const date = d.returnDate ?? d.departureDate;
       const instant = d.returnDate ? d.returnDateInstant : d.departureDateInstant;
       const key = d.flightNumber ?? d.confirmationNumber;
-      if (!date || !instant || !key) return null;
-      return { expectedResolutionDate: instant, displayDate: date, resourceKey: key, assets: [] };
+      if (!date || !instant || !key) {
+        return missingFields(workflow, { "returnDate or departureDate": date, [d.returnDate ? "returnDateInstant" : "departureDateInstant"]: instant, "flightNumber or confirmationNumber": key });
+      }
+      return ok({ expectedResolutionDate: instant, displayDate: date, resourceKey: key, assets: [] });
     }
 
     case "payments": {
       const d = workflowData as PaymentsData;
-      if (!d.dueDate || !d.dueDateInstant || !d.invoiceNumber) return null;
-      return { expectedResolutionDate: d.dueDateInstant, displayDate: d.dueDate, resourceKey: d.invoiceNumber, assets: [] };
+      if (!d.dueDate || !d.dueDateInstant || !d.invoiceNumber) {
+        return missingFields(workflow, { dueDate: d.dueDate, dueDateInstant: d.dueDateInstant, invoiceNumber: d.invoiceNumber });
+      }
+      return ok({ expectedResolutionDate: d.dueDateInstant, displayDate: d.dueDate, resourceKey: d.invoiceNumber, assets: [] });
     }
 
     case "healthcare": {
       const d = workflowData as HealthcareData;
-      if (!d.appointmentDate || !d.appointmentDateInstant || !d.provider) return null;
-      return { expectedResolutionDate: d.appointmentDateInstant, displayDate: d.appointmentDate, resourceKey: d.provider, assets: [] };
+      if (!d.appointmentDate || !d.appointmentDateInstant || !d.provider) {
+        return missingFields(workflow, { appointmentDate: d.appointmentDate, appointmentDateInstant: d.appointmentDateInstant, provider: d.provider });
+      }
+      return ok({ expectedResolutionDate: d.appointmentDateInstant, displayDate: d.appointmentDate, resourceKey: d.provider, assets: [] });
     }
 
     case "job": {
       const d = workflowData as JobData;
-      if (!d.interviewDate || !d.interviewDateInstant || !d.company || !d.role) return null;
-      return { expectedResolutionDate: d.interviewDateInstant, displayDate: d.interviewDate, resourceKey: `${d.company}:${d.role}`, assets: [] };
+      if (!d.interviewDate || !d.interviewDateInstant || !d.company || !d.role) {
+        return missingFields(workflow, { interviewDate: d.interviewDate, interviewDateInstant: d.interviewDateInstant, company: d.company, role: d.role });
+      }
+      return ok({ expectedResolutionDate: d.interviewDateInstant, displayDate: d.interviewDate, resourceKey: `${d.company}:${d.role}`, assets: [] });
     }
 
     case "events": {
@@ -80,20 +98,22 @@ export function deriveResourceInfo(
       // stays open until it is actually over — not when it begins. Prefer the most precise end
       // available (datetime over date-only), falling back to the start for a single-moment event.
       const endDisplay = d.eventEndDatetime ?? d.eventEndDate;
-      const instant = d.eventEndDatetime ? d.eventEndDatetimeInstant
-        : d.eventEndDate ? d.eventEndDateInstant
-        : d.eventStartDatetime ? d.eventStartDatetimeInstant
-        : d.eventDateInstant;
-      if (!display || !instant || !key) return null;
-      return {
+      const [instantField, instant] = d.eventEndDatetime ? ["eventEndDatetimeInstant", d.eventEndDatetimeInstant] as const
+        : d.eventEndDate ? ["eventEndDateInstant", d.eventEndDateInstant] as const
+        : d.eventStartDatetime ? ["eventStartDatetimeInstant", d.eventStartDatetimeInstant] as const
+        : ["eventDateInstant", d.eventDateInstant] as const;
+      if (!display || !instant || !key) {
+        return missingFields(workflow, { "eventStartDatetime or eventDate": display, [instantField]: instant, "ticketReference or eventName": key });
+      }
+      return ok({
         expectedResolutionDate: instant, displayDate: display, resourceKey: key, assets: [],
         ...(endDisplay ? { displayDateEnd: endDisplay } : {}),
         title: d.eventName,
         ...(d.description ? { description: d.description } : {}),
-      };
+      });
     }
 
     default:
-      return null;
+      return ok(null);
   }
 }

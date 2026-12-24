@@ -9,7 +9,7 @@ import { SfnAccountCreationStarter } from "./onboarding/account-creation-starter
 import type { AccountCreationStarter } from "./onboarding/account-creation-starter.js";
 import { SignalClassifier } from "./classifier/classifier.js";
 import { IncomingEmailProcessor } from "./processor/incoming-email-processor.js";
-import { SqsDispatcherImpl } from "./processor/sqs-dispatcher.js";
+import { SqsDispatcher } from "./processor/sqs-dispatcher.js";
 import { LambdaContentSanitizer } from "./processor/content-sanitizer-client.js";
 import { JsonLogicRuleEvaluator } from "./processor/rule-evaluator.js";
 import { LambdaUserCodeExecutor } from "./processor/user-code-client.js";
@@ -42,7 +42,7 @@ import { ReindexWorker } from "./jobs/reindex/reindex-worker.js";
 import { AuthWorkflowHandler } from "./workflow/auth-handler.js";
 import { HandlerRegistry } from "./workflow/registry.js";
 import { FollowupHandler } from "./scheduler/followup-handler.js";
-import { RsvpReminderHandler } from "./scheduler/rsvp-reminder-handler.js";
+import { CalendarReminderHandler } from "./scheduler/calendar-reminder-handler.js";
 import { EventBridgeSchedulerClient } from "./scheduler/scheduler-client.js";
 import { SchedulerClient as AwsSchedulerClient } from "@aws-sdk/client-scheduler";
 import { EmailService } from "./email/email-service.js";
@@ -60,9 +60,11 @@ import { DraftSendWorker } from "./processor/draft-send-worker.js";
 import { ThreadSavedStateService } from "./thread-saved-state-service.js";
 import { CalendarForwarder } from "./processor/calendar/calendar-forwarder.js";
 import { IncomingCalendarRsvpProcessor } from "./processor/incoming-calendar-rsvp-processor.js";
-import type { PostApprovalCalendarHandlerDeps } from "./processor/calendar/post-approval-handler.js";
 import { HmacSecretGenerator } from "./processor/calendar/hmac-secret-generator.js";
 import { SignalQueue } from "./messaging/signal-queue.js";
+import { SESClient } from "@aws-sdk/client-ses";
+import { SesExchange } from "./external-exchanges/ses-exchange.js";
+import { ReportDSNFailureToEnvelopeSenderWorker } from "./processor/report-dsn-failure-to-envelope-sender-worker.js";
 import { GmailProvider } from "./external-exchanges/gmail-provider.js";
 import { OutlookProvider } from "./external-exchanges/outlook-provider.js";
 import { ImapAdapter } from "./external-exchanges/imap-adapter.js";
@@ -97,7 +99,7 @@ export class CompositeRoot {
   public readonly reindexWorker: ReindexWorker;
   public readonly draftSendWorker: DraftSendWorker;
   public readonly followupHandler: FollowupHandler;
-  public readonly rsvpReminderHandler: RsvpReminderHandler;
+  public readonly calendarReminderHandler: CalendarReminderHandler;
   public readonly digestDispatcher: DigestDispatcher;
   public readonly digestWorker: DigestWorker;
   public readonly sesFeedbackProcessor: SesFeedbackProcessor;
@@ -106,6 +108,7 @@ export class CompositeRoot {
   public readonly emxInboundWorker: EmxInboundWorker;
   public readonly emxDispatchWorker: EmxDispatchWorker;
   public readonly emxIdleWorker: EmxIdleWorker;
+  public readonly reportDSNFailureToEnvelopeSenderWorker: ReportDSNFailureToEnvelopeSenderWorker;
   public readonly app: ReturnType<typeof createApp>;
   public readonly wsDeliverer: WsDeliverer;
 
@@ -278,7 +281,8 @@ export class CompositeRoot {
       }),
       forwardingService,
       replySender: externalEmailHandler,
-      sqsDispatcher: new SqsDispatcherImpl(signalQueue, logger),
+      sqsDispatcher: new SqsDispatcher(signalQueue, logger),
+      signalQueue,
       draftSendDispatcher,
       billingHandler: new BillingHandler(),
       handlerRegistry,
@@ -349,7 +353,7 @@ export class CompositeRoot {
       logger,
     });
 
-    const rsvpReminderHandler = new RsvpReminderHandler({
+    const calendarReminderHandler = new CalendarReminderHandler({
       threadDb,
       notifier: new DeviceNotifier({
         deviceStore,
@@ -404,6 +408,14 @@ export class CompositeRoot {
       jmapAdapter,
     });
 
+    const reportDSNFailureToEnvelopeSenderWorker = new ReportDSNFailureToEnvelopeSenderWorker({
+      logger,
+      accountDb,
+      exchangesDb,
+      adapters: emxAdapters,
+      sesExchange: new SesExchange(new SESClient({})),
+    });
+
     // -----------------------------------------------------------------------
     // Onboarding (Step Function task handler + account creation starter)
     // -----------------------------------------------------------------------
@@ -429,14 +441,6 @@ export class CompositeRoot {
 
     const authService = new AuthressAuthService();
 
-    const postApprovalCalendarDeps: PostApprovalCalendarHandlerDeps = {
-      threadDb,
-      accountDb,
-      contentStore: new ContentStore(s3),
-      calendarForwarder,
-      logger,
-    };
-
     const app = createApp({
       threadDb,
       resourceDb,
@@ -460,7 +464,6 @@ export class CompositeRoot {
       domainIdentityService,
       domainVerifier,
       calendarForwarder,
-      postApprovalCalendarDeps,
       schedulerClient,
       emailContentStore: new EmailContentStore(s3),
       triggerDigest: async (accountId: string) => {
@@ -494,7 +497,7 @@ export class CompositeRoot {
     this.reindexWorker = reindexWorker;
     this.draftSendWorker = draftSendWorker;
     this.followupHandler = followupHandler;
-    this.rsvpReminderHandler = rsvpReminderHandler;
+    this.calendarReminderHandler = calendarReminderHandler;
     this.digestDispatcher = digestDispatcher;
     this.digestWorker = digestWorker;
     this.sesFeedbackProcessor = sesFeedbackProcessor;
@@ -503,6 +506,7 @@ export class CompositeRoot {
     this.emxInboundWorker = emxInboundWorker;
     this.emxDispatchWorker = emxDispatchWorker;
     this.emxIdleWorker = emxIdleWorker;
+    this.reportDSNFailureToEnvelopeSenderWorker = reportDSNFailureToEnvelopeSenderWorker;
     this.app = app;
     this.wsDeliverer = wsDeliverer;
   }

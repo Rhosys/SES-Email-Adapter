@@ -1,3 +1,4 @@
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { IForwardingService } from "../../src/forwarding/forwarding-service.js";
 import { mock } from "vitest-mock-extended";
 import type { Notifier } from "../../src/notifier/types.js";
@@ -5,6 +6,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { ok, err } from "../../src/errors.js";
 import { IncomingEmailProcessor } from "../../src/processor/incoming-email-processor.js";
 import type { ThreadMatcherPort, InboundSignalMessage } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import { makeSharedNewDeps, makeRuleEvaluator3 } from "./_shared-new-deps.js";
 import { makeThreadDbMock, makeAccountDbMock, makeProcessingDbMock, mockRecipientAlias } from "./_helpers.js";
 import type { ThreadDatabase } from "../../src/database/thread-database.js";
@@ -91,9 +94,11 @@ describe("Saved threads: signals joining a pinned thread are pinned too", () => 
 
   /** Content sanitizer returning headers with in-reply-to */
   function makeContentSanitizer(opts?: { inReplyTo?: string | null }): ContentSanitizerClient {
-    const headers: Record<string, string> = { "authentication-results": "spf=pass dkim=pass" };
+    const headers: Record<string, string[]> = { "authentication-results": ["spf=pass dkim=pass"] };
+    let inReplyTo: string | null = null;
     if (opts?.inReplyTo !== null) {
-      headers["in-reply-to"] = opts?.inReplyTo ?? "<parent-msg@example.com>";
+      inReplyTo = opts?.inReplyTo ?? "<parent-msg@example.com>";
+      headers["in-reply-to"] = [inReplyTo];
     }
     return {
       invoke: vi.fn().mockReturnValue(Promise.resolve(ok({
@@ -107,6 +112,7 @@ describe("Saved threads: signals joining a pinned thread are pinned too", () => 
           htmlBody: "<p>Hello world</p>",
           attachments: [],
           headers,
+          headerFields: { ...NO_EMAIL_HEADER_FIELDS, inReplyTo },
           sentAt: "2024-01-15T09:00:00Z",
         },
         urlMapping: {},
@@ -163,6 +169,8 @@ describe("Saved threads: signals joining a pinned thread are pinned too", () => 
       primaryRecipient: "user@example.com",
       dkimVerdict: "PASS",
       dmarcVerdict: "PASS",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
     };
   }
 
@@ -177,14 +185,18 @@ describe("Saved threads: signals joining a pinned thread are pinned too", () => 
     const accountDb = makeAccountDbMock(TEST_ACCOUNT_ID);
     mockRecipientAlias(accountDb, DEFAULT_EMAIL_CONFIG);
     const processingDb = makeProcessingDbMock();
+    const sqsDispatcher = new SqsDispatcher(new SignalQueue(mockLogger), mockLogger);
+    const signalQueue = new SignalQueue(mockLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     return new IncomingEmailProcessor({ resourceDb: { saveResource: async () => ok(undefined) } as never,
       ...makeSharedNewDeps(),
       threadDb,
       accountDb,
       processingDb,
       contentSanitizer: overrides.contentSanitizer ?? makeContentSanitizer(),
-      emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
-      contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
+      contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://presigned-get"), getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://presigned-post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://presigned-get") } as never,
       classifier: overrides.classifier ?? makeConversationClassifier(),
       embeddingGenerator: makeEmbeddingGenerator(),
       auroraWriter: overrides.auroraWriter ?? makeAuroraWriter(),
@@ -194,7 +206,8 @@ describe("Saved threads: signals joining a pinned thread are pinned too", () => 
       notifier: mock<Notifier>(),
       forwardingService: { forward: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) },
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "mock-reply-id" })) },
-      sqsDispatcher: { sendMessage: vi.fn().mockReturnValue(Promise.resolve(ok(undefined))) },
+      sqsDispatcher,
+      signalQueue,
       draftSendDispatcher: { dispatch: () => Promise.resolve(ok(undefined)) } as never,
       calendarForwarder: new CalendarForwarder({ emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })) } as unknown as EmailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake() }),
     });

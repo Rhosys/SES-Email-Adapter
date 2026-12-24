@@ -28,7 +28,7 @@ const logger: Logger = {
   getInvocationId() { return "llm-test"; },
   trackPoint() {},
   info() {},
-  track() {},
+  reportToDevTeam() {},
   warn() {},
   error() {},
   critical() {},

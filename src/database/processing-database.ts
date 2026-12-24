@@ -5,11 +5,11 @@ import { ok, err, dbError } from "../errors.js";
 import type { DbError, Result } from "../errors.js";
 import type { SuppressedAddress } from "../types/index.js";
 
-// ---------------------------------------------------------------------------
-// ProcessingDatabase
-// Owns: suppression list and global sender reputation in PROCESSING_TABLE
-// ---------------------------------------------------------------------------
-
+/**
+ * The suppression list and global sender reputation in PROCESSING_TABLE, and nothing else.
+ * Adding an attribute, key pattern, item type, or write to this class or table requires the
+ * user's explicit design approval.
+ */
 export class ProcessingDatabase {
   async suppressAddress(entry: SuppressedAddress): Promise<Result<{ bounceCount: number }, DbError>> {
     try {

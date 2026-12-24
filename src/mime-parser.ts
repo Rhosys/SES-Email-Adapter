@@ -2,6 +2,7 @@ import { simpleParser } from "mailparser";
 import type { EmailAddress, Attachment } from "./types/index.js";
 import type { ParsedMime } from "./processor/mime.js";
 import { ok, err, dbError } from "./errors.js";
+import { parseHeaderLines, toEmailHeaderFields } from "./isolated/email-headers.js";
 import type { DbError, Result } from "./errors.js";
 
 export class MailparserMimeParser {
@@ -32,10 +33,7 @@ export class MailparserMimeParser {
       s3Key: "",
     }));
 
-    const headers: Record<string, string> = {};
-    parsed.headers.forEach((value, key) => {
-      headers[key] = typeof value === "string" ? value : JSON.stringify(value);
-    });
+    const headers = parseHeaderLines(parsed.headerLines);
 
     return {
       from,
@@ -47,6 +45,7 @@ export class MailparserMimeParser {
       htmlBody: parsed.html || null,
       attachments,
       headers,
+      headerFields: toEmailHeaderFields(headers),
       ...(parsed.date ? { sentAt: parsed.date.toISOString() } : {}),
     };
   }

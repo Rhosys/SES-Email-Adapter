@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { CalendarForwarder } from "../../../src/processor/calendar/calendar-forwarder.js";
 import type { ForwardInviteOpts } from "../../../src/processor/calendar/calendar-forwarder.js";
 import type { EmailService } from "../../../src/email/email-service.js";
-import type { CalendarEventData } from "../../../src/types/calendar.js";
+import type { CalendarMeetingData } from "../../../src/types/calendar.js";
 import type { Signal } from "../../../src/types/index.js";
 import type { Logger } from "../../../src/logger.js";
 import { ok, err } from "../../../src/errors.js";
@@ -13,6 +13,7 @@ import { createMockLogger } from "../../helpers/mock-logger.js";
 // ---------------------------------------------------------------------------
 
 import { makeHmacGeneratorFake } from "../../helpers/hmac-generator-fake.js";
+import { originalCalendar } from "../../helpers/original-calendar.js";
 import { mimeCalendarPart, mimeLeafParts, mimeTopHeaders } from "../../helpers/mime.js";
 import type { AccountDatabase } from "../../../src/database/account-database.js";
 
@@ -26,7 +27,7 @@ function makeLogger(): Logger {
     getInvocationId: vi.fn(() => "inv-001"),
     trackPoint: vi.fn(),
     info: vi.fn(),
-    track: vi.fn(),
+    reportToDevTeam: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
     critical: vi.fn(),
@@ -55,7 +56,7 @@ function parseRawSend(emailService: EmailService): { headerBlock: string; icsCon
   return { headerBlock: `${mimeTopHeaders(rawData)}\r\n${calendarPart.headers}`, icsContent: calendarPart.body };
 }
 
-function makeCalendarSignal(method: string): Signal<CalendarEventData> {
+function makeCalendarSignal(method: string): Signal<CalendarMeetingData> {
   return {
     id: "sgn-cal-001",
     signalLookupId: "cal-alice@example.com-uid-123",
@@ -78,8 +79,9 @@ function makeCalendarSignal(method: string): Signal<CalendarEventData> {
       method,
       sequence: 1,
       linkedSignalId: "sgn-email-001",
+      original: originalCalendar(),
     },
-  } as Signal<CalendarEventData>;
+  } as Signal<CalendarMeetingData>;
 }
 
 function makeForwarder(emailService?: EmailService): CalendarForwarder {
@@ -173,7 +175,7 @@ describe("CalendarForwarder.forwardInvite — no-op when calendarForwardingAddre
 
     expect(result.isOk()).toBe(true);
     expect(emailService.sendRaw).not.toHaveBeenCalled();
-    expect(logger.track).toHaveBeenCalledWith(
+    expect(logger.reportToDevTeam).toHaveBeenCalledWith(
       expect.stringContaining("no calendarForwardingAddress"),
       expect.objectContaining({ code: "processor.calendar_forwarder.no_forwarding_address" }),
     );
@@ -264,7 +266,7 @@ describe("CalendarForwarder.forwardInvite — permanent SES error", () => {
 // SES. A normal reply with an organizer is sent.
 // ---------------------------------------------------------------------------
 
-function makeReplyCalendarData(overrides: Partial<CalendarEventData> = {}): CalendarEventData {
+function makeReplyCalendarData(overrides: Partial<CalendarMeetingData> = {}): CalendarMeetingData {
   return {
     title: "Reservation at tibits Winterthur",
     startTime: "2026-09-25T12:15:00Z",
@@ -275,6 +277,7 @@ function makeReplyCalendarData(overrides: Partial<CalendarEventData> = {}): Cale
     method: "REQUEST",
     sequence: 0,
     linkedSignalId: "sgn-email-001",
+    original: originalCalendar(),
     ...overrides,
   };
 }

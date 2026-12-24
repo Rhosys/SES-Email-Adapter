@@ -33,7 +33,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
   };
 }
 
-const MESSAGE: FollowupMessage = { sqsMessageAttributeMessageType: "signal_followup", accountId: ACCOUNT_ID, threadId: ARC_ID };
+const MESSAGE: FollowupMessage = { sqsMessageAttributeMessageType: "signal_followup", accountId: ACCOUNT_ID, threadId: ARC_ID, followupAt: "2024-06-02T09:00:00Z" };
 
 // ---------------------------------------------------------------------------
 // Setup
@@ -282,5 +282,32 @@ describe("FollowupHandler", () => {
       expect(threadDb.updateThread).not.toHaveBeenCalled();
       expect(notifier.notifyThread).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("FollowupHandler — fire-time check after the snooze is cleared", () => {
+  it.each(["active", "archived"] as const)("a %s thread with no followupAt is neither reactivated nor notified", async (status) => {
+    const { handler, threadDb, notifier, logger } = setup();
+    const { followupAt: _cleared, ...unsnoozed } = makeThread({ status });
+    threadDb.getThread.mockResolvedValue(ok(unsnoozed));
+
+    const result = await handler.process(MESSAGE);
+
+    expect(result.isOk()).toBe(true);
+    expect(threadDb.updateThread).not.toHaveBeenCalled();
+    expect(notifier.notifyThread).not.toHaveBeenCalled();
+    expect(logger.calls.map(c => c.context?.["code"])).toContain("followup.already_reactivated");
+  });
+
+  it.each(["active", "archived"] as const)("a %s thread re-snoozed to another time ignores the earlier fire", async (status) => {
+    const { handler, threadDb, notifier, logger } = setup();
+    threadDb.getThread.mockResolvedValue(ok(makeThread({ status, followupAt: "2099-01-01T00:00:00Z" })));
+
+    const result = await handler.process(MESSAGE);
+
+    expect(result.isOk()).toBe(true);
+    expect(threadDb.updateThread).not.toHaveBeenCalled();
+    expect(notifier.notifyThread).not.toHaveBeenCalled();
+    expect(logger.calls.map(c => c.context?.["code"])).toContain("followup.superseded");
   });
 });

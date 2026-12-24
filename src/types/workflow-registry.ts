@@ -276,7 +276,7 @@ export const CLASSIFIER_WORKFLOW_REGISTRY: WorkflowDefinition[] = [
         e("interview", "candidate has been invited to interview"),
         e("offer", "offer has been extended"),
         e("rejected", "application was rejected"),
-      ] },
+      ], notes: "Only when the user has already applied: the stage of the user's own application. Omit for job_posting and recruiter_outreach. Never the status of the vacancy itself (e.g. 'open', 'closed')." },
       { name: "contactName", type: "string", required: false },
       { name: "contactEmail", type: "string", required: false },
       { name: "actionUrl", type: "string", required: false, notes: "The primary link the user should click (e.g. \"View application\", \"Schedule interview\", \"Accept offer\")" },

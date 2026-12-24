@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { ok, err, dbError } from "../../src/errors.js";
 import type { Result } from "../../src/errors.js";
 import type { Logger } from "../../src/logger.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { Thread, ThreadUrgency, Signal } from "../../src/types/index.js";
 import type { DeviceStore } from "../../src/notifier/device-store.js";
 import type { Deliverer, Device, DeviceType, DeliveryError, NotificationPayload, PushPriority } from "../../src/notifier/types.js";
@@ -15,7 +16,7 @@ function mockLogger(): Logger {
     getInvocationId: vi.fn().mockReturnValue("test-invocation-id"),
     trackPoint: vi.fn(),
     info: vi.fn(),
-    track: vi.fn(),
+    reportToDevTeam: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
     critical: vi.fn(),
@@ -68,6 +69,7 @@ const arc: Thread = {
 const signal: Signal = {
   id: "sgn-msg001",
   signalLookupId: "ses-msg-001",
+  threadId: null,
   accountId: "acct-1",
   source: "email",
   type: "email",
@@ -82,7 +84,11 @@ const signal: Signal = {
     subject: "Your order has shipped",
     attachments: [],
     headers: {},
+    ...NO_EMAIL_HEADER_FIELDS,
     recipientAddress: "me@mydomain.com",
+    providerMessageId: "test-provider-msg",
+    envelopeSender: "sender@example.com",
+    verifiedDkimDomains: [],
     workflow: "package",
     workflowData: { workflow: "package", packageType: "shipping", retailer: "Amazon" },
     tags: [],

@@ -12,8 +12,8 @@ import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import { getRegistryById, getPrimaryThreadMatcherRegistry, type ClusterRegistryEntry } from "../embedding/cluster-registry.js";
 import { threadEmbeddings } from "./schema.js";
 import { dynamo, SIGNALS_TABLE } from "./shared.js";
-import { ok, err, dbError } from "../errors.js";
-import type { DbError, Result } from "../errors.js";
+import { ok, err, dbError, auroraError, auroraSchemaMismatchError } from "../errors.js";
+import type { AuroraQueryError, DbError, Result } from "../errors.js";
 import type { ThreadMatcherPort } from "../processor/incoming-email-processor.js";
 import type { Thread } from "../types/index.js";
 import { retentionTtl } from "../retention.js";
@@ -48,7 +48,7 @@ export interface MultiClusterAuroraWriter {
     senderOrganization?: string;
     retentionDuration?: RetentionDuration;
     createdAt?: string;
-  }): Promise<Result<void, DbError>>;
+  }): Promise<Result<void, AuroraQueryError | DbError>>;
 
   findMatch(opts: {
     registryId: string;
@@ -56,7 +56,7 @@ export interface MultiClusterAuroraWriter {
     recipientAddress: string;
     embedding: number[];
     senderOrganization?: string;
-  }): Promise<Result<{ threadId: string } | null, DbError>>;
+  }): Promise<Result<{ threadId: string } | null, AuroraQueryError | DbError>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -96,33 +96,58 @@ function classifiableError(e: unknown): ClassifiableError {
 }
 
 // ---------------------------------------------------------------------------
-// Transient error detection
+// Aurora error classification
 // ---------------------------------------------------------------------------
 
-function isTransientError(e: unknown): boolean {
+// The RDS Data API reports a missing column/table/type as a BadRequestException whose only
+// distinguishing detail is the Postgres message text (no structured SQLSTATE), so a schema
+// mismatch can only be recognised by matching the message.
+const SCHEMA_MISMATCH_PATTERNS = [
+  /column .* does not exist/i,
+  /relation .* does not exist/i,
+  /type .* does not exist/i,
+  /(undefined|unknown) (column|table)/i,
+];
+
+const REQUEST_REJECTED_ERROR_NAMES = ["BadRequestException", "ValidationException", "AccessDeniedException", "ForbiddenException", "NotFoundException"];
+
+export function toAuroraQueryError(e: unknown, operation: string): AuroraQueryError {
   const error = classifiableError(e);
-  if (error == null || typeof error !== "object") return false;
+  const cause = e instanceof Error ? e : new Error(errorReason(e));
+  const message = errorReason(e);
+  const status = error?.$metadata?.httpStatusCode;
 
-  if (error.name === "StatementTimeoutException") return true;
-  if (error.name === "ServiceUnavailableError") return true;
-  if (error.name === "InternalServerErrorException") return true;
-  if (error.code === "ThrottlingException") return true;
-  if (error.name === "ThrottlingException") return true;
-
-  const status = error.$metadata?.httpStatusCode;
-  if (status != null && (status >= 500 || status === 429)) return true;
-
-  if (error.name === "NetworkingError") return true;
-  if (error.message?.includes("Connection reset")) return true;
-  if (error.message?.includes("resuming after being auto-paused")) return true;
-
-  return false;
+  if (SCHEMA_MISMATCH_PATTERNS.some(pattern => pattern.test(message))) return auroraSchemaMismatchError(cause, operation, message);
+  if (error?.name === "StatementTimeoutException") return auroraError("statement_timeout", cause, operation, message);
+  if (error?.name === "ThrottlingException" || error?.code === "ThrottlingException" || status === 429) return auroraError("throttled", cause, operation, message);
+  if (error?.name === "ServiceUnavailableError" || error?.name === "InternalServerErrorException" || (status != null && status >= 500)) return auroraError("service_unavailable", cause, operation, message);
+  if (error?.name === "NetworkingError" || message.includes("Connection reset")) return auroraError("connection_lost", cause, operation, message);
+  if (message.includes("resuming after being auto-paused")) return auroraError("cluster_resuming", cause, operation, message);
+  if ((error?.name != null && REQUEST_REJECTED_ERROR_NAMES.includes(error.name)) || (status != null && status >= 400)) return auroraError("request_rejected", cause, operation, message);
+  return auroraError("unrecognized", cause, operation, message);
 }
 
-function isAuroraResuming(e: unknown): boolean {
-  const error = classifiableError(e);
-  if (error == null || typeof error !== "object") return false;
-  return error.message?.includes("resuming after being auto-paused") === true;
+function shouldRetryInline(failure: AuroraQueryError): boolean {
+  switch (failure.kind) {
+    case "aurora_schema_mismatch":
+      return false;
+    case "aurora_error":
+      switch (failure.type) {
+        case "statement_timeout":
+        case "throttled":
+        case "service_unavailable":
+        case "connection_lost":
+        case "cluster_resuming":
+          return true;
+        case "request_rejected":
+        case "unrecognized":
+          return false;
+        default:
+          return failure.type satisfies never;
+      }
+    default:
+      return failure satisfies never;
+  }
 }
 
 // DrizzleQueryError's own .message is "Failed query: <sql> params: <values>" — useful for
@@ -142,49 +167,48 @@ function errorReason(e: unknown): string {
 // Retry helper
 // ---------------------------------------------------------------------------
 
-// Never throws — every terminal failure comes back as an err(DbError) carrying the
+// Never throws — every terminal failure comes back as an err(AuroraQueryError) carrying the
 // operation name, so callers get context without having to wrap this in their own
-// try/catch. Retry counts stay internal to this function — nothing outside it acts on them.
-async function withRetry<T>(fn: () => Promise<T>, logger: Logger, operation: string): Promise<Result<T, DbError>> {
-  let lastError: unknown;
+// try/catch. The retry decision and retry counts stay internal — callers only see what happened.
+async function withRetry<T>(fn: () => Promise<T>, logger: Logger, operation: string): Promise<Result<T, AuroraQueryError>> {
   let maxAttempts = MAX_ATTEMPTS;
   let baseDelay = BASE_DELAY_MS;
 
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     try {
       return ok(await fn());
     } catch (e) {
-      lastError = e;
+      const failure = toAuroraQueryError(e, operation);
+      const isResuming = failure.kind === "aurora_error" && failure.type === "cluster_resuming";
 
-      if (isAuroraResuming(e) && maxAttempts === MAX_ATTEMPTS) {
+      if (isResuming && maxAttempts === MAX_ATTEMPTS) {
         maxAttempts = RESUME_MAX_ATTEMPTS;
         baseDelay = RESUME_BASE_DELAY_MS;
         logger.info("Aurora cluster is resuming from auto-pause — switching to extended retry budget", { code: "aurora.resume_detected", operation, attempt });
       }
 
-      if (!isTransientError(e)) {
-        logger.error(`Aurora query failed with non-transient error — no retry: ${errorReason(e)}`, { code: "aurora.non_transient", operation, attempt, error: e });
-        return err(dbError(e, { operation }));
+      if (!shouldRetryInline(failure)) {
+        logger.error(`Aurora query failed with non-transient error — no retry: ${failure.message}`, { code: "aurora.non_transient", operation, attempt, error: e });
+        return err(failure);
       }
 
-      if (attempt === maxAttempts - 1) {
-        logger.error(`Aurora query failed after all retry attempts exhausted: ${errorReason(e)}`, { code: "aurora.retries_exhausted", operation, attempts: maxAttempts, error: e });
-        return err(dbError(e, { operation }));
+      if (attempt >= maxAttempts - 1) {
+        logger.warn(`Aurora query failed after all retry attempts exhausted: ${failure.message}`, { code: "aurora.retries_exhausted", operation, attempts: maxAttempts, error: e });
+        return err(failure);
       }
 
       const delayMs = Math.min(baseDelay * Math.pow(2, attempt), 8000);
       const retryContext = { code: "aurora.retry", operation, attempt, maxAttempts, nextDelayMs: delayMs, error: e };
-      if (isAuroraResuming(e)) {
+      if (isResuming) {
         // Expected and self-resolving — nothing actionable, so this doesn't warrant a WARN.
         // The one-time "aurora.resume_detected" info log above already flags the transition.
-        logger.info(`Aurora query retrying while cluster resumes from auto-pause: ${errorReason(e)}`, retryContext);
+        logger.info(`Aurora query retrying while cluster resumes from auto-pause: ${failure.message}`, retryContext);
       } else {
-        logger.warn(`Aurora query failed — retrying: ${errorReason(e)}`, retryContext);
+        logger.warn(`Aurora query failed — retrying: ${failure.message}`, retryContext);
       }
       await sleep(delayMs);
     }
   }
-  return err(dbError(lastError, { operation }));
 }
 
 function sleep(ms: number): Promise<void> {
@@ -226,14 +250,14 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
   // ThreadMatcherPort — processor reads (uses primary cluster, returns full Thread)
   // ---------------------------------------------------------------------------
 
-  async findMatch(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, DbError>>;
-  async findMatch(opts: { registryId: string; accountId: string; recipientAddress: string; embedding: number[]; senderOrganization?: string }): Promise<Result<{ threadId: string } | null, DbError>>;
+  async findMatch(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, AuroraQueryError | DbError>>;
+  async findMatch(opts: { registryId: string; accountId: string; recipientAddress: string; embedding: number[]; senderOrganization?: string }): Promise<Result<{ threadId: string } | null, AuroraQueryError | DbError>>;
   async findMatch(
     accountIdOrOpts: string | { registryId: string; accountId: string; recipientAddress: string; embedding: number[]; senderOrganization?: string },
     recipientAddress?: string,
     embedding?: number[],
     senderOrganization?: string,
-  ): Promise<Result<Thread | null, DbError> | Result<{ threadId: string } | null, DbError>> {
+  ): Promise<Result<Thread | null, AuroraQueryError | DbError> | Result<{ threadId: string } | null, AuroraQueryError | DbError>> {
     if (typeof accountIdOrOpts === "string") {
       return this.findMatchForThreadMatcher(accountIdOrOpts, recipientAddress!, embedding!, senderOrganization);
     }
@@ -264,7 +288,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
     return null;
   }
 
-  private async findMatchForThreadMatcher(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, DbError>> {
+  private async findMatchForThreadMatcher(accountId: string, recipientAddress: string, embedding: number[], senderOrganization?: string): Promise<Result<Thread | null, AuroraQueryError | DbError>> {
     const cluster = getPrimaryThreadMatcherRegistry();
     const db = getDbForCluster(cluster);
 
@@ -329,7 +353,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
     recipientAddress: string;
     embedding: number[];
     senderOrganization?: string;
-  }): Promise<Result<{ threadId: string } | null, DbError>> {
+  }): Promise<Result<{ threadId: string } | null, AuroraQueryError | DbError>> {
     const cluster = getRegistryById(opts.registryId);
     if (!cluster) return err(dbError(`Cluster "${opts.registryId}" not found in CLUSTER_REGISTRY`));
     const db = getDbForCluster(cluster);
@@ -359,7 +383,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
   // Vector search — account-scoped cosine similarity returning top-N threadIds
   // ---------------------------------------------------------------------------
 
-  async searchByVector(accountId: string, embedding: number[], limit: number): Promise<Result<string[], DbError>> {
+  async searchByVector(accountId: string, embedding: number[], limit: number): Promise<Result<string[], AuroraQueryError>> {
     const cluster = getPrimaryThreadMatcherRegistry();
     const db = getDbForCluster(cluster);
 
@@ -392,7 +416,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
   // Embedding existence check — used by healthcheck validation
   // ---------------------------------------------------------------------------
 
-  async hasEmbedding(threadId: string): Promise<Result<boolean, DbError>> {
+  async hasEmbedding(threadId: string): Promise<Result<boolean, AuroraQueryError>> {
     const cluster = getPrimaryThreadMatcherRegistry();
     const db = getDbForCluster(cluster);
 
@@ -411,15 +435,15 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
   // MultiClusterAuroraWriter — upserts
   // ---------------------------------------------------------------------------
 
-  async upsertEmbedding(threadId: string, embedding: number[], accountId: string, recipientAddress: string, signalId: string): Promise<Result<void, DbError>>;
-  async upsertEmbedding(opts: { registryId: string; threadId: string; accountId: string; recipientAddress: string; embedding: number[]; signalId: string; senderOrganization?: string; retentionDuration?: RetentionDuration; createdAt?: string }): Promise<Result<void, DbError>>;
+  async upsertEmbedding(threadId: string, embedding: number[], accountId: string, recipientAddress: string, signalId: string): Promise<Result<void, AuroraQueryError | DbError>>;
+  async upsertEmbedding(opts: { registryId: string; threadId: string; accountId: string; recipientAddress: string; embedding: number[]; signalId: string; senderOrganization?: string; retentionDuration?: RetentionDuration; createdAt?: string }): Promise<Result<void, AuroraQueryError | DbError>>;
   async upsertEmbedding(
     threadIdOrOpts: string | { registryId: string; threadId: string; accountId: string; recipientAddress: string; embedding: number[]; signalId: string; senderOrganization?: string; retentionDuration?: RetentionDuration; createdAt?: string },
     embedding?: number[],
     accountId?: string,
     recipientAddress?: string,
     signalId?: string,
-  ): Promise<Result<void, DbError>> {
+  ): Promise<Result<void, AuroraQueryError | DbError>> {
     if (typeof threadIdOrOpts === "string") {
       const cluster = getPrimaryThreadMatcherRegistry();
       return this.upsertToCluster({
@@ -444,7 +468,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
     senderOrganization?: string;
     retentionDuration?: RetentionDuration;
     createdAt?: string;
-  }): Promise<Result<void, DbError>> {
+  }): Promise<Result<void, AuroraQueryError | DbError>> {
     const cluster = getRegistryById(opts.registryId);
     if (!cluster) return err(dbError(`Cluster "${opts.registryId}" not found in CLUSTER_REGISTRY`));
     const db = getDbForCluster(cluster);
@@ -493,7 +517,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
   // Delete all embeddings for a thread — used when reprocessing empties a thread
   // ---------------------------------------------------------------------------
 
-  async deleteEmbeddingsForThread(accountId: string, threadId: string): Promise<Result<void, DbError>> {
+  async deleteEmbeddingsForThread(accountId: string, threadId: string): Promise<Result<void, AuroraQueryError>> {
     const cluster = getPrimaryThreadMatcherRegistry();
     const db = getDbForCluster(cluster);
 

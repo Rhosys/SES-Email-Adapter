@@ -1,5 +1,6 @@
 import { DateTime } from "luxon";
-import type { AnySignal, DeliverabilitySignalData, Signal, SuppressionReason } from "../types/index.js";
+import type { AnySignal, DeliverabilitySignalData, SesBounceFeedback, Signal, SuppressionReason } from "../types/index.js";
+import type { BounceInfo } from "../processor/content-sanitizer-client.js";
 import type { ProcessingDatabase } from "../database/processing-database.js";
 import type { AccountDatabase } from "../database/account-database.js";
 import type { DbError, Result } from "../errors.js";
@@ -45,6 +46,8 @@ export interface HandleBounceParams {
   /** The outbound SES messageId, recorded on each suppression entry for traceability. */
   sesMessageId?: string;
   suppressionReason: SuppressionReason;
+  /** False when the recipient address is not at fault (e.g. the message was too large), so suppressing it would block healthy mail. */
+  suppressRecipients: boolean;
   /**
    * The send this bounce belongs to, when known. Drives the user-facing deliverability signal.
    * A calendar-rsvp bounce is deliberately passed without this so the recipient is suppressed but
@@ -56,7 +59,7 @@ export interface HandleBounceParams {
   /** Caller-computed: disable forward rules targeting the bounced addresses (permanent forward bounces only). */
   disableForwardingRules: boolean;
   /** The raw channel payload (SES feedback event or DSN info) attached to logs and the suppression entry. */
-  feedback: unknown;
+  feedback: SesBounceFeedback | BounceInfo;
 }
 
 /**
@@ -83,9 +86,9 @@ export class BounceHandler {
   }
 
   async handleBounce(params: HandleBounceParams): Promise<Result<void, DbError>> {
-    const { accountId, bouncedRecipients, isPermanent, sesMessageId, suppressionReason, linkedSend, revertToDraft, disableForwardingRules, feedback } = params;
+    const { accountId, bouncedRecipients, isPermanent, sesMessageId, suppressionReason, suppressRecipients, linkedSend, revertToDraft, disableForwardingRules, feedback } = params;
 
-    for (const recipient of bouncedRecipients) {
+    for (const recipient of suppressRecipients ? bouncedRecipients : []) {
       const suppressResult = await this.processingDb.suppressAddress(buildBounceSuppressionEntry({
         address: recipient.address,
         isPermanent,
@@ -105,11 +108,11 @@ export class BounceHandler {
       for (const recipient of bouncedRecipients) {
         const disableResult = await this.accountDb.disableRulesForwardingTo(accountId, recipient.address);
         if (disableResult.isErr()) {
-          this.logger.track(`Failed to disable rules forwarding to bounced address. The DynamoDB update returned an error. Emails may continue to be forwarded to the bouncing address: ${disableResult.error.message}`, { code: "feedback.disable_forward_failed", accountId, address: recipient.address, error: disableResult.error });
+          this.logger.reportToDevTeam(`Failed to disable rules forwarding to bounced address. The DynamoDB update returned an error. Emails may continue to be forwarded to the bouncing address: ${disableResult.error.message}`, { code: "feedback.disable_forward_failed", accountId, address: recipient.address, error: disableResult.error });
           continue;
         }
         for (const ruleId of disableResult.value) {
-          this.logger.track("Rule disabled due to permanent forward bounce", { code: "feedback.rule_disabled_on_bounce", accountId, ruleId, bouncedAddress: recipient.address });
+          this.logger.reportToDevTeam("Rule disabled due to permanent forward bounce", { code: "feedback.rule_disabled_on_bounce", accountId, ruleId, bouncedAddress: recipient.address });
         }
       }
     }
@@ -120,7 +123,7 @@ export class BounceHandler {
     const deliverabilitySignal: Signal<DeliverabilitySignalData> = {
       id,
       signalLookupId: id,
-      ...(linkedSend.threadId ? { threadId: linkedSend.threadId } : {}),
+      threadId: linkedSend.threadId ?? null,
       accountId,
       source: "ses_feedback",
       type: "deliverability",

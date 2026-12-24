@@ -14,6 +14,7 @@ import type { Logger } from "../logger.js"
 import type { EmailService } from "../email/email-service.js"
 import type { AccountDatabase } from "../database/account-database.js"
 import { platformFromAddress } from "../types/index.js"
+import { PRODUCT_NAME } from "../constants.js"
 import type { ThreadDatabase } from "../database/thread-database.js"
 import { shouldDispatchDigest, buildDigestSubject } from "./digest-frequency-filter.js"
 import type { DigestFrequency } from "./digest-frequency-filter.js"
@@ -155,7 +156,7 @@ export class DigestWorker {
     const headers = buildUnsubscribeHeaders(accountId, API_DOMAIN, unsubscribeCode)
 
     // 11. Send via EmailService — terminal operation, no post-send writes
-    const textBody = `Your ${frequency} Numaeel digest is ready. ${threads.length} active conversations.${quarantineCount > 0 ? ` ${quarantineCount} emails awaiting review in quarantine.` : ""} View your dashboard: ${emailService.appBaseUrl}/a/`
+    const textBody = `Your ${frequency} ${PRODUCT_NAME} digest is ready. ${threads.length} active conversations.${quarantineCount > 0 ? ` ${quarantineCount} emails awaiting review in quarantine.` : ""} View your dashboard: ${emailService.appBaseUrl}/a/`
 
     // Resolve sender domain: prefer customer's own domain if sender setup is complete
     const domainsResult = await accountDb.listDomains(accountId)

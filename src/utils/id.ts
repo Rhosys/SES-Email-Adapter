@@ -35,6 +35,26 @@ export function deriveThreadIdFromSignalId(signalId: string): string {
   return `thr-${encoded}${checkCharsFor(encoded)}`;
 }
 
+function base58Encode(bytes: Buffer): string {
+  let value = BigInt(`0x${bytes.toString("hex")}`);
+  let encoded = "";
+  while (value > 0n) {
+    encoded = BASE58_ALPHABET[Number(value % 58n)]! + encoded;
+    value /= 58n;
+  }
+  return encoded;
+}
+
+/**
+ * A deterministic id for something identified by several values, so every message about the same
+ * thing resolves to the same DynamoDB key. Parts are joined with NUL because hashing the plain
+ * concatenation would make ["ab", "c"] and ["a", "bc"] the same id.
+ */
+export function deriveIdFromParts(prefix: string, parts: string[]): string {
+  const encoded = base58Encode(createHash("sha256").update(parts.join("\0")).digest());
+  return `${prefix}${encoded}${checkCharsFor(encoded)}`;
+}
+
 export function validateId(id: string, prefix: string): boolean {
   if (!id.startsWith(prefix)) return false;
   const body = id.slice(prefix.length);

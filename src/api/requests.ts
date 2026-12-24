@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { emailRegex } from "../email/validate-email.js";
-import { WORKFLOWS, AMBIGUOUS_DATE_FORMATS } from "../types/index.js";
+import { WORKFLOWS, AMBIGUOUS_DATE_FORMATS, RULE_ACTION_TYPES } from "../types/index.js";
 import { RetentionDuration } from "./schemas.js";
 
 // ---- Shared primitives ----
@@ -32,11 +32,7 @@ const Workflow = z.enum(WORKFLOWS);
 const SortField = z.enum(["lastSignalAt", "createdAt"]);
 const SortDirection = z.enum(["asc", "desc"]);
 const AccountRole = z.enum(["admin", "member", "viewer"]);
-const RuleActionType = z.enum([
-  "assign_label", "assign_workflow", "archive", "forward",
-  "block_hidden", "block_reject", "quarantine_visible", "quarantine_hidden", "set_urgency", "suppress_notification", "approve_sender",
-  "auto_draft", "forwardCalendarInvite",
-]);
+const RuleActionType = z.enum(RULE_ACTION_TYPES);
 const RuleStatus = z.enum(["enabled", "disabled"]);
 
 const EmailAddressSchema = z.object({
@@ -72,7 +68,8 @@ export type UpdateResourceRequest = z.infer<typeof UpdateResourceRequest>;
 // ---- Signal ----
 
 export const QuarantineResponse = z.object({
-  status: z.enum(["active", "block_hidden", "block_reject", "report_violation", "dismiss"]),
+  // "active" predates the allow_sender/allow_signal choice and means allow_sender.
+  status: z.enum(["allow_sender", "allow_signal", "active", "block_hidden", "block_reject", "report_violation", "dismiss"]),
 });
 export type QuarantineResponse = z.infer<typeof QuarantineResponse>;
 

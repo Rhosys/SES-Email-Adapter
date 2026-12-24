@@ -3,6 +3,7 @@
  * Provides mock factories for the ContentSanitizerClient and related dependencies.
  */
 import { vi } from "vitest";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import { ok } from "neverthrow";
 import type { ContentSanitizerClient } from "../../src/processor/content-sanitizer-client.js";
 import type { UserCodeExecutorClient } from "../../src/processor/user-code-client.js";
@@ -19,7 +20,7 @@ export function makeContentSanitizer(overrides?: Partial<{ parsed: Record<string
         textBody: "Hello world",
         htmlBody: "<p>Hello world</p>",
         attachments: [],
-        headers: { "authentication-results": "spf=pass dkim=pass" },
+        headers: { "authentication-results": ["spf=pass dkim=pass"] }, headerFields: NO_EMAIL_HEADER_FIELDS,
         sentAt: "2024-01-15T09:00:00Z",
         ...overrides?.parsed,
       },
@@ -54,7 +55,6 @@ export const stubContentStore = {
   saveRawEmail: vi.fn().mockResolvedValue(undefined),
   createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }),
   getRawEmailUrl: vi.fn().mockResolvedValue("https://signed-url"),
-  saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined),
 } as never;
 
 /** Default processor options for the new fields */

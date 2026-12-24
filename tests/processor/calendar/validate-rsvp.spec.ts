@@ -55,7 +55,7 @@ function icsBytes(opts: { proxyUid: string; method?: string; partstat?: string |
 
 async function parse(bytes: Uint8Array) {
   const result = parseIcs(bytes);
-  if (result.isErr()) throw new Error(`fixture .ics failed to parse: ${result.error.reason}`);
+  if (result.isErr()) throw new Error(`fixture .ics failed to parse (${result.error.type}): ${result.error.message}`);
   return result.value.calendarData;
 }
 

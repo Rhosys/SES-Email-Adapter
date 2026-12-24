@@ -98,7 +98,7 @@ resource "aws_iam_role_policy" "lambda_permissions" {
       {
         Sid      = "SESSend"
         Effect   = "Allow"
-        Action   = ["ses:SendEmail", "ses:SendRawEmail"]
+        Action   = ["ses:SendEmail", "ses:SendRawEmail", "ses:SendBounce"]
         Resource = "*"
       },
       {
@@ -168,6 +168,7 @@ resource "aws_iam_role_policy" "lambda_permissions" {
         Resource = [
           aws_sqs_queue.signals.arn,
           aws_sqs_queue.long_poller.arn,
+          aws_sqs_queue.report_dsn_failure.arn,
         ]
       },
       {
@@ -177,6 +178,7 @@ resource "aws_iam_role_policy" "lambda_permissions" {
         Resource = [
           aws_sqs_queue.signals.arn,
           aws_sqs_queue.long_poller.arn,
+          aws_sqs_queue.report_dsn_failure.arn,
         ]
       },
       {
@@ -280,6 +282,7 @@ resource "aws_lambda_function" "main" {
       CF_ORIGIN_SECRET         = random_password.cf_origin_secret.result
       SIGNAL_QUEUE_URL         = aws_sqs_queue.signals.url
       LONG_POLLER_QUEUE_URL    = aws_sqs_queue.long_poller.url
+      REPORT_DSN_FAILURE_QUEUE_URL = aws_sqs_queue.report_dsn_failure.url
       MAIL_DOMAIN              = "platform.${data.aws_route53_zone.main.name}"
       DKIM_PRIVATE_KEY         = data.aws_kms_secrets.dkim.plaintext["private_key"]
       # Pass only the name — the Lambda constructs the ARN at runtime from
@@ -348,6 +351,24 @@ resource "aws_lambda_event_source_mapping" "signals" {
   maximum_batching_window_in_seconds = 5
 
   function_response_types = ["ReportBatchItemFailures"]
+}
+
+# DSN failure reports get their own queue instead of riding on `signals` because SES SendBounce
+# allows one call per second for the whole account. On `signals` they would share its unbounded
+# concurrency, so a burst of refusals would throttle and be retried alongside inbound email. A
+# second mapping on `signals` filtered to this message type is not an option: mappings on one queue
+# compete for every message, and a mapping deletes the messages that fail its filter. Two is the
+# lowest maximum_concurrency SQS allows; throttles past 1/s are absorbed by SQS redelivery.
+resource "aws_lambda_event_source_mapping" "report_dsn_failure" {
+  event_source_arn = aws_sqs_queue.report_dsn_failure.arn
+  function_name    = aws_lambda_alias.production.arn
+  batch_size       = 1
+
+  function_response_types = ["ReportBatchItemFailures"]
+
+  scaling_config {
+    maximum_concurrency = 2
+  }
 }
 
 # ---------------------------------------------------------------------------

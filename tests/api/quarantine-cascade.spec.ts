@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import { ok, err } from "neverthrow";
 import type { Thread, Signal, Alias, InboundEmailSignalData } from "../../src/types/index.js";
 import { createApp } from "../../src/api/app.js";
@@ -9,6 +10,8 @@ import type { AccountDatabase } from "../../src/database/account-database.js";
 import { createMockLogger } from "../helpers/mock-logger.js";
 import type { MockLogger } from "../helpers/mock-logger.js";
 import { IncomingEmailProcessor, SYSTEM_RULES } from "../../src/processor/incoming-email-processor.js";
+import { SqsDispatcher } from "../../src/processor/sqs-dispatcher.js";
+import { SignalQueue } from "../../src/messaging/signal-queue.js";
 import { JsonLogicRuleEvaluator } from "../../src/processor/rule-evaluator.js";
 import { CalendarForwarder } from "../../src/processor/calendar/calendar-forwarder.js";
 import { BillingHandler } from "../../src/billing/billing-handler.js";
@@ -47,7 +50,6 @@ function makeThreadDb() {
     saveThread: vi.fn().mockResolvedValue(ok(undefined)),
     setThreadTtlFallback: vi.fn().mockResolvedValue(ok(undefined)),
     listActiveThreads: vi.fn().mockResolvedValue(ok([])),
-    getLinkedCalendarSignal: vi.fn().mockResolvedValue(ok(null)),
   };
 }
 
@@ -124,7 +126,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
   };
 }
 
-function makeQuarantinedSignal(overrides: Partial<Omit<Signal, "data">> & { data?: Partial<InboundEmailSignalData> } = {}): Signal {
+function makeQuarantinedSignal(overrides: Partial<Omit<Signal, "data">> & { data?: Partial<InboundEmailSignalData> } = {}): Signal<InboundEmailSignalData> {
   const { data: dataOverrides, ...base } = overrides;
   const id = base.id ?? "SES#msg-primary";
   return {
@@ -134,17 +136,17 @@ function makeQuarantinedSignal(overrides: Partial<Omit<Signal, "data">> & { data
       receivedAt: "2024-01-15T10:00:00Z", from: { address: SENDER, name: "Sender" }, to: [{ address: ALIAS }], cc: [],
       subject: "Test email", attachments: [], headers: {}, recipientAddress: ALIAS, workflow: "conversation",
       workflowData: { workflow: "conversation", isReply: false, sentiment: "neutral", requiresReply: false },
-      tags: [], summary: "A test signal.", s3Key: `emails/${id}`,
+      tags: [], summary: "A test signal.", s3Key: `emails/${id}`, actions: [], providerMessageId: id, envelopeSender: SENDER,
       matchedRules: [{ ruleId: "SR-00", actions: [{ type: "quarantine_visible" }], labelsAdded: [], statusChange: "quarantine_visible", text: `Sender ${SENDER_ETLD1} is not in approved senders` }],
       ...dataOverrides,
     },
-  } as Signal;
+  } as Signal<InboundEmailSignalData>;
 }
 
 function makeParsedMime(overrides: Record<string, unknown> = {}) {
   return {
     from: { address: SENDER, name: "Sender" }, to: [{ address: ALIAS }], cc: [], subject: "Test email",
-    textBody: "Hello", htmlBody: "<p>Hello</p>", attachments: [], headers: { "authentication-results": "spf=pass dkim=pass" },
+    textBody: "Hello", htmlBody: "<p>Hello</p>", attachments: [], headers: { "authentication-results": ["spf=pass dkim=pass"] }, headerFields: NO_EMAIL_HEADER_FIELDS,
     sentAt: "2024-01-15T09:00:00Z", ...overrides,
   };
 }
@@ -170,8 +172,8 @@ describe("Quarantine response — handler + real processor", () => {
   let auroraWriter: { upsertEmbedding: ReturnType<typeof vi.fn>; findMatch: ReturnType<typeof vi.fn> };
   let threadMatcher: { findMatch: ReturnType<typeof vi.fn>; upsertEmbedding: ReturnType<typeof vi.fn>; deleteEmbeddingsForThread: ReturnType<typeof vi.fn> };
   let notifier: { notify: ReturnType<typeof vi.fn> };
-  let sqsDispatcher: { sendMessage: ReturnType<typeof vi.fn> };
-  let contentStore: { getContent: ReturnType<typeof vi.fn>; saveRawEmail: ReturnType<typeof vi.fn>; saveIcsContentAsCalendar: ReturnType<typeof vi.fn>; createReadUrl: ReturnType<typeof vi.fn>; createContentUploadTicket: ReturnType<typeof vi.fn>; getRawEmailUrl: ReturnType<typeof vi.fn> };
+  let sqsDispatcher: SqsDispatcher;
+  let contentStore: { getContent: ReturnType<typeof vi.fn>; saveRawEmail: ReturnType<typeof vi.fn>; createReadUrl: ReturnType<typeof vi.fn>; createContentUploadTicket: ReturnType<typeof vi.fn>; getRawEmailUrl: ReturnType<typeof vi.fn> };
   let processor: IncomingEmailProcessor;
   let app: ReturnType<typeof createApp>;
   let apiLogger: MockLogger;
@@ -194,10 +196,13 @@ describe("Quarantine response — handler + real processor", () => {
     auroraWriter = { upsertEmbedding: vi.fn().mockResolvedValue(ok(undefined)), findMatch: vi.fn().mockResolvedValue(ok(null)) };
     threadMatcher = { findMatch: vi.fn().mockResolvedValue(ok(null)), upsertEmbedding: vi.fn().mockResolvedValue(ok(undefined)), deleteEmbeddingsForThread: vi.fn().mockResolvedValue(ok(undefined)) };
     notifier = { notify: vi.fn().mockResolvedValue(ok(undefined)) };
-    sqsDispatcher = { sendMessage: vi.fn().mockResolvedValue(ok(undefined)) };
+    sqsDispatcher = new SqsDispatcher(new SignalQueue(processorLogger), processorLogger);
+    const signalQueue = new SignalQueue(processorLogger);
+    vi.spyOn(signalQueue, "sendToReportDSNFailureQueue").mockResolvedValue(ok(undefined));
+    vi.spyOn(sqsDispatcher, "sendMessage").mockResolvedValue(ok(undefined));
     contentStore = {
       getContent: vi.fn().mockResolvedValue(new Uint8Array()), saveRawEmail: vi.fn().mockResolvedValue(undefined),
-      saveIcsContentAsCalendar: vi.fn().mockResolvedValue(undefined), createReadUrl: vi.fn().mockResolvedValue("https://signed"),
+      createReadUrl: vi.fn().mockResolvedValue("https://signed"),
       createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://signed"),
     };
 
@@ -217,7 +222,8 @@ describe("Quarantine response — handler + real processor", () => {
       notifier: notifier as never,
       forwardingService: { forward: vi.fn().mockResolvedValue(ok(undefined)), sendVerification: vi.fn().mockResolvedValue(ok(undefined)) } as never,
       replySender: { sendReply: vi.fn().mockResolvedValue(ok({ messageId: "reply" })) } as never,
-      sqsDispatcher: sqsDispatcher as never,
+      sqsDispatcher,
+      signalQueue,
       draftSendDispatcher: { dispatch: async () => ok(undefined) } as never,
       billingHandler: new BillingHandler(),
       handlerRegistry: { dispatch: vi.fn().mockResolvedValue(ok(undefined)) } as never,
@@ -271,11 +277,8 @@ describe("Quarantine response — handler + real processor", () => {
     const quarantined = makeQuarantinedSignal();
     // The handler's initial load resolves the quarantined signal via getSignalById.
     vi.mocked(threadDb.getSignalById).mockResolvedValue(ok(quarantined));
-    // reprocess reads by message id twice: the entry load sees the still-quarantined signal (no
-    // thread), then the post-reprocess re-fetch returns it re-homed and active on a thread.
-    vi.mocked(threadDb.getSignalByMessageId)
-      .mockResolvedValueOnce(ok(quarantined))
-      .mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "arc-001" } as Signal));
+    // The post-reprocess re-fetch returns it re-homed and active on a thread.
+    vi.mocked(threadDb.getSignalByMessageId).mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "arc-001" } as Signal));
     // The handler fetches the landed thread for the response.
     vi.mocked(threadDb.getThread).mockResolvedValue(ok(makeThread({ id: "arc-001" })));
 
@@ -288,6 +291,22 @@ describe("Quarantine response — handler + real processor", () => {
     expect(accountDb.saveSender).toHaveBeenCalledWith(TEST_ACCOUNT_ID, ALIAS, SENDER_ETLD1, "allow");
     // The alias is an ingest invariant — approval records the sender decision, never the alias.
     expect(accountDb.saveAlias).not.toHaveBeenCalled();
+  });
+
+  // Under allow_all the alias already lets every sender in, so the email was held by a rule (e.g.
+  // SR-03 onboarding), not by who sent it. Approving it releases this email; it is not a reason to
+  // approve the sender, so no sender record is written.
+  it("approve → under an allow_all alias the email lands on a thread but no sender record is written, because the sender was never the reason it was held", async () => {
+    vi.mocked(accountDb.getAlias).mockResolvedValue(ok({ ...ALIAS_CONFIG, unknownSenderPolicy: "allow_all" }));
+    const quarantined = makeQuarantinedSignal();
+    vi.mocked(threadDb.getSignalById).mockResolvedValue(ok(quarantined));
+    vi.mocked(threadDb.getSignalByMessageId).mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "arc-001" } as Signal));
+    vi.mocked(threadDb.getThread).mockResolvedValue(ok(makeThread({ id: "arc-001" })));
+
+    const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "active" });
+
+    expect(res.status).toBe(200);
+    expect(accountDb.saveSender).not.toHaveBeenCalled();
   });
 
   it("approve → returns 404 for an unknown signal", async () => {
@@ -342,7 +361,7 @@ describe("Quarantine response — handler + real processor", () => {
       expect(res.status).toBe(200);
       // The real processor dispatched side-effects for all three, each carrying skipNotify.
       expect(sqsDispatcher.sendMessage).toHaveBeenCalledTimes(3);
-      for (const call of sqsDispatcher.sendMessage.mock.calls) {
+      for (const call of vi.mocked(sqsDispatcher.sendMessage).mock.calls) {
         expect((call[0] as { skipNotify?: boolean }).skipNotify).toBe(true);
       }
       // Sender allow written exactly once (config keyed by alias+sender, not per signal).
@@ -365,7 +384,7 @@ describe("Quarantine response — handler + real processor", () => {
 
       expect(res.status).toBe(200);
       // primary + sibA (failed) + sibB (still attempted) → 3 reprocess attempts, sibB dispatched.
-      const dispatchedSignalIds = sqsDispatcher.sendMessage.mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
+      const dispatchedSignalIds = vi.mocked(sqsDispatcher.sendMessage).mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
       expect(dispatchedSignalIds).toContain("SES#msg-sib-b");
     });
 
@@ -385,7 +404,7 @@ describe("Quarantine response — handler + real processor", () => {
       const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "active" });
 
       expect(res.status).toBe(200);
-      const dispatchedIds = sqsDispatcher.sendMessage.mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
+      const dispatchedIds = vi.mocked(sqsDispatcher.sendMessage).mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
       expect(dispatchedIds.includes("SES#msg-candidate")).toBe(cascaded);
     });
 
@@ -418,6 +437,40 @@ describe("Quarantine response — handler + real processor", () => {
       expect(accountDb.saveSender).not.toHaveBeenCalled();
       const dismissed = threadDb.saveSignal.mock.calls.map(c => c[0] as Signal).filter(s => s.status === "block_hidden");
       expect(dismissed.length).toBe(2);
+    });
+
+    // The quarantine screen offers two ways to let an email in: allow the sender permanently for
+    // this alias, or allow just this email. "active" predates the choice and keeps meaning
+    // allow_sender, so a site that still sends it keeps working.
+    it.each(["allow_sender", "active"])("%s → approves the sender with an allow record and releases every matching quarantined email from them", async (status) => {
+      const primary = makeQuarantinedSignal({ id: "SES#msg-primary" });
+      const sibA = makeQuarantinedSignal({ id: "SES#msg-sib-a" });
+      wireReprocessReads([primary, sibA]);
+      vi.mocked(threadDb.listPreThreadSignals).mockResolvedValue(ok({ items: [primary, sibA] }));
+
+      const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status });
+
+      expect(res.status).toBe(200);
+      expect(accountDb.saveSender).toHaveBeenCalledWith(TEST_ACCOUNT_ID, ALIAS, SENDER_ETLD1, "allow");
+      const dispatchedIds = vi.mocked(sqsDispatcher.sendMessage).mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
+      expect(dispatchedIds).toEqual(["SES#msg-primary", "SES#msg-sib-a"]);
+    });
+
+    it("allow_signal → releases only this email and writes no sender record, so the sender's other quarantined emails stay held for review", async () => {
+      const primary = makeQuarantinedSignal({ id: "SES#msg-primary" });
+      const sibA = makeQuarantinedSignal({ id: "SES#msg-sib-a" });
+      wireReprocessReads([primary, sibA]);
+      vi.mocked(threadDb.listPreThreadSignals).mockResolvedValue(ok({ items: [primary, sibA] }));
+
+      const res = await req(app, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "allow_signal" });
+
+      expect(res.status).toBe(200);
+      const body = await res.json() as { thread: { threadId: string }; signal: { status: string } };
+      expect(body.signal.status).toBe("active");
+      expect(body.thread.threadId).toBe("arc-001");
+      expect(accountDb.saveSender).not.toHaveBeenCalled();
+      const dispatchedIds = vi.mocked(sqsDispatcher.sendMessage).mock.calls.map(c => (c[0] as { signal: Signal }).signal.signalLookupId);
+      expect(dispatchedIds).toEqual(["SES#msg-primary"]);
     });
   });
 
@@ -652,8 +705,8 @@ describe("Quarantine response — handler + real processor", () => {
       const res = await req(stubApp, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "active" });
 
       expect(res.status).toBe(200);
-      expect(reprocessSignal).toHaveBeenNthCalledWith(1, TEST_ACCOUNT_ID, "SES#msg-primary", { skipNotify: true, skipAllMatchedRuleStatusActions: true });
-      expect(reprocessSignal).toHaveBeenNthCalledWith(2, TEST_ACCOUNT_ID, "SES#msg-sib-a", { skipNotify: true });
+      expect(reprocessSignal).toHaveBeenNthCalledWith(1, expect.objectContaining({ signalLookupId: "SES#msg-primary" }), { skipNotify: true, skipAllMatchedRuleStatusActions: true });
+      expect(reprocessSignal).toHaveBeenNthCalledWith(2, expect.objectContaining({ signalLookupId: "SES#msg-sib-a" }), { skipNotify: true });
     });
 
     it("approve → a sibling held by a content rule (SR-03 onboarding) stays quarantined while the primary lands", async () => {
@@ -812,7 +865,7 @@ describe("Quarantine response — handler + real processor", () => {
       vi.mocked(threadDb.getSignalByMessageId).mockImplementation((_a, id) => Promise.resolve(ok(store.get(id) ?? null)));
       classifier.classify.mockResolvedValue(ok({ workflow: "onboarding", workflowData: { workflow: "onboarding", onboardingType: "welcome", service: "acme" }, tags: [], summary: "", labels: [], actions: [] }));
 
-      const result = await processor.reprocessSignal(TEST_ACCOUNT_ID, q.signalLookupId);
+      const result = await processor.reprocessSignal(q);
 
       expect(result.isOk()).toBe(true);
       expect(result._unsafeUnwrap().status).toBe("quarantine_hidden");
@@ -824,7 +877,7 @@ describe("Quarantine response — handler + real processor", () => {
       vi.mocked(threadDb.listSignals).mockResolvedValue(err(new Error("ddb down")) as never);
       vi.mocked(threadDb.getSignalByMessageId).mockResolvedValue(ok({ ...makeQuarantinedSignal(), status: "active", threadId: "arc-001" } as Signal));
 
-      await processor.reprocessSignal(TEST_ACCOUNT_ID, "SES#msg-primary");
+      await processor.reprocessSignal(makeQuarantinedSignal({ status: "active", threadId: "arc-001" }));
 
       expect(codes(processorLogger, "warn")).toContain("processor.reprocess.pre_list_failed");
     });

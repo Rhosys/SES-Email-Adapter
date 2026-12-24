@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { z } from "zod";
 import { WorkflowData } from "../../src/api/schemas.js";
 import { WORKFLOWS } from "../../src/types/index.js";
+import { CLASSIFIER_WORKFLOW_REGISTRY } from "../../src/types/workflow-registry.js";
 
 // ---------------------------------------------------------------------------
 // Guards the zod WorkflowData discriminated union against the backend Workflow
@@ -38,4 +39,21 @@ describe("WorkflowData zod union ↔ Workflow parity", () => {
     const all = zodUnionWorkflows();
     expect(all.length, "duplicate workflow literal in WorkflowData union").toBe(new Set(all).size);
   });
+});
+
+describe("WorkflowData zod fields ↔ classifier registry fields", () => {
+  const apiFieldsByWorkflow = new Map(
+    WorkflowData.options.map((member) => {
+      const shape = (member as z.ZodObject<z.ZodRawShape>).shape;
+      return [(shape.workflow as z.ZodLiteral<string>).value, Object.keys(shape)] as const;
+    }),
+  );
+
+  for (const definition of CLASSIFIER_WORKFLOW_REGISTRY) {
+    it(`exposes every ${definition.name} registry field on the API`, () => {
+      const apiFields = apiFieldsByWorkflow.get(definition.name) ?? [];
+      const missing = definition.fields.map((field) => field.name).filter((name) => !apiFields.includes(name));
+      expect(missing).toEqual([]);
+    });
+  }
 });

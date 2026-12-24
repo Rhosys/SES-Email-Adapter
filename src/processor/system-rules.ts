@@ -5,13 +5,14 @@ import type { Rule } from "../types/index.js";
 // ---------------------------------------------------------------------------
 
 const in_ = (label: string) => ({ "in": [label, { "var": "thread.labels" }] });
+const signalIn_ = (label: string) => ({ "in": [label, { "var": "signal.labels" }] });
 const wf_ = (w: string) => ({ "==": [{ "var": "signal.workflow" }, w] });
 const wfData_ = (field: string) => ({ "var": `signal.workflowData.${field}` });
 const signalField_ = (field: string) => ({ "var": `signal.${field}` });
 
 export const SYSTEM_RULES: Rule[] = [
   // --- Sender / content gating ----------------------------------------
-  { id: "SR-01", accountId: "SYSTEM", name: "Auto-approve sender on matched conversation", condition: JSON.stringify({ "and": [wf_("conversation"), in_("system:sender:untrusted"), { "var": "isMatchedThread" }] }), actions: [{ type: "approve_sender" }], status: "enabled", priorityOrder: 100, createdAt: "", updatedAt: "" },
+  { id: "SR-01", accountId: "SYSTEM", name: "Auto-approve sender on matched conversation", condition: JSON.stringify({ "and": [wf_("conversation"), signalIn_("system:sender:untrusted"), { "var": "isMatchedThread" }] }), actions: [{ type: "approve_signal" }], status: "enabled", priorityOrder: 100, createdAt: "", updatedAt: "" },
   { id: "SR-02", accountId: "SYSTEM", name: "Show onboarding emails with action URL in quarantine", condition: JSON.stringify({ "and": [wf_("onboarding"), in_("system:action")] }), actions: [{ type: "quarantine_visible" }], status: "enabled", priorityOrder: 200, createdAt: "", updatedAt: "" },
   { id: "SR-03", accountId: "SYSTEM", name: "Block onboarding emails", condition: JSON.stringify(wf_("onboarding")), actions: [{ type: "quarantine_hidden" }], status: "enabled", priorityOrder: 300, createdAt: "", updatedAt: "" },
   { id: "SR-04", accountId: "SYSTEM", name: "Block notice emails that require no action", condition: JSON.stringify({ "and": [wf_("notice"), { "!": [wfData_("requiresAction")] }] }), actions: [{ type: "block_hidden" }], status: "enabled", priorityOrder: 400, createdAt: "", updatedAt: "" },

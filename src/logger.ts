@@ -2,6 +2,8 @@ import { randomUUID } from "crypto";
 import stringify from "json-stringify-safe";
 import { DateTime } from "luxon";
 import { errorMessage } from "./errors.js";
+import { BUILD_VERSION } from "./constants.js";
+import type { BuildVersion } from "./constants.js";
 
 // TRACK sits between WARN and ERROR: it always means "investigate," but never urgently.
 // WARN = system compensated, alert only if volume crosses a threshold.
@@ -23,6 +25,7 @@ export interface LogEntry {
   timestamp: string;
   invocationId: string;
   containerId: string;
+  version: BuildVersion;
   trackPoints?: TrackPoint[];
   stack?: string;
   _truncated?: boolean;
@@ -41,7 +44,8 @@ export interface Logger {
   // (its `.error` is unwrapped). When supplied, its readable message is appended to the title,
   // its `kind` fills `code` (unless context already has one), and the full error is attached as
   // structured context under `error` — so a call site never has to hand-inline the reason.
-  track(message: string, context?: Record<string, unknown>, error?: unknown): void;
+  /** Reports a problem or scenario to the development team. Emitted at level TRACK. Never for routine or expected events — use info. */
+  reportToDevTeam(message: string, context?: Record<string, unknown>, error?: unknown): void;
   warn(message: string, context?: Record<string, unknown>, error?: unknown): void;
   error(message: string, context?: Record<string, unknown>, error?: unknown): void;
   critical(message: string, context?: Record<string, unknown>, error?: unknown): void;
@@ -230,7 +234,7 @@ export class RequestLogger implements Logger {
     this.emit("info", message, context);
   }
 
-  track(message: string, context?: Record<string, unknown>, error?: unknown): void {
+  reportToDevTeam(message: string, context?: Record<string, unknown>, error?: unknown): void {
     this.emit("track", message, context, error);
   }
 
@@ -311,6 +315,7 @@ export class RequestLogger implements Logger {
       timestamp: DateTime.utc().toISO()!,
       invocationId: this.invocationId,
       containerId: this.containerId,
+      version: BUILD_VERSION,
       ...(includeTrackPoints && this.trackPoints.length > 0 ? { trackPoints: this.trackPoints } : {}),
       ...(includeStack ? { stack: new Error().stack ?? "" } : {}),
     };
@@ -321,6 +326,7 @@ export class RequestLogger implements Logger {
     entry.levelThreshold = levelThreshold;
     entry.invocationId = this.invocationId;
     entry.containerId = this.containerId;
+    entry.version = BUILD_VERSION;
     if (code !== undefined) entry.code = code;
 
     // Emit the entry directly — Lambda JSON log format serializes objects natively
@@ -336,6 +342,7 @@ export class RequestLogger implements Logger {
         timestamp: entry.timestamp,
         invocationId: this.invocationId,
         containerId: this.containerId,
+        version: BUILD_VERSION,
         _serializationError: true,
       };
       fallbackEmitter(this.serialize ? stringify(fallbackEntry) : fallbackEntry);
@@ -351,6 +358,7 @@ export class RequestLogger implements Logger {
         timestamp: DateTime.utc().toISO()!,
         invocationId: this.invocationId,
         containerId: this.containerId,
+        version: BUILD_VERSION,
         originalTitle: title,
         originalSizeBytes: byteSize,
       };
@@ -364,6 +372,7 @@ export class RequestLogger implements Logger {
         timestamp: entry.timestamp,
         invocationId: this.invocationId,
         containerId: this.containerId,
+        version: BUILD_VERSION,
         _truncated: true,
       };
       truncatedEmitter(this.serialize ? stringify(truncatedEntry) : truncatedEntry);

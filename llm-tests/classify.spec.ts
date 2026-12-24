@@ -31,7 +31,7 @@ const logger = {
   getInvocationId() { return "llm-test"; },
   trackPoint() {},
   info() {},
-  track() {},
+  reportToDevTeam() {},
   warn() {},
   error() {},
   critical() {},
@@ -338,6 +338,30 @@ describe("Signal Classifier — LLM integration tests", () => {
       expect(output.workflow).toBe("healthcare");
       expect(output.workflowData).toHaveProperty("eventType");
       expect(output.workflowData).toHaveProperty("requiresAction");
+      assertCommonOutput(output);
+    });
+
+    it("job — an open vacancy is not the user's application status", async () => {
+      const input = makeInput({
+        from: "jobs@careers.acme.com",
+        subject: "New job: Senior Backend Engineer at Acme",
+        body: "A new role matches your job alert.\n\nSenior Backend Engineer\nCompany: Acme\nLocation: Zurich\nStatus: Open\n\nView job: https://careers.acme.com/jobs/4821",
+        headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
+      });
+      // Coercion nullifies an invalid value, so only the report shows that the model returned one.
+      const reports: string[] = [];
+      const reportingClassifier = new SignalClassifier(
+        new BedrockRuntimeClient({ region: "eu-central-1" }),
+        { ...logger, reportToDevTeam(message: string) { reports.push(message); } } as never,
+      );
+      const result = await reportingClassifier.classify(input);
+      expect(result.isOk()).toBe(true);
+      const output = result._unsafeUnwrap();
+      expect(output.workflow).toBe("job");
+      const data = output.workflowData as Record<string, unknown>;
+      expect(data.jobType).toBe("job_posting");
+      expect(data.applicationStatus ?? null).toBeNull();
+      expect(reports.filter((r) => r.includes("job.applicationStatus"))).toEqual([]);
       assertCommonOutput(output);
     });
 

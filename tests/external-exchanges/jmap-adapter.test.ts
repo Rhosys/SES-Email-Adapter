@@ -608,3 +608,11 @@ describe("JmapAdapter.deactivate", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("JmapAdapter.reportDSNFailureToEnvelopeSender", () => {
+  it("returns report_dsn_failure_unsupported, because a JMAP mailbox received the message on its own server", async () => {
+    const adapter = new JmapAdapter({ encryptionManager: mockEncryptionManager(), db: mockDb(), signalQueue: mockSignalQueue(), logger: mockLogger() });
+    const result = await adapter.reportDSNFailureToEnvelopeSender({ providerMessageId: "msg-1", recipient: "user@example.com", bounceSender: "MAILER-DAEMON@example.com", status: "report_violation" });
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "report_dsn_failure_unsupported" });
+  });
+});

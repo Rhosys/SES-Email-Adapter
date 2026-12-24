@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { toApiSignal as toApiSignalResult } from "../../src/api/signal-transforms.js";
+import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import type { AnySignal, Signal, InboundEmailSignalData, Attachment } from "../../src/types/index.js";
 import type { Signal as ApiSignal, InboundEmailSignalData as ApiInboundEmailSignalData, Attachment as ApiAttachment } from "../../src/api/schemas.js";
 
@@ -14,6 +15,7 @@ function makeInboundSignal(overrides: { data?: Partial<Signal<InboundEmailSignal
   return {
     id: "sgn-test-001",
     signalLookupId: "SES#msg-001",
+    threadId: null,
     accountId: "acct-test-001",
     source: "email" as const,
     type: "email" as const,
@@ -29,7 +31,11 @@ function makeInboundSignal(overrides: { data?: Partial<Signal<InboundEmailSignal
       subject: "Test email",
       attachments: [],
       headers: {},
+      ...NO_EMAIL_HEADER_FIELDS,
       recipientAddress: "user@example.com",
+      providerMessageId: "test-provider-msg",
+      envelopeSender: "sender@example.com",
+      verifiedDkimDomains: [],
       workflow: "conversation",
       workflowData: { workflow: "conversation", sentiment: "neutral", requiresReply: false },
       actions: [],
@@ -297,5 +303,26 @@ describe("toApiSignal — full attachment pipeline", () => {
 
     expect(data.attachments).toHaveLength(1);
     expect(data.attachments[0]?.filename).toBe("ticket.pdf");
+  });
+});
+
+// The RSVP lives on its own item; the list endpoint adds it to the card. The calendar event
+// signal's transform never produces one.
+describe("toApiSignal — calendar event signal rsvpResponse", () => {
+  function calendarSignal(): AnySignal {
+    return {
+      id: "sgn-cal-1", signalLookupId: "sgn-meeting", threadId: "thr-1", accountId: "acct-1",
+      source: "signal", type: "calendar_event", status: "active", labels: [], createdAt: "2025-03-16T09:00:00Z",
+      data: {
+        title: "Standup", startTime: "2025-03-20T10:00:00Z", organizer: "alice@example.com", attendees: [],
+        veventUid: "uid-1", originalVeventUid: "uid-1", method: "REQUEST", sequence: 1, dtstamp: "2025-03-16T08:00:00.000Z", linkedSignalId: "sgn-email-2",
+        original: { vevent: {}, vcalendar: {}, vtimezones: [] },
+      },
+    } as AnySignal;
+  }
+
+  it("returns no RSVP from the calendar event signal itself", () => {
+    const api = toApiSignalResult(calendarSignal(), "https://cdn")._unsafeUnwrap();
+    expect(api.data).not.toHaveProperty("rsvpResponse");
   });
 });

@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import { IcsParser, parseIcs, parseIcsEvents, sanitizeUrl } from "../../../src/processor/calendar/ics-parser.js";
 import { createMockLogger } from "../../helpers/mock-logger.js";
 import type { Attachment } from "../../../src/types/index.js";
-import type { CalendarEventData } from "../../../src/types/calendar.js";
+import type { ParsedCalendarEvent } from "../../../src/types/calendar.js";
+import { originalCalendar } from "../../helpers/original-calendar.js";
 
 function makeAttachment(overrides: Partial<Attachment> = {}): Attachment {
   return {
@@ -104,7 +105,7 @@ describe("findCalendarAttachments — returns every calendar attachment", () => 
 // parseIcsEvents / collapseCalendarEvents — multi-event, multi-attachment flow
 // ---------------------------------------------------------------------------
 
-function makeCalendarEvent(overrides: Partial<CalendarEventData> = {}): CalendarEventData {
+function makeCalendarEvent(overrides: Partial<ParsedCalendarEvent> = {}): ParsedCalendarEvent {
   return {
     title: "Event",
     startTime: "2026-01-01T10:00:00.000Z",
@@ -115,6 +116,7 @@ function makeCalendarEvent(overrides: Partial<CalendarEventData> = {}): Calendar
     sequence: 0,
     originalVeventUid: "uid-1",
     linkedSignalId: "",
+    original: originalCalendar(),
     ...overrides,
   };
 }
@@ -160,44 +162,42 @@ describe("collapseCalendarEvents — grouping and method collapse", () => {
     expect(collapsed[0]!.data.status).toBe("CANCELLED");
   });
 
-  it("merges REPLY attendee PARTSTAT onto the matching invite without overwriting other fields", () => {
+  it.each(["REPLY", "COUNTER", "ADD", "REFRESH", "DECLINECOUNTER", "X-CUSTOM"])("does not store a %s record and logs TRACK naming the method", (method) => {
+    const logger = createMockLogger();
+    const records = [{ event: makeCalendarEvent({ method, veventUid: "uid-unhandled" }), rawIcsContent: "raw-unhandled" }];
+
+    const { collapsed } = new IcsParser(logger).collapseCalendarEvents(records);
+
+    expect(collapsed).toHaveLength(0);
+    const track = logger.calls.find(c => c.method === "track" && c.context?.["code"] === "ics_parser.unhandled_method");
+    expect(track?.message).toContain(method);
+    expect(track?.context).toMatchObject({ method, calendarEvent: records[0]!.event });
+  });
+
+  it("drops a REPLY in the same .ics as its invite without changing the invite's attendees", () => {
     const logger = createMockLogger();
     const records = [
-      {
-        event: makeCalendarEvent({
-          title: "Invite",
-          attendees: [{ address: "bob@example.com", partstat: "NEEDS-ACTION" }],
-        }),
-        rawIcsContent: "raw-invite",
-      },
-      {
-        event: makeCalendarEvent({
-          method: "REPLY",
-          title: "",
-          attendees: [{ address: "bob@example.com", partstat: "ACCEPTED" }],
-        }),
-        rawIcsContent: "raw-reply",
-      },
+      { event: makeCalendarEvent({ title: "Invite", attendees: [{ address: "bob@example.com", partstat: "NEEDS-ACTION" }] }), rawIcsContent: "raw-invite" },
+      { event: makeCalendarEvent({ method: "REPLY", title: "", attendees: [{ address: "bob@example.com", partstat: "ACCEPTED" }] }), rawIcsContent: "raw-reply" },
     ];
 
     const { collapsed } = new IcsParser(logger).collapseCalendarEvents(records);
 
     expect(collapsed).toHaveLength(1);
     expect(collapsed[0]!.data.title).toBe("Invite");
-    expect(collapsed[0]!.data.attendees).toEqual([{ address: "bob@example.com", partstat: "ACCEPTED" }]);
+    expect(collapsed[0]!.data.attendees).toEqual([{ address: "bob@example.com", partstat: "NEEDS-ACTION" }]);
   });
 
-  it("skips a REPLY-only group with no matching invite in the batch", () => {
+  it.each([
+    { raw: "request", stored: "REQUEST" },
+    { raw: "Cancel", stored: "CANCEL" },
+    { raw: "publish", stored: "PUBLISH" },
+  ])("stores METHOD $raw as $stored", ({ raw, stored }) => {
     const logger = createMockLogger();
-    const records = [
-      { event: makeCalendarEvent({ method: "REPLY" }), rawIcsContent: "raw-reply" },
-    ];
 
-    const { collapsed, skippedReplyOnly } = new IcsParser(logger).collapseCalendarEvents(records);
+    const { collapsed } = new IcsParser(logger).collapseCalendarEvents([{ event: makeCalendarEvent({ method: raw }), rawIcsContent: "raw" }]);
 
-    expect(collapsed).toHaveLength(0);
-    expect(skippedReplyOnly).toBe(1);
-    expect(logger.calls).toContainEqual(expect.objectContaining({ method: "track" }));
+    expect(collapsed[0]!.data.method).toBe(stored);
   });
 });
 
@@ -395,6 +395,35 @@ describe("parseIcs — DTEND earlier than DTSTART", () => {
   });
 });
 
+describe("parseIcs — DTSTAMP", () => {
+  it("keeps DTSTAMP as dtstamp so same-sequence messages can be ordered", () => {
+    const veventBody = [
+      "UID:dtstamp-uid",
+      "DTSTAMP:20260901T120000Z",
+      "DTSTART:20260930T180000Z",
+      "SUMMARY:Stamped Event",
+      "ORGANIZER:mailto:org@example.com",
+    ].join("\r\n");
+
+    const { calendarData } = parseIcs(toBytes(buildIcs({ veventBody })))._unsafeUnwrap();
+
+    expect(calendarData.dtstamp).toBe("2026-09-01T12:00:00.000Z");
+  });
+
+  it("omits dtstamp when the VEVENT has no DTSTAMP", () => {
+    const veventBody = [
+      "UID:no-dtstamp-uid",
+      "DTSTART:20260930T180000Z",
+      "SUMMARY:Unstamped Event",
+      "ORGANIZER:mailto:org@example.com",
+    ].join("\r\n");
+
+    const { calendarData } = parseIcs(toBytes(buildIcs({ veventBody })))._unsafeUnwrap();
+
+    expect(calendarData.dtstamp).toBeUndefined();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Property 5: URL sanitization rejects disallowed schemes and invalid hosts
 // Validates: Requirements 6.1, 6.2, 6.3, 6.4, 6.5
@@ -491,7 +520,7 @@ describe("parseIcs — size and complexity limits", () => {
 
     const result = parseIcs(bytes);
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("File exceeds 1 MB size limit");
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "file_too_large" });
   });
 
   it("rejects >100 VTIMEZONE components", () => {
@@ -510,7 +539,7 @@ describe("parseIcs — size and complexity limits", () => {
     const result = parseIcs(toBytes(ics));
 
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Suspected VTIMEZONE bomb");
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "vtimezone_bomb" });
   });
 
   it("rejects nesting depth >5", () => {
@@ -540,7 +569,7 @@ describe("parseIcs — size and complexity limits", () => {
     // won't trigger. In that case, the test verifies the parser handles it gracefully.
     // The important thing is the limit EXISTS — we verify it with a direct jCal approach below.
     if (result.isErr()) {
-      expect(result._unsafeUnwrapErr().reason).toBe("Excessive nesting depth");
+      expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "excessive_nesting" });
     }
   });
 
@@ -587,7 +616,7 @@ describe("parseIcs — size and complexity limits", () => {
     // The depth check counts: VCALENDAR=1, VTIMEZONE=2, STANDARD=3, X-LEVEL4=4, X-LEVEL5=5, X-LEVEL6=6
     // Depth 6 > MAX_NESTING_DEPTH(5) → should be rejected
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Excessive nesting depth");
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "excessive_nesting" });
   });
 
   it("silently truncates >100 attendees to 100", () => {
@@ -627,7 +656,7 @@ describe("parseIcs — size and complexity limits", () => {
     const result = parseIcs(toBytes(ics));
 
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Parsed calendar data exceeds 100 KB limit");
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "parsed_data_too_large" });
   });
 });
 
@@ -640,7 +669,7 @@ describe("parseIcs — malformed input rejection", () => {
   it("rejects completely invalid content", () => {
     const result = parseIcs(toBytes("this is not ical data at all"));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toMatch(/^Malformed iCal structure:/);
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "malformed_ical" });
   });
 
   it("rejects VCALENDAR without VEVENT", () => {
@@ -654,7 +683,7 @@ describe("parseIcs — malformed input rejection", () => {
 
     const result = parseIcs(toBytes(ics));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toBe("Malformed iCal structure: no VEVENT component found");
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "no_vevent" });
   });
 
   it("rejects truncated/incomplete .ics", () => {
@@ -668,13 +697,13 @@ describe("parseIcs — malformed input rejection", () => {
 
     const result = parseIcs(toBytes(ics));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toMatch(/^Malformed iCal structure:/);
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "malformed_ical" });
   });
 
   it("rejects empty input", () => {
     const result = parseIcs(toBytes(""));
     expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().reason).toMatch(/^Malformed iCal structure:/);
+    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: "ics_parse_error", type: "malformed_ical" });
   });
 });
 
@@ -779,5 +808,44 @@ describe("parseIcs — METHOD fallback by ORGANIZER presence", () => {
 
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap().calendarData.method).toBe("PUBLISH");
+  });
+});
+
+describe("parseIcsEvents — RRULE and RECURRENCE-ID", () => {
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Test//Test//EN",
+    "METHOD:REQUEST",
+    "BEGIN:VEVENT",
+    "UID:weekly-uid",
+    "DTSTART:20260101T100000Z",
+    "RRULE:FREQ=WEEKLY",
+    "SUMMARY:Weekly sync",
+    "ORGANIZER:mailto:org@example.com",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:weekly-uid",
+    "RECURRENCE-ID:20260108T100000Z",
+    "DTSTART:20260108T130000Z",
+    "SUMMARY:Weekly sync moved",
+    "ORGANIZER:mailto:org@example.com",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  const [master, occurrence] = parseIcsEvents(new TextEncoder().encode(ics))._unsafeUnwrap().events;
+
+  it("the master carries the RRULE and has no recurrenceId", () => {
+    expect(master!.original.vevent.rrule).toEqual([{ value: "FREQ=WEEKLY" }]);
+    expect(master!.recurrenceId).toBeUndefined();
+  });
+
+  it("the occurrence carries the start time of the occurrence it replaces as recurrenceId and has no RRULE", () => {
+    expect(occurrence!.recurrenceId).toBe("2026-01-08T10:00:00.000Z");
+    expect(occurrence!.original.vevent.rrule).toBeUndefined();
+  });
+
+  it("the occurrence's own start time is its DTSTART, not its recurrenceId", () => {
+    expect(occurrence!.startTime).toBe("2026-01-08T13:00:00.000Z");
   });
 });

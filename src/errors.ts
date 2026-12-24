@@ -3,7 +3,13 @@ import { ok, err } from "neverthrow";
 
 // --- Standalone error types (no composite unions) ---
 
-export type DbError = { kind: "db_error"; message: string; cause: Error; schemaMismatch?: boolean; lambdaRequestId?: string; operation?: string };
+export type DbError = { kind: "db_error"; message: string; cause: Error; lambdaRequestId?: string; operation?: string };
+/** What Aurora (RDS Data API) reported. Says what happened only; each caller decides how to treat it. */
+export type AuroraErrorType = "statement_timeout" | "throttled" | "service_unavailable" | "connection_lost" | "cluster_resuming" | "request_rejected" | "unrecognized";
+export type AuroraError = { kind: "aurora_error"; type: AuroraErrorType; message: string; cause: Error; operation: string };
+/** The cluster's tables do not match the code: the applied migrations are behind `src/database/schema.ts`, or one failed to apply. */
+export type AuroraSchemaMismatchError = { kind: "aurora_schema_mismatch"; message: string; cause: Error; operation: string };
+export type AuroraQueryError = AuroraError | AuroraSchemaMismatchError;
 export type NotFoundError = { kind: "not_found"; resource: string; id: string };
 export type InvalidResponseError = { kind: "invalid_response" };
 export type AuthressServiceError = { kind: "authress_service_error"; message: string; cause: Error };
@@ -30,23 +36,6 @@ function toError(cause: unknown): Error {
   return new Error(JSON.stringify(cause));
 }
 
-// A schema mismatch is a Postgres "missing object" error — the code expects a
-// column/table/type the applied migrations never created (i.e. schema.ts drifted
-// ahead of src/migrations, or a migration failed to apply). These are NOT
-// transient: retrying can never fix them, so they must be reported distinctly
-// from cluster-health/connectivity errors. The RDS Data API surfaces these only
-// as message strings (no structured SQLSTATE), so we match on the message text.
-const SCHEMA_MISMATCH_PATTERNS = [
-  /column .* does not exist/i,
-  /relation .* does not exist/i,
-  /type .* does not exist/i,
-  /(undefined|unknown) (column|table)/i,
-];
-
-/** True when the error looks like a schema/migration mismatch (missing column/table/type). */
-export function isSchemaMismatchError(message: string): boolean {
-  return SCHEMA_MISMATCH_PATTERNS.some((pattern) => pattern.test(message));
-}
 
 /**
  * Best-effort human-readable message for any of our error kinds (all of which carry a
@@ -127,11 +116,12 @@ export function errorMessage(e: unknown): string {
 export const dbError = (cause: unknown, extra?: { lambdaRequestId?: string; operation?: string }): DbError => {
   const error = toError(cause);
   const result: DbError = { kind: "db_error", message: error.message, cause: error };
-  if (isSchemaMismatchError(error.message)) result.schemaMismatch = true;
   if (extra?.lambdaRequestId !== undefined) result.lambdaRequestId = extra.lambdaRequestId;
   if (extra?.operation !== undefined) result.operation = extra.operation;
   return result;
 };
+export const auroraError = (type: AuroraErrorType, cause: Error, operation: string, message: string = cause.message): AuroraError => ({ kind: "aurora_error", type, message, cause, operation });
+export const auroraSchemaMismatchError = (cause: Error, operation: string, message: string = cause.message): AuroraSchemaMismatchError => ({ kind: "aurora_schema_mismatch", message, cause, operation });
 export const notFoundError = (resource: string, id: string): NotFoundError => ({ kind: "not_found", resource, id });
 export const invalidResponseError = (): InvalidResponseError => ({ kind: "invalid_response" });
 export const authressServiceError = (cause: unknown): AuthressServiceError => {

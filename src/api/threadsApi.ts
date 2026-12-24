@@ -10,9 +10,11 @@ import { zParse } from "./validate.js";
 import { toApiThread, SignalTransformer } from "./signal-transforms.js";
 import { collapseCalendarSignals } from "./calendar-collapse.js";
 import type * as Api from "./schemas.js";
-import { buildScheduleName } from "../scheduler/schedule-name.js";
+import { buildCalendarScheduleName } from "../scheduler/schedule-name.js";
+import { calendarEventSortKey, calendarMeetingKey } from "../processor/calendar/signal-lookup.js";
 import { durationToSeconds } from "../retention.js";
-import { isCalendarEventSignal, isEmailSignal } from "../types/index.js";
+import { isCalendarMeetingSignal, isCalendarRsvpSignal, isEmailSignal, isInboundEmailSignalData } from "../types/index.js";
+import type { InboundEmailSignalData } from "../types/index.js";
 import type { AnySignal } from "../types/index.js";
 import type { EmailContentStore } from "./content-store.js";
 import type { Signal, PageParams, ThreadStatus, Workflow, OutboundEmailSignalData } from "../types/index.js";
@@ -24,13 +26,12 @@ import type { DraftSendDispatcher } from "../processor/draft-send-dispatcher.js"
 import type { ThreadSavedStateService } from "../thread-saved-state-service.js";
 import type { EmailService } from "../email/email-service.js";
 import type { CalendarForwarder } from "../processor/calendar/calendar-forwarder.js";
-import type { PostApprovalCalendarHandlerDeps } from "../processor/calendar/post-approval-handler.js";
 import type { SchedulerClient } from "../scheduler/scheduler-client.js";
 import { getPrimaryThreadMatcherRegistry } from "../embedding/cluster-registry.js";
 import type { EmbeddingGenerator } from "../embedding/embedding-generator.js";
 import type { ThreadMatcher } from "../database/thread-matcher.js";
 import type { SignalQueue } from "../messaging/signal-queue.js";
-import type { ProcessorError, NotFoundError, ThreadIdCollisionError } from "../errors.js";
+import type { ProcessorError, ThreadIdCollisionError } from "../errors.js";
 import type { Result } from "neverthrow";
 import { ok as okResult, err as errResult } from "neverthrow";
 import {
@@ -44,7 +45,7 @@ import {
 import type { AppEnv, RouteHelpers } from "./route-helpers.js";
 
 export interface SignalReprocessor {
-  reprocessSignal(accountId: string, signalLookupId: string, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | NotFoundError | ThreadIdCollisionError>>;
+  reprocessSignal(signal: Signal<InboundEmailSignalData>, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | ThreadIdCollisionError>>;
 }
 
 export interface ListThreadsParams extends PageParams {
@@ -57,6 +58,11 @@ function page<K extends string, T>(key: K, items: T[], nextCursor?: string): Rec
   return { [key]: items, pagination: { cursor: nextCursor ?? null } } as Record<K, T[]> & { pagination: Pagination };
 }
 
+/** The largest page listSignals returns. */
+const THREAD_SIGNALS_PAGE_SIZE = 100;
+/** Above this, a meeting's versions may start to fall on different pages; tracked to see how often that happens. */
+const MANY_THREAD_SIGNALS = 80;
+
 export class ThreadsApi {
   constructor(
     private readonly threadDb: ThreadDatabase,
@@ -66,7 +72,6 @@ export class ThreadsApi {
     private readonly schedulerClient: SchedulerClient,
     private readonly emailService: EmailService,
     private readonly calendarForwarder: CalendarForwarder,
-    private readonly postApprovalCalendarDeps: PostApprovalCalendarHandlerDeps,
     private readonly signalReprocessor: SignalReprocessor,
     private readonly emailContentStore: EmailContentStore,
     private readonly contentCdnBaseUrl: string,
@@ -224,7 +229,7 @@ export class ThreadsApi {
             logger.error(`Failed to save sender for report violation: ${saveSenderResult.error.message}`, { code: "api.thread.report_violation.save_sender_failed", error: saveSenderResult.error });
             return err(c, 500, "Internal Server Error");
           }
-          logger.track("Thread reported as GDPR violation. Sender domain blocked with report_violation policy and thread deleted.", {
+          logger.reportToDevTeam("Thread reported as GDPR violation. Sender domain blocked with report_violation policy and thread deleted.", {
             code: "api.thread.report_violation", signal, thread, senderDomain: senderETLD1,
           });
         }
@@ -270,7 +275,7 @@ export class ThreadsApi {
         // EventBridge Scheduler for anything beyond that threshold.
         if (deltaMs <= 900_000) {
           const delaySeconds = Math.max(0, Math.ceil(deltaMs / 1000));
-          const sqsResult = await signalQueue.send("signal_followup", { sqsMessageAttributeMessageType: "signal_followup", accountId, threadId: thread.id }, { delaySeconds });
+          const sqsResult = await signalQueue.send("signal_followup", { sqsMessageAttributeMessageType: "signal_followup", accountId, threadId: thread.id, followupAt: body.followupAt }, { delaySeconds });
           if (sqsResult.isErr()) {
             logger.error(`Failed to enqueue near-future followup: ${sqsResult.error.message}`, { code: "api.thread.followup_sqs_failed", error: sqsResult.error });
             return err(c, 500, "Failed to schedule followup");
@@ -321,7 +326,7 @@ export class ThreadsApi {
       tags: ["Threads"],
       request: {
         params: z.object({ accountId: z.string(), threadId: z.string() }),
-        query: z.object({ cursor: z.string().optional(), limit: z.string().optional() }),
+        query: z.object({ cursor: z.string().optional() }),
       },
       middleware: [authz("signals:read", c => `accounts/${c.req.param("accountId")!}/threads/${c.req.param("threadId")!}/signals`)] as const,
       responses: { 200: { content: { "application/json": { schema: ListSignalsResponse } }, description: "List signals for thread" } },
@@ -336,40 +341,62 @@ export class ThreadsApi {
       const thread = threadResult.value;
       if (!thread) return err(c, 404, "Thread not found", "THREAD_NOT_FOUND");
       const query = c.req.query();
+      // Calendar cards are collapsed per page, so the page is as large as listSignals allows: a
+      // meeting's versions then land on the same page and its card shows its current state.
       const params: PageParams = {
         ...(query["cursor"] ? { cursor: query["cursor"] } : {}),
-        ...(query["limit"] ? { limit: parseInt(query["limit"], 10) } : {}),
+        limit: THREAD_SIGNALS_PAGE_SIZE,
       };
       const result = await threadDb.listSignals(accountId, thread.id, params);
       if (result.isErr()) {
         logger.error(`Failed to list signals: ${result.error.message}`, { code: "api.thread.list_signals_failed", error: result.error });
         return err(c, 500, "Internal Server Error");
       }
+      if (result.value.items.length > MANY_THREAD_SIGNALS) {
+        logger.reportToDevTeam(`Thread has more than ${MANY_THREAD_SIGNALS} signals; calendar cards are collapsed within each page of ${THREAD_SIGNALS_PAGE_SIZE}.`, {
+          code: "api.thread.many_signals",
+          levelThreshold: 20,
+          accountId,
+          threadId: thread.id,
+          count: result.value.items.length,
+          hasMore: result.value.nextCursor !== undefined,
+        });
+      }
 
       const signals = result.value.items;
-      const calendarEventSignals = signals.filter(isCalendarEventSignal);
+      const calendarMeetingSignals = signals.filter(isCalendarMeetingSignal);
 
       // Collapse each event's invite/update/cancellation signals into one card. Superseded
       // snapshots are dropped; the winner carries derived cancelledAt/previousValues.
-      const collapse = collapseCalendarSignals(calendarEventSignals);
+      const collapse = collapseCalendarSignals(calendarMeetingSignals);
+      const winners = calendarMeetingSignals.filter(s => collapse.winners.has(s.id));
+      const rsvpsResult = await threadDb.getCalendarRsvps(accountId, winners);
+      if (rsvpsResult.isErr()) {
+        logger.error(`Failed to read calendar RSVPs for thread signals: ${rsvpsResult.error.message}`, { code: "api.thread.list_signals_rsvp_failed", accountId, threadId: thread.id, error: rsvpsResult.error });
+        return err(c, 500, "Internal Server Error");
+      }
+      const rsvps = rsvpsResult.value;
       for (const orphan of collapse.orphans) {
         logger.warn("Calendar update/cancellation has no prior invite in the loaded thread signals; returning best-effort card without a previous-values diff.", {
           code: "api.thread.calendar_collapse_orphan",
           levelThreshold: 2,
-          accountId, threadId: thread.id, ...orphan,
+          accountId, threadId: thread.id, calendarEvent: orphan.calendarEvent, reason: orphan.reason,
         });
       }
 
       const enrichedSignals: Api.Signal[] = [];
       for (const signal of signals) {
+        // An RSVP is shown on the card of the meeting message it answers, never on its own.
+        if (isCalendarRsvpSignal(signal)) continue;
         const apiSignalResult = signalTransformer.toApiSignal(signal, contentCdnBaseUrl);
         if (apiSignalResult.isErr()) continue;
-        if (isCalendarEventSignal(signal)) {
+        if (isCalendarMeetingSignal(signal)) {
           // Drop snapshots that lost to a later invite/cancellation in their event group.
           if (collapse.superseded.has(signal.id)) continue;
           const apiSignal = apiSignalResult.value as Extract<Api.Signal, { type: "calendar_event" }>;
           const calendarEnrichment = collapse.winners.get(signal.id) ?? {};
-          enrichedSignals.push({ ...apiSignal, data: { ...apiSignal.data, ...calendarEnrichment } });
+          const rsvpResponse = rsvps.get(signal.id);
+          enrichedSignals.push({ ...apiSignal, data: { ...apiSignal.data, ...calendarEnrichment, ...(rsvpResponse ? { rsvpResponse } : {}) } });
           continue;
         }
         enrichedSignals.push(apiSignalResult.value);
@@ -545,7 +572,7 @@ export class ThreadsApi {
       }
 
       if (signal.data.from.address !== thread.recipientAddress) {
-        logger.track("Draft send: from address does not match thread alias — rejecting.", {
+        logger.reportToDevTeam("Draft send: from address does not match thread alias — rejecting.", {
           code: "draft_send.from_address_mismatch", signal, thread,
           fromAddress: signal.data.from.address, threadRecipientAddress: thread.recipientAddress,
         });
@@ -635,7 +662,7 @@ export class ThreadsApi {
       }
 
       if (unsubscribe.type === "mailto") {
-        logger.track("Unsubscribe via mailto — user must complete externally.", {
+        logger.reportToDevTeam("Unsubscribe via mailto — user must complete externally.", {
           code: "unsubscribe.mailto_pending", signal: emailSignal, thread, url: unsubscribe.url,
         });
       }
@@ -687,7 +714,7 @@ export class ThreadsApi {
       const signal = signalResult.value;
       if (!signal) return err(c, 404, "Signal not found", "SIGNAL_NOT_FOUND");
       if (signal.threadId !== thread.id) return err(c, 400, "Signal does not belong to this thread", "SIGNAL_THREAD_MISMATCH");
-      if (!isCalendarEventSignal(signal)) return err(c, 400, "Signal is not a calendar event", "NOT_CALENDAR_EVENT");
+      if (!isCalendarMeetingSignal(signal)) return err(c, 400, "Signal is not a calendar event", "NOT_CALENDAR_EVENT");
 
       const calendarData = signal.data;
       const body = await zParse(RsvpRequest, c.req.raw);
@@ -742,9 +769,9 @@ export class ThreadsApi {
         return err(c, 500, "Internal Server Error");
       }
       const groupSignals = groupResult.value.items
-        .filter(isCalendarEventSignal)
-        .filter(s => s.data.veventUid === calendarData.veventUid);
-      // All groupSignals share one veventUid, so collapse yields exactly one winner. We respond to
+        .filter(isCalendarMeetingSignal)
+        .filter(s => calendarMeetingKey(s.data) === calendarMeetingKey(calendarData));
+      // All groupSignals are one meeting, so collapse yields exactly one winner. We respond to
       // — and record against — the WINNER (the event's current state), not whichever signal the
       // request URL happened to name; a superseded invite must still resolve to the live event.
       const collapse = collapseCalendarSignals(groupSignals);
@@ -769,14 +796,14 @@ export class ThreadsApi {
 
       if (rsvpResult.isErr()) return err(c, 422, "Failed to send RSVP", "RSVP_SEND_FAILED");
 
-      // Recorded on the winner — the event's current state, which is what the reply responded to.
+      // Recorded against the winner — the event's current state, which is what the reply responded to.
       // When the reply was actually relayed, persist its outbound SES messageId + gsi3pk so a later
       // bounce (arriving as an inbound DSN) resolves back to this event instead of being blocked.
       const rsvpResponse = { decision: body.decision, respondedAt: DateTime.utc().toISO()! };
       const sentRsvpMessageId = rsvpResult.value.messageId;
       const recordResult = await threadDb.setCalendarEventRsvp(
         accountId,
-        winnerSignal.signalLookupId,
+        winnerSignal,
         rsvpResponse,
         sentRsvpMessageId ? { sesMessageId: sentRsvpMessageId, outboundMsgId: rsvpResult.value.outboundMsgId } : undefined,
       );
@@ -784,28 +811,21 @@ export class ThreadsApi {
         logger.error(`Failed to save RSVP on calendar event: ${recordResult.error.message}`, { code: "api.rsvp.save_failed", error: recordResult.error });
         return err(c, 500, "Internal Server Error");
       }
-      if (!recordResult.value) {
-        logger.warn("Calendar event disappeared after the RSVP was sent; the RSVP was relayed but not recorded.", { code: "api.rsvp.event_missing", accountId, threadId, signalId: winnerSignal.id });
-      }
 
-      if (schedulerClient && calendarData.startTime) {
-        const eventStart = DateTime.fromISO(calendarData.startTime, { zone: "utc" });
-        if (eventStart.isValid && eventStart > DateTime.utc()) {
-          const scheduleName = buildScheduleName(accountId, signal.id, `rsvp.${eventStart.toFormat("yyyyMMdd")}`);
-          const deleteResult = await schedulerClient.deleteFollowup(scheduleName);
-          if (deleteResult.isErr()) {
-            logger.warn("Failed to delete RSVP reminder schedule — fire-time check will handle.", { code: "rsvp.cancel.delete_failed", signal, thread, scheduleName, error: deleteResult.error });
-          }
+      // The fire-time check already drops an answered RSVP reminder; deleting it saves the wasted fire.
+      if (schedulerClient && DateTime.fromISO(winnerInvite.startTime, { zone: "utc" }) > DateTime.utc()) {
+        const scheduleName = buildCalendarScheduleName(accountId, winnerSignal.signalLookupId, calendarEventSortKey(winnerInvite), "rsvp_reminder");
+        const deleteResult = await schedulerClient.deleteFollowup(scheduleName);
+        if (deleteResult.isErr()) {
+          logger.warn("Failed to delete RSVP reminder schedule — fire-time check will handle.", { code: "rsvp.cancel.delete_failed", winnerSignal, thread, scheduleName, error: deleteResult.error });
         }
-      } else if (schedulerClient && !calendarData.startTime) {
-        logger.track("Calendar event has no startTime — skipping RSVP schedule cancellation.", { code: "rsvp.cancel.no_start_time", signal, thread });
       }
 
-      logger.info("RSVP sent", { code: "api.threads.rsvp_sent", accountId, threadId, signalId, decision: body.decision });
-      const apiEventResult = transformSignal({ ...winnerSignal, data: { ...winnerSignal.data, rsvpResponse } });
+      logger.info("RSVP sent", { code: "api.threads.rsvp_sent", accountId, threadId, signalId, decision: body.decision, calendarEvent: winnerSignal });
+      const apiEventResult = transformSignal(winnerSignal);
       if (apiEventResult.isErr()) return err(c, 404, "Signal not found", "SIGNAL_NOT_FOUND");
       const apiEvent = apiEventResult.value as Extract<Api.Signal, { type: "calendar_event" }>;
-      return c.json({ ...apiEvent, data: { ...apiEvent.data, ...(winnerEnrichment ?? {}) } }, 200);
+      return c.json({ ...apiEvent, data: { ...apiEvent.data, ...(winnerEnrichment ?? {}), rsvpResponse } }, 200);
     });
 
     // -------------------------------------------------------------------------
@@ -991,12 +1011,13 @@ export class ThreadsApi {
       const lookupResult = await threadDb.getSignalById(accountId, id, threadId);
       if (lookupResult.isErr()) { logger.error(`Failed to load signal for reprocess: ${lookupResult.error.message}`, { code: "api.reprocess.get_signal_failed", accountId, signalId: id, threadId, error: lookupResult.error }); return err(c, 500, "Internal Server Error"); }
       if (!lookupResult.value) return err(c, 404, "Signal not found", "SIGNAL_NOT_FOUND");
-      const result = await signalReprocessor.reprocessSignal(accountId, lookupResult.value.signalLookupId);
+      const signal = lookupResult.value;
+      if (!isEmailSignal(signal) || !isInboundEmailSignalData(signal.data)) return err(c, 400, "Only received email signals can be reprocessed");
+      const result = await signalReprocessor.reprocessSignal({ ...signal, data: signal.data });
       if (result.isErr()) {
         const { error } = result;
-        if (error.kind === "not_found") return err(c, 404, "Signal not found", "SIGNAL_NOT_FOUND");
         if (error.kind === "thread_id_collision") { logger.error("Thread-id collision while reprocessing signal.", { code: "api.reprocess.thread_id_collision", accountId, signalId: id, threadId, error }); return err(c, 409, "The thread for this signal conflicts with an existing conversation", "THREAD_ID_COLLISION"); }
-        if (error.message === "Only email signals can be reprocessed" || error.message === "Signal has no s3Key — cannot reprocess") {
+        if (error.message === "Signal has no s3Key — cannot reprocess") {
           return err(c, 400, error.message);
         }
         logger.error(`Signal reprocess failed with an unexpected processor error: ${error.message}`, { code: "api.reprocess.failed", accountId, signalId: id, threadId, error });

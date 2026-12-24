@@ -1,3 +1,5 @@
+import { TAG_PREFIX } from "./ses-tags.js"
+
 export function sanitizeTagValue(value: string): string {
   return value.replace(/[^a-z0-9_-]/gi, "").slice(0, 255)
 }
@@ -15,9 +17,9 @@ export interface EmailTagSet {
 
 export function buildEmailTags(tags: EmailTagSet): Array<{ Name: string; Value: string }> {
   return [
-    { Name: sanitizeTagName("X-Numaeel-AccountId"), Value: sanitizeTagValue(tags.accountId) },
-    { Name: sanitizeTagName("X-Numaeel-FullDate"), Value: sanitizeTagValue(tags.fullDate) },
-    { Name: sanitizeTagName("X-Numaeel-InvocationId"), Value: sanitizeTagValue(tags.invocationId) },
-    { Name: sanitizeTagName("X-Numaeel-TriggerId"), Value: sanitizeTagValue(tags.triggerId) },
+    { Name: sanitizeTagName(`${TAG_PREFIX}AccountId`), Value: sanitizeTagValue(tags.accountId) },
+    { Name: sanitizeTagName(`${TAG_PREFIX}FullDate`), Value: sanitizeTagValue(tags.fullDate) },
+    { Name: sanitizeTagName(`${TAG_PREFIX}InvocationId`), Value: sanitizeTagValue(tags.invocationId) },
+    { Name: sanitizeTagName(`${TAG_PREFIX}TriggerId`), Value: sanitizeTagValue(tags.triggerId) },
   ]
 }

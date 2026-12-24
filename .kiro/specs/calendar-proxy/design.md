@@ -1,5 +1,7 @@
 # Design Document: Calendar Proxy
 
+> **Out of date.** The system as built is described in [`CURRENT.md`](CURRENT.md), which overrides this file wherever they disagree.
+
 ## Overview
 
 The calendar proxy layer intercepts `.ics` attachments on any inbound email signal, parses them into structured `CalendarData`, creates a derived calendar signal keyed by organizer + VEVENT_UID, and forwards a reconstructed `.ics` to the user's real calendar. When the user RSVPs (via UI or native calendar app), the system sends a masked REPLY back to the original sender using the alias address — the organizer never learns the user's real calendar email.
@@ -71,7 +73,7 @@ Detects `.ics` attachments on email signals and parses them into `CalendarData`.
 ```typescript
 interface IcsParseResult {
   calendarData: CalendarData;
-  rawIcsContent: string;  // stored as S3 attachment on calendar signal
+  rawIcsContent: string;  // parse result only — no separate S3 copy is stored (the original .ics stays on the email signal's attachments)
 }
 
 interface IcsParseError {

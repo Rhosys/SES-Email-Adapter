@@ -14,6 +14,9 @@ import type {
   ProviderDeactivationError,
   ProviderFetchError,
   ProviderSendError,
+  DSNEnvelopeSenderReportMessage,
+  ResponseFromEnvelopeSender,
+  ReportSendingFailureError,
 } from "./provider-adapter.js";
 import { createVerifier } from "./jwks-verifier.js";
 import { extractMsgId } from "../processor/message-id.js";
@@ -207,6 +210,11 @@ export class GmailProvider implements ProviderAdapter {
     } catch (e) {
       return err({ kind: "provider_fetch_failed", cause: e });
     }
+  }
+
+  /** Gmail delivered the message to the user's mailbox itself; there is no SMTP session of ours to refuse. */
+  reportDSNFailureToEnvelopeSender(_req: DSNEnvelopeSenderReportMessage): Promise<Result<ResponseFromEnvelopeSender, ReportSendingFailureError>> {
+    return Promise.resolve(err({ kind: "report_dsn_failure_unsupported" }));
   }
 
   /**

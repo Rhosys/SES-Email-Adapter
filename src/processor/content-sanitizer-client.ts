@@ -4,7 +4,7 @@ import type { DbError, Result } from "../errors.js";
 import type { S3RetentionTag } from "./retention.js";
 import type { Logger } from "../logger.js";
 import type { PresignedPost, UploadField } from "../s3-object-storage.js";
-import type { BodyHeightEstimate } from "../types/index.js";
+import type { BodyHeightEstimate, EmailHeaderFields } from "../types/index.js";
 
 // ---------------------------------------------------------------------------
 // Types (mirror the Content Sanitizer Lambda's request/response)
@@ -61,7 +61,7 @@ export interface QrScanIssue {
   detail?: string;
 }
 
-interface ExtractedAsset {
+export interface ExtractedAsset {
   type: "qr_code" | "pkpass";
   label: string;
   rawValue: string;
@@ -93,13 +93,16 @@ export interface ContentSanitizeResponse {
     htmlBody?: string;
     htmlBodyHeights?: BodyHeightEstimate[];
     attachments: AttachmentRef[];
-    headers: Record<string, string>;
+    headers: Record<string, string[]>;
+    headerFields: EmailHeaderFields;
     sentAt?: string;
     assets?: ExtractedAsset[];
     links?: ExtractedLink[];
     droppedAttachments?: DroppedAttachment[];
     inlineImages?: InlineImageRef[];
     bounce?: BounceInfo;
+    /** Lowercased d= of every DKIM-Signature the sanitizer verified against DNS. */
+    verifiedDkimDomains: string[];
   };
 }
 
@@ -107,6 +110,13 @@ export interface ContentSanitizeResponse {
 // Interface
 // ---------------------------------------------------------------------------
 
+/**
+ * The processor's only route to decoded message body content. The processor holds full IAM, so
+ * body decoding (MIME parts, HTML, images, archives) is delegated to the credential-less Content
+ * Sanitizer Lambda and only its structured response comes back. The boundary contains exploits
+ * in body-decoding libraries; it does not filter malicious bytes, and reading a single header
+ * line does not need to go through it (ADR 011).
+ */
 export interface ContentSanitizerClient {
   invoke(request: ContentSanitizeRequest): Promise<Result<ContentSanitizeResponse, DbError>>;
 }
@@ -173,7 +183,7 @@ export class LambdaContentSanitizer implements ContentSanitizerClient {
       const allQrScanIssues = wireResult.qrScanIssues ?? [];
       const overLimitIssues = allQrScanIssues.filter(i => i.reason === "over_image_count_limit");
       if (overLimitIssues.length > 0) {
-        this.logger.track(`Content Sanitizer skipped QR scanning for ${overLimitIssues.length} image(s) beyond the per-email image limit (${overLimitIssues[0]!.detail ?? "limit reached"}).`, {
+        this.logger.reportToDevTeam(`Content Sanitizer skipped QR scanning for ${overLimitIssues.length} image(s) beyond the per-email image limit (${overLimitIssues[0]!.detail ?? "limit reached"}).`, {
           code: "content_sanitizer.qr_scan_image_limit",
           executedVersion,
           accountId: request.accountId,
@@ -185,7 +195,7 @@ export class LambdaContentSanitizer implements ContentSanitizerClient {
       const qrScanIssues = allQrScanIssues.filter(i => i.reason !== "over_image_count_limit");
       if (qrScanIssues.length > 0) {
         const reasons = [...new Set(qrScanIssues.map(i => i.reason))].join(", ");
-        this.logger.track(`Content Sanitizer skipped or failed QR scanning for ${qrScanIssues.length} image(s): ${reasons}`, {
+        this.logger.reportToDevTeam(`Content Sanitizer skipped or failed QR scanning for ${qrScanIssues.length} image(s): ${reasons}`, {
           code: "content_sanitizer.qr_scan_issues",
           executedVersion,
           accountId: request.accountId,

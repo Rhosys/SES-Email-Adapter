@@ -13,6 +13,7 @@ vi.mock("imapflow", () => {
       constructor(options: ImapFlowOptions) {
         this.passedOptions = options;
       }
+      on() { return this; }
     },
   };
 });
