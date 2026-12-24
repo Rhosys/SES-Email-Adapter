@@ -89,6 +89,12 @@ async function resolveCompoundMemberSks(
   return okResult(group.memberResourceKeys.map(resourceKey => `${group.resource.workflow}#${resourceKey}`));
 }
 
+// Stored items can outlive their workflow's membership in RESOURCE_WORKFLOWS (TTL is a year past the
+// due date) — e.g. "notice", which briefly produced resources. Those are never listed.
+function isResourceWorkflow(resource: DbResource): boolean {
+  return (RESOURCE_WORKFLOWS as readonly string[]).includes(resource.workflow);
+}
+
 // An event is past once its expectedResolutionDate (a UTC instant) has passed.
 export function isPastEvent(resource: DbResource, now: DateTime = DateTime.utc()): boolean {
   if (resource.workflow !== "events") return false;
@@ -165,7 +171,7 @@ export class ResourcesApi {
 
       const merged = results.flatMap(r => (r.isOk() ? r.value.items : []));
       merged.sort((a, b) => a.expectedResolutionDate.localeCompare(b.expectedResolutionDate));
-      const filtered = workflow ? merged.filter(r => r.workflow === workflow) : merged;
+      const filtered = merged.filter(r => workflow ? r.workflow === workflow : isResourceWorkflow(r));
       const items = collapseResources(filtered);
       const nextCursor = statuses.length === 1 && results[0]!.isOk() ? results[0]!.value.nextCursor : undefined;
       return c.json(page("resources", items.map(c => toApiResource(c.resource, contentCdnBaseUrl, c.memberResourceKeys.length)), nextCursor), 200);
@@ -190,7 +196,7 @@ export class ResourcesApi {
         logger.error("Failed to list resources by thread.", { code: "api.resources.list_by_thread_failed", error: result.error });
         return err(c, 500, "Internal Server Error");
       }
-      const items = collapseResources(result.value).filter(c => !isPastEvent(c.resource));
+      const items = collapseResources(result.value.filter(isResourceWorkflow)).filter(c => !isPastEvent(c.resource));
       return c.json(page("resources", items.map(c => toApiResource(c.resource, contentCdnBaseUrl, c.memberResourceKeys.length))), 200);
     });
 

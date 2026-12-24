@@ -272,7 +272,17 @@ describe("coerceWorkflowData", () => {
       expect(result.paymentType).toBeNull();
       expect(logger.calls).toContainEqual(expect.objectContaining({
         method: "track",
+        message: "Classifier returned invalid enum value [barter] for [payments.paymentType] — nullified.",
         context: expect.objectContaining({ code: "classifier.coercion_failed", field: "paymentType" }),
+      }));
+    });
+
+    it("reports the email subject and sibling fields, so the cause is readable from the log alone", () => {
+      const data: Record<string, unknown> = { workflow: "job", jobType: "job_posting", applicationStatus: "open" };
+      coerceWorkflowData(data, "job", logger, { ...ctx, workflow: "job", subject: "Senior Engineer at Acme" }, receivedAt);
+      expect(logger.calls).toContainEqual(expect.objectContaining({
+        message: "Classifier returned invalid enum value [open] for [job.applicationStatus] — nullified.",
+        context: expect.objectContaining({ subject: "Senior Engineer at Acme", workflowData: data }),
       }));
     });
 

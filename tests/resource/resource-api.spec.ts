@@ -94,7 +94,7 @@ describe("Resources API", () => {
       expect(body.resources).toHaveLength(2);
     });
 
-    it("spans every resource workflow when workflow is omitted — no application-side filter applied", async () => {
+    it("spans every resource workflow when workflow is omitted", async () => {
       resourceDb.listResources.mockResolvedValue(ok({
         items: [makeResource({ workflow: "package" }), makeResource({ workflow: "travel", resourceKey: "UA123" })],
       }));
@@ -104,6 +104,17 @@ describe("Resources API", () => {
 
       // Both statuses queried, each returns package+travel = 4 total (2 per status)
       expect(body.resources.map(r => r.workflow).sort()).toEqual(["package", "package", "travel", "travel"]);
+    });
+
+    it("omits stored items whose workflow no longer produces resources (notice)", async () => {
+      const items = [makeResource({ workflow: "package" }), makeResource({ workflow: "notice", resourceKey: "2026-12-24" })];
+      resourceDb.listResources.mockResolvedValue(ok({ items }));
+      resourceDb.listResourcesByThread.mockResolvedValue(ok(items));
+
+      for (const path of [`${A}/resources?status=active`, `${A}/threads/thr-001/resources`]) {
+        const body = await (await req(app, "GET", path)).json() as { resources: Array<{ workflow: string }> };
+        expect(body.resources.map(r => r.workflow)).toEqual(["package"]);
+      }
     });
 
     it("filters the DB result set to the requested workflow (GSI is not workflow-scoped)", async () => {

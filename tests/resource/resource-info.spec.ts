@@ -273,40 +273,19 @@ describe("deriveResourceInfo", () => {
     });
   });
 
-  describe("notice", () => {
-    const base = { workflow: "notice", noticeType: "enforcement_action", provider: "Whatbox" } as const;
-
-    it("creates a resource keyed on the action deadline when action is required", () => {
-      const info = deriveResourceInfo("notice", {
-        ...base, requiresAction: true, actionDeadline: "2026-11-06T05:30", actionDeadlineInstant: "2026-11-06T05:30:00.000Z",
-      });
-      expect(info).toEqual(ok({
-        expectedResolutionDate: "2026-11-06T05:30:00.000Z", displayDate: "2026-11-06T05:30",
-        resourceKey: "2026-11-06T05:30:00.000Z", assets: [],
-      }));
-    });
-
-    it.each([
-      ["no action required", { requiresAction: false, actionDeadline: "2026-11-06", actionDeadlineInstant: "2026-11-06T00:00:00.000Z" }],
-      ["requiresAction missing", { actionDeadline: "2026-11-06", actionDeadlineInstant: "2026-11-06T00:00:00.000Z" }],
-    ])("returns no resource when %s, because only a required action becomes a resource", (_label, extra) => {
-      expect(deriveResourceInfo("notice", { ...base, ...extra } as WorkflowData)).toEqual(ok(null));
-    });
-
-    it.each([
-      ["no deadline", { requiresAction: true }, ["actionDeadline", "actionDeadlineInstant"]],
-      ["unparseable deadline (no instant)", { requiresAction: true, actionDeadline: "soon" }, ["actionDeadlineInstant"]],
-    ])("names the missing deadline fields when %s", (_label, extra, fields) => {
-      expect(deriveResourceInfo("notice", { ...base, ...extra } as WorkflowData)).toEqual(err({ kind: "missing_resource_fields", workflow: "notice", fields }));
-    });
-  });
-
   describe("non-resource workflows", () => {
-    it.each(["auth", "conversation", "crm", "content", "onboarding", "support", "healthcheck", "test", "unspecified"] as const)(
+    it.each(["auth", "conversation", "crm", "content", "onboarding", "notice", "support", "healthcheck", "test", "unspecified"] as const)(
       "returns no resource for workflow %s, because it never produces one",
       (workflow) => {
         expect(deriveResourceInfo(workflow, { workflow } as unknown as WorkflowData)).toEqual(ok(null));
       },
     );
+
+    it("returns no resource for a notice that requires action by a deadline — reaching the inbox is sufficient", () => {
+      expect(deriveResourceInfo("notice", {
+        workflow: "notice", noticeType: "enforcement_action", provider: "Whatbox", requiresAction: true,
+        actionDeadline: "2026-11-06T05:30", actionDeadlineInstant: "2026-11-06T05:30:00.000Z",
+      })).toEqual(ok(null));
+    });
   });
 });

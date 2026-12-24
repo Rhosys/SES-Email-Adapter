@@ -1,7 +1,7 @@
 import { ok, err, type Result } from "neverthrow";
 import type {
   Workflow, WorkflowData, ResourceAsset,
-  PackageData, TravelData, PaymentsData, HealthcareData, JobData, EventsData, NoticeData,
+  PackageData, TravelData, PaymentsData, HealthcareData, JobData, EventsData,
 } from "../types/index.js";
 
 export interface ResourceInfo {
@@ -111,18 +111,6 @@ export function deriveResourceInfo(
         title: d.eventName,
         ...(d.description ? { description: d.description } : {}),
       });
-    }
-
-    case "notice": {
-      // A required action with a deadline. Notice threads group by sender domain, so the
-      // deadline itself is the key — each new demand is its own resource, while a
-      // redelivery of the same one updates in place.
-      const d = workflowData as NoticeData;
-      if (d.requiresAction !== true) return ok(null);
-      if (!d.actionDeadline || !d.actionDeadlineInstant) {
-        return missingFields(workflow, { actionDeadline: d.actionDeadline, actionDeadlineInstant: d.actionDeadlineInstant });
-      }
-      return ok({ expectedResolutionDate: d.actionDeadlineInstant, displayDate: d.actionDeadline, resourceKey: d.actionDeadlineInstant, assets: [] });
     }
 
     default:
