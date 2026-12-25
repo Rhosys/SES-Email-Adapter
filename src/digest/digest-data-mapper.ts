@@ -121,7 +121,7 @@ export function mapThreadToCard(input: DigestMapperInput): DigestCard {
   const labels = thread.labels.filter(l => !l.startsWith("_")).join(", ");
 
   return {
-    threadUrl: `${appBaseUrl}/a/thread/${thread.id}`,
+    threadUrl: `${appBaseUrl}/a/threads/${thread.id}`,
     senderName,
     senderAddress,
     timestamp: formatRelativeTime(thread.lastSignalAt),

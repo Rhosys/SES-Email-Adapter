@@ -10,8 +10,7 @@ const thread = {
 } as Thread;
 
 describe("mapThreadToCard — the digest's link to a thread", () => {
-  // The site serves a thread at /a/threads/:id; any other path falls through its catch-all to the inbox.
-  it("links /a/thread/{id} (singular), which the site does not route, so the click lands on the inbox", () => {
-    expect(mapThreadToCard({ thread, latestSignal: null, appBaseUrl: "https://email.rhosys.cloud", theme: getEmailTheme() }).threadUrl).toBe("https://email.rhosys.cloud/a/thread/thr-1");
+  it("links the site's thread route, /a/threads/{id}", () => {
+    expect(mapThreadToCard({ thread, latestSignal: null, appBaseUrl: "https://email.rhosys.cloud", theme: getEmailTheme() }).threadUrl).toBe("https://email.rhosys.cloud/a/threads/thr-1");
   });
 });
