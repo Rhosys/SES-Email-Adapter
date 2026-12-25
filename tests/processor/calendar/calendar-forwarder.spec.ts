@@ -466,6 +466,18 @@ describe("CalendarForwarder.forwardInvite — human-readable body", () => {
     }));
   });
 
+  it("says it is a calendar invite forwarded by Numaeel, linking to the thread in the product", async () => {
+    const emailService = makeEmailService({ appBaseUrl: "https://email.rhosys.cloud" } as Partial<EmailService>);
+    const renderTemplate = vi.fn().mockResolvedValue("<html/>");
+    const forwarder = new CalendarForwarder({ emailService, serviceDomain: "platform.email.rhosys.cloud", hmac: makeHmacGeneratorFake(), renderTemplate });
+
+    await forwarder.forwardInvite(makeOpts({ threadId: "arc-def456" }), makeLogger());
+
+    expect(renderTemplate).toHaveBeenCalledWith("calendar-invite", expect.objectContaining({ threadUrl: "https://email.rhosys.cloud/a/threads/arc-def456" }));
+    const text = sentParts(emailService).parts.find((p) => p.headers.includes("text/plain"))!.body;
+    expect(text.startsWith("Calendar invite forwarded by Numaeel: https://email.rhosys.cloud/a/threads/arc-def456\n")).toBe(true);
+  });
+
   it("never links a non-http(s) event URL", async () => {
     const emailService = makeEmailService();
     const renderTemplate = vi.fn().mockResolvedValue("<html/>");
@@ -488,7 +500,7 @@ describe("CalendarForwarder.forwardInvite — human-readable body", () => {
     const { top, parts } = sentParts(emailService);
     expect(top).toContain("Subject: Cancelled: Team Standup");
     const text = parts.find((p) => p.headers.includes("text/plain"))!.body;
-    expect(text.startsWith("Cancelled: Team Standup")).toBe(true);
+    expect(text.split("\n")[2]).toBe("Cancelled: Team Standup");
     expect(text).not.toContain("RSVP");
   });
 });

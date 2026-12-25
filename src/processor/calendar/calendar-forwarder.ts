@@ -256,7 +256,7 @@ export class CalendarForwarder {
     const cancelled = calendarData.method.toUpperCase() === "CANCEL";
     const subject = cancelled ? `Cancelled: ${calendarData.title}` : `Invitation: ${calendarData.title}`;
     const rsvpRequested = !cancelled && isRsvpRequested(calendarData, aliasAddress);
-    const body = await this.buildForwardBody(calendarData, { aliasAddress, organizerName, cancelled, rsvpRequested, timezone: timezone ?? "UTC" });
+    const body = await this.buildForwardBody(calendarData, { threadId, aliasAddress, organizerName, cancelled, rsvpRequested, timezone: timezone ?? "UTC" });
 
     const sendResult = await this.sendCalendarMessage({
       from,
@@ -416,12 +416,14 @@ export class CalendarForwarder {
   /** Human-readable text (and, with a renderer, HTML) describing a forwarded invite. */
   private async buildForwardBody(
     calendarData: CalendarMeetingData,
-    ctx: { aliasAddress: string; organizerName: string; cancelled: boolean; rsvpRequested: boolean; timezone: string },
+    ctx: { threadId: string; aliasAddress: string; organizerName: string; cancelled: boolean; rsvpRequested: boolean; timezone: string },
   ): Promise<{ text: string; html?: string }> {
     const when = formatEventWhen(calendarData.startTime, calendarData.endTime, ctx.timezone);
     // The event URL comes from the inbound invite — only ever link http(s).
     const url = calendarData.url && /^https?:\/\//i.test(calendarData.url) ? calendarData.url : undefined;
+    const threadUrl = `${this.emailService.appBaseUrl}/a/threads/${ctx.threadId}`;
     const fields = {
+      threadUrl,
       title: calendarData.title,
       when,
       location: calendarData.location,
@@ -434,6 +436,8 @@ export class CalendarForwarder {
     };
 
     const text = [
+      `Calendar invite forwarded by Numaeel: ${threadUrl}`,
+      "",
       ctx.cancelled ? `Cancelled: ${fields.title}` : fields.title,
       "",
       `When: ${when}`,
