@@ -109,3 +109,35 @@ describe("expectedArcSealDomain — which mail server a mailbox receives through
     expect(expectedArcSealDomain({ ...IMAP_EMX, imapConfig: { ...IMAP_EMX.imapConfig!, host: "mail.unknown.example" } }, LIST)).toEqual({ mailServer: { kind: "host", value: "mail.unknown.example" }, expectedSealDomain: null });
   });
 });
+
+describe("EmxInboundWorker — the exact ARC seal log messages", () => {
+  beforeEach(() => {
+    verifyNewestArcSeal.mockReset();
+  });
+
+  const messageOf = async (emx: ExternalMailExchange, seal: NewestArcSeal) => arcLogs(await run(emx, seal))[0]?.message;
+
+  it("matched", async () => {
+    expect(await messageOf(BASE_EMX, sealBy("google.com"))).toBe("EMX exchange email sealed and verified by google.com, as listed for gmail.");
+  });
+
+  it("mismatch: sealed by another domain", async () => {
+    expect(await messageOf(BASE_EMX, sealBy("google-mail-security.example"))).toBe("EMX exchange email's newest ARC seal does not match google.com, listed for gmail: pass by google-mail-security.example. Either the email did not come through that mail server as sealed, or the mail server changed its sealing domain and ARC_SEAL_DOMAINS needs updating.");
+  });
+
+  it("mismatch: sealed by the listed domain but not verified", async () => {
+    expect(await messageOf(BASE_EMX, sealBy("google.com", "fail"))).toBe("EMX exchange email's newest ARC seal does not match google.com, listed for gmail: fail by google.com. Either the email did not come through that mail server as sealed, or the mail server changed its sealing domain and ARC_SEAL_DOMAINS needs updating.");
+  });
+
+  it("mismatch: not sealed", async () => {
+    expect(await messageOf(BASE_EMX, { result: "none" })).toBe("EMX exchange email's newest ARC seal does not match google.com, listed for gmail: it has no seal. Either the email did not come through that mail server as sealed, or the mail server changed its sealing domain and ARC_SEAL_DOMAINS needs updating.");
+  });
+
+  it("unmapped mail server, sealed", async () => {
+    expect(await messageOf(IMAP_EMX, sealBy("fastmail.example"))).toBe("EMX exchange mail server imap.fastmail.example (host) has no listed ARC sealing domain; this email's newest seal is pass by fastmail.example. [Action Required] Add the mail server's sealing domain to ARC_SEAL_DOMAINS once the seals it sends confirm it.");
+  });
+
+  it("unmapped mail server, not sealed", async () => {
+    expect(await messageOf(IMAP_EMX, { result: "none" })).toBe("EMX exchange mail server imap.fastmail.example (host) has no listed ARC sealing domain; this email's newest seal is absent. [Action Required] Add the mail server's sealing domain to ARC_SEAL_DOMAINS once the seals it sends confirm it.");
+  });
+});
