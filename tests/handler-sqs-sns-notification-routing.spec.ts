@@ -437,4 +437,11 @@ describe("Handler: SES reputation alarm on the SES feedback topic", () => {
     expect(mockLogger.reportToDevTeam).toHaveBeenCalledWith(expect.stringContaining(state), expect.objectContaining({ code: "handler.ses_reputation_alarm", alarm: payload }));
     expect(result).toEqual({ batchItemFailures: [] });
   });
+
+  it("an alarm settling from INSUFFICIENT_DATA to OK is not reported to the dev team", async () => {
+    const result = await handler(makeSqsEvent({ ...alarm("OK"), OldStateValue: "INSUFFICIENT_DATA" }), dummyContext);
+    expect(mockLogger.reportToDevTeam).not.toHaveBeenCalled();
+    expect(mockProcessNotification).not.toHaveBeenCalled();
+    expect(result).toEqual({ batchItemFailures: [] });
+  });
 });

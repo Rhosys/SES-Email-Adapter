@@ -362,6 +362,11 @@ export function createHandler(root: HandlerDependencies) {
     // only a CloudWatch alarm notification carries AlarmArn.
     const alarm = inner as { AlarmArn?: unknown; AlarmName?: string; NewStateValue?: string; OldStateValue?: string; NewStateReason?: string };
     if (typeof alarm.AlarmArn === "string") {
+      // A new or changed alarm starts in INSUFFICIENT_DATA and settles to OK: the rate was never breached.
+      if (alarm.OldStateValue === "INSUFFICIENT_DATA" && alarm.NewStateValue === "OK") {
+        logger.info(`SES account alarm ${alarm.AlarmName ?? alarm.AlarmArn} settled from INSUFFICIENT_DATA to OK.`, { code: "handler.ses_reputation_alarm_settled", sqsMessageId, alarm: inner });
+        return ok(undefined);
+      }
       logger.reportToDevTeam(`SES account alarm ${alarm.AlarmName ?? alarm.AlarmArn} changed ${alarm.OldStateValue ?? "?"} → ${alarm.NewStateValue ?? "?"}: ${alarm.NewStateReason ?? ""}`, { code: "handler.ses_reputation_alarm", sqsMessageId, alarm: inner });
       return ok(undefined);
     }
