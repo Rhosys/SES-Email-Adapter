@@ -245,6 +245,18 @@ describe("PATCH /accounts/:accountId/threads/:id — followupAt handling", () =>
   // followupAt alone (no status change) → schedule created, arc unchanged
   // -------------------------------------------------------------------------
 
+  it("archiving ignores If-Unmodified-Since: a thread with a signal newer than the header is still archived", async () => {
+    const arc = makeThread({ status: "active", lastSignalAt: "2024-06-01T12:00:00Z" });
+    threadDb.getThread.mockResolvedValue(ok(arc));
+    const res = await app.fetch(new Request(`http://localhost${A}/threads/${ARC_ID}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer valid-token", "If-Unmodified-Since": "2024-06-01T11:00:00Z" },
+      body: JSON.stringify({ status: "archived" }),
+    }));
+    expect(res.status).toBe(200);
+    expect(threadDb.updateThread).toHaveBeenCalledWith(TEST_ACCOUNT_ID, ARC_ID, "archived", arc.lastSignalAt, {});
+  });
+
   it("followupAt alone → thread archived (snooze implies leaving the active list) and schedule created", async () => {
     const arc = makeThread({ status: "active" });
     threadDb.getThread.mockResolvedValue(ok(arc));

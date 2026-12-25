@@ -849,3 +849,23 @@ describe("parseIcsEvents — RRULE and RECURRENCE-ID", () => {
     expect(occurrence!.startTime).toBe("2026-01-08T13:00:00.000Z");
   });
 });
+
+describe("parseIcs — DESCRIPTION text is RFC 5545 unescaped once and otherwise kept as the organizer wrote it", () => {
+  const descriptionOf = (escapedDescription: string) => {
+    const result = parseIcs(toBytes(buildIcs({ veventBody: `UID:test-uid-123\r\nDTSTART:20250315T100000Z\r\nSUMMARY:Test Event\r\nDESCRIPTION:${escapedDescription}` })));
+    if (result.isErr()) throw new Error(result.error.message);
+    return result.value.calendarData.description;
+  };
+
+  it("unescapes the RFC 5545 text escapes \\, \\; \\\\ and \\n", () => {
+    expect(descriptionOf("Highlights\\, Announcements\\; more\\\\done\\nnext line")).toBe("Highlights, Announcements; more\\done\nnext line");
+  });
+
+  it("an organizer whose text was escaped twice (\\\\,) shows a backslash before the comma", () => {
+    expect(descriptionOf("Highlights\\\\, Announcements")).toBe("Highlights\\, Announcements");
+  });
+
+  it("keeps markdown, a markdown-escaped pipe and HTML entities exactly as the organizer wrote them", () => {
+    expect(descriptionOf("* **18:00 – 18:30** \\| Welcome &amp; Coffee")).toBe("* **18:00 – 18:30** \\| Welcome &amp; Coffee");
+  });
+});
