@@ -183,14 +183,8 @@ export class EmxInboundWorker {
 
     const newestArcSeal = await verifyNewestArcSeal(Buffer.from(fetchResult.value.rawMime), undefined, this.logger);
     const { mailServer, expectedSealDomain } = expectedArcSealDomain(emx);
-    const arcContext = { mailServer, expectedSealDomain, newestArcSeal, emx, providerMessageId };
-    if (expectedSealDomain === null) {
-      this.logger.reportToDevTeam(`EMX exchange mail server ${mailServer.value} (${mailServer.kind}) has no listed ARC sealing domain; this email's newest seal is ${newestArcSeal.result === "none" ? "absent" : `${newestArcSeal.result} by ${newestArcSeal.sealDomain ?? "an unnamed domain"}`}. [Action Required] Add the mail server's sealing domain to ARC_SEAL_DOMAINS once the seals it sends confirm it.`, { code: "emx.inbound.arc_seal.unmapped_mail_server", ...arcContext });
-    } else if (newestArcSeal.result === "pass" && newestArcSeal.sealDomain === expectedSealDomain) {
-      this.logger.info(`EMX exchange email sealed and verified by ${expectedSealDomain}, as listed for ${mailServer.value}.`, { code: "emx.inbound.arc_seal.matched", ...arcContext });
-    } else {
-      this.logger.reportToDevTeam(`EMX exchange email's newest ARC seal does not match ${expectedSealDomain}, listed for ${mailServer.value}: ${newestArcSeal.result === "none" ? "it has no seal" : `${newestArcSeal.result} by ${newestArcSeal.sealDomain ?? "an unnamed domain"}`}. Either the email did not come through that mail server as sealed, or the mail server changed its sealing domain and ARC_SEAL_DOMAINS needs updating.`, { code: "emx.inbound.arc_seal.mismatch", ...arcContext });
-    }
+    const verdicts = await emxVerdicts(fetchResult.value.rawMime, newestArcSeal, expectedSealDomain, this.logger);
+    this.logArcSeal({ emx, mailServer, expectedSealDomain, newestArcSeal, verdicts, context: { source, accountId, emxId, providerMessageId, sqsMessageId, receiveCount, s3Key, compositeMailMessageId } });
 
     const message: InboundSignalMessage = {
       expectedAccountId: accountId,
@@ -199,7 +193,7 @@ export class EmxInboundWorker {
       idempotencyKey: sqsMessageId,
       timestamp: fetchResult.value.receivedAt,
       primaryRecipient: emx.emailAddress,
-      ...(await emxVerdicts(fetchResult.value.rawMime, newestArcSeal, expectedSealDomain, this.logger)),
+      ...verdicts,
       providerMessageId,
       envelopeSender: topmostReturnPath(fetchResult.value.rawMime),
     };
@@ -220,4 +214,64 @@ export class EmxInboundWorker {
     this.logger.info("emx_inbound: processed successfully", { code: "emx.inbound.processed", source, providerMessageId, emxId, accountId, processResult: processResult.value });
     return ok(undefined);
   }
+
+  private logArcSeal(arc: { emx: ExternalMailExchange; mailServer: MailServer; expectedSealDomain: string | null; newestArcSeal: NewestArcSeal; verdicts: { dkimVerdict: Verdict; dmarcVerdict: Verdict }; context: Record<string, unknown> }): void {
+    const { emx, mailServer, expectedSealDomain, newestArcSeal, verdicts } = arc;
+    const logContext = { ...arc.context, mailServer, expectedSealDomain, newestArcSeal, emx, ...verdicts };
+    const platform = emx.platform;
+    const mailServerLabel = mailServer.kind === "platform" ? mailServer.value : `${mailServer.kind === "host" ? "host" : "mailbox domain"} ${mailServer.value}`;
+    const email = `EMX ${platform} email (mail server ${mailServerLabel}, mailbox domain ${emx.emailAddress.split("@")[1]?.toLowerCase() ?? ""})`;
+    const newestSeal = newestArcSeal.result === "none" ? "no seal" : `${newestArcSeal.result} by ${newestArcSeal.sealDomain ?? "an unnamed domain"}`;
+    const results = newestArcSeal.result === "none" || !newestArcSeal.authenticationResults ? "none" : sealedResults(newestArcSeal.authenticationResults);
+    const purpose = `the email reached us through ${platform}, not SES, so the mail server's ARC seal is the only record of the SPF, DKIM and DMARC checks it made on arrival.`;
+    const outcome = `the email's verdicts are DKIM ${verdicts.dkimVerdict}, DMARC ${verdicts.dmarcVerdict}.${verdicts.dmarcVerdict === "GRAY" ? " It is processed, but its sender is never trusted for auto-unsubscribe." : ""}`;
+
+    if (expectedSealDomain === null) {
+      this.logger.reportToDevTeam(
+        `[ACTION REQUIRED] ${email} has no pinned ARC sealing domain; newest seal: ${newestSeal}; sealed results: ${results}.`
+        + ` Why reported: ${purpose} A seal is trusted only from the domain pinned for that mail server, so with none pinned this seal was ignored, and ${outcome} The same is true of every email from this mail server until it is pinned.`
+        + " Research: the domain this mail server seals with, from the provider's documentation or the newest seal on several emails from it, and that the domain belongs to the provider."
+        + " Action: add it to ARC_SEAL_DOMAINS (byHost for an IMAP or JMAP host, byMailboxDomain for a hosted tenant) and cite that evidence in the entry; the research is done when the entry cites it, and this TRACK stops once that is deployed."
+        + " Assumptions: the mail server ARC-seals the email it receives with a domain it controls, and nothing publishes which domain that is."
+        + " Why this TRACK exists: pinning is added by hand, and this TRACK is how we learn which mail servers still need an entry.",
+        { code: "emx.inbound.arc_seal.unmapped_mail_server", ...logContext },
+      );
+      return;
+    }
+    if (newestArcSeal.result !== "pass") {
+      this.logger.reportToDevTeam(
+        `${email} arrived without a verified ARC seal from its pinned sealing domain ${expectedSealDomain}; newest seal: ${newestSeal}; sealed results: ${results}.`
+        + ` Why reported: ${purpose} Without it, ${outcome}`
+        + ` Research: whether ${platform} still seals the email it receives with ${expectedSealDomain}, and whether this email reached the mailbox without passing through the receiving server of ${platform} (imported, moved in from another mailbox, or sent from the mailbox itself) or was altered after it was sealed.`
+        + ` Action: none if the email never passed through the receiving server of ${platform}; if ${platform} no longer seals with ${expectedSealDomain}, change or remove its ARC_SEAL_DOMAINS entry and cite the evidence in the entry.`
+        + ` Assumptions: every email ${platform} receives carries its seal by ${expectedSealDomain}, and the raw MIME we fetch is the same bytes it sealed.`
+        + " Why this TRACK exists: to notice a pinned mail server stop sealing, which would otherwise silently turn every email from it GRAY.",
+        { code: "emx.inbound.arc_seal.unsealed", ...logContext },
+      );
+      return;
+    }
+    if (newestArcSeal.sealDomain !== expectedSealDomain) {
+      const sealDomain = newestArcSeal.sealDomain ?? "an unnamed domain";
+      this.logger.reportToDevTeam(
+        `${email} was sealed and verified by ${sealDomain}, not by its pinned ARC sealing domain ${expectedSealDomain}; sealed results: ${results}.`
+        + ` Why reported: ${purpose} A verified seal proves only that whoever controls the sealing domain's DNS signed it, and anyone can seal with a domain they own, which is why a seal is trusted only from the domain pinned for that mail server. This seal was ignored, so ${outcome}`
+        + ` Research: whether ${sealDomain} is the sealing domain of ${mailServer.value} (the provider's documentation, who owns the domain, and whether other emails from ${mailServer.value} carry the same seal) or belongs to a relay or forwarder in between.`
+        + ` Action: if it is, change the ARC_SEAL_DOMAINS entry for ${mailServer.value} to ${sealDomain} and cite that evidence in the entry; the research is done when the entry cites it, and this TRACK stops once that is deployed. If it is not, change nothing.`
+        + " Assumptions: each mail server seals with one stable domain, and the newest seal on the email is the one the mail server added."
+        + " Why this TRACK exists: to notice a mail server changing its sealing domain, which would otherwise silently turn every email from it GRAY.",
+        { code: "emx.inbound.arc_seal.mismatch", ...logContext },
+      );
+      return;
+    }
+    this.logger.info(`EMX exchange email sealed and verified by ${expectedSealDomain}, as listed for ${mailServer.value}.`, { code: "emx.inbound.arc_seal.matched", ...logContext });
+  }
+}
+
+/** Each method's result in an Authentication-Results value, without its properties: "dkim=pass, spf=pass, dmarc=fail". */
+function sealedResults(authenticationResults: string): string {
+  const results = authenticationResults.replace(/\([^)]*\)/g, "").split(";")
+    .map(segment => /^\s*([a-z][a-z0-9-]*)=([a-z]+)\b/i.exec(segment))
+    .filter(match => match !== null)
+    .map(match => `${match[1]!.toLowerCase()}=${match[2]!.toLowerCase()}`);
+  return results.length > 0 ? results.join(", ") : "none";
 }

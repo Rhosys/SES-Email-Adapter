@@ -62,18 +62,31 @@ describe("EmxInboundWorker — the newest ARC seal against the known sealing dom
     expect(arcLogs(logger).map((c) => c.context?.["code"])).toEqual(["emx.inbound.arc_seal.matched"]);
   });
 
-  it.each([
-    { label: "sealed by another domain", seal: sealBy("google-mail-security.example") },
-    { label: "sealed by google.com but not verified", seal: sealBy("google.com", "fail") },
-    { label: "not sealed at all", seal: { result: "none" as const } },
-  ])("a Gmail email $label is a mismatch TRACK", async ({ seal }) => {
-    const logger = await run(BASE_EMX, seal);
-    expect(arcLogs(logger)).toEqual([{ method: "track", message: expect.any(String), context: expect.objectContaining({ code: "emx.inbound.arc_seal.mismatch", mailServer: { kind: "platform", value: "gmail" }, expectedSealDomain: "google.com", newestArcSeal: seal, emx: BASE_EMX }) }]);
+  const fullContext = (emx: ExternalMailExchange, seal: NewestArcSeal, expectedSealDomain: string | null) => ({
+    source: emx.platform, accountId: emx.accountId, emxId: emx.id, providerMessageId: "m-1", sqsMessageId: "sqs-1", receiveCount: 1,
+    s3Key: expect.any(String), compositeMailMessageId: expect.any(String), emx, newestArcSeal: seal, expectedSealDomain,
+    dkimVerdict: "GRAY", dmarcVerdict: "GRAY",
   });
 
-  it("an IMAP server not in the list is a TRACK asking for it to be added, naming the server and what sealed the email", async () => {
-    const logger = await run(IMAP_EMX, sealBy("fastmail.example"));
-    expect(arcLogs(logger)).toEqual([{ method: "track", message: expect.stringContaining("[Action Required]"), context: expect.objectContaining({ code: "emx.inbound.arc_seal.unmapped_mail_server", mailServer: { kind: "host", value: "imap.fastmail.example" }, newestArcSeal: sealBy("fastmail.example"), emx: IMAP_EMX }) }]);
+  it("a Gmail email sealed by another domain, even verified, is a mismatch TRACK with the full context", async () => {
+    const seal = sealBy("google-mail-security.example");
+    const logger = await run(BASE_EMX, seal);
+    expect(arcLogs(logger)).toEqual([{ method: "track", message: expect.any(String), context: expect.objectContaining({ code: "emx.inbound.arc_seal.mismatch", mailServer: { kind: "platform", value: "gmail" }, ...fullContext(BASE_EMX, seal, "google.com") }) }]);
+  });
+
+  it.each([
+    { label: "sealed by google.com but not verified", seal: sealBy("google.com", "fail") },
+    { label: "sealed by another domain and not verified", seal: sealBy("google-mail-security.example", "fail") },
+    { label: "not sealed at all", seal: { result: "none" as const } },
+  ])("a Gmail email $label did not arrive sealed: an unsealed TRACK with the full context", async ({ seal }) => {
+    const logger = await run(BASE_EMX, seal);
+    expect(arcLogs(logger)).toEqual([{ method: "track", message: expect.any(String), context: expect.objectContaining({ code: "emx.inbound.arc_seal.unsealed", mailServer: { kind: "platform", value: "gmail" }, ...fullContext(BASE_EMX, seal, "google.com") }) }]);
+  });
+
+  it("an IMAP server not in the list is an [ACTION REQUIRED] TRACK with the full context", async () => {
+    const seal = sealBy("fastmail.example");
+    const logger = await run(IMAP_EMX, seal);
+    expect(arcLogs(logger)).toEqual([{ method: "track", message: expect.stringMatching(/^\[ACTION REQUIRED\] /), context: expect.objectContaining({ code: "emx.inbound.arc_seal.unmapped_mail_server", mailServer: { kind: "host", value: "imap.fastmail.example" }, ...fullContext(IMAP_EMX, seal, null) }) }]);
   });
 
   it("a JMAP server is identified by the host of its session URL", async () => {
@@ -116,28 +129,49 @@ describe("EmxInboundWorker — the exact ARC seal log messages", () => {
   });
 
   const messageOf = async (emx: ExternalMailExchange, seal: NewestArcSeal) => arcLogs(await run(emx, seal))[0]?.message;
+  const ARC_PURPOSE = (platform: string) => `the email reached us through ${platform}, not SES, so the mail server's ARC seal is the only record of the SPF, DKIM and DMARC checks it made on arrival.`;
+  const GRAY_OUTCOME = "the email's verdicts are DKIM GRAY, DMARC GRAY. It is processed, but its sender is never trusted for auto-unsubscribe.";
 
   it("matched", async () => {
     expect(await messageOf(BASE_EMX, sealBy("google.com"))).toBe("EMX exchange email sealed and verified by google.com, as listed for gmail.");
   });
 
-  it("mismatch: sealed by another domain", async () => {
-    expect(await messageOf(BASE_EMX, sealBy("google-mail-security.example"))).toBe("EMX exchange email's newest ARC seal does not match google.com, listed for gmail: pass by google-mail-security.example. Either the email did not come through that mail server as sealed, or the mail server changed its sealing domain and ARC_SEAL_DOMAINS needs updating.");
+  it("mismatch: sealed and verified by another domain", async () => {
+    expect(await messageOf(BASE_EMX, sealBy("google-mail-security.example"))).toBe(
+      "EMX gmail email (mail server gmail, mailbox domain gmail.com) was sealed and verified by google-mail-security.example, not by its pinned ARC sealing domain google.com; sealed results: spf=pass."
+      + ` Why reported: ${ARC_PURPOSE("gmail")} A verified seal proves only that whoever controls the sealing domain's DNS signed it, and anyone can seal with a domain they own, which is why a seal is trusted only from the domain pinned for that mail server. This seal was ignored, so ${GRAY_OUTCOME}`
+      + " Research: whether google-mail-security.example is the sealing domain of gmail (the provider's documentation, who owns the domain, and whether other emails from gmail carry the same seal) or belongs to a relay or forwarder in between."
+      + " Action: if it is, change the ARC_SEAL_DOMAINS entry for gmail to google-mail-security.example and cite that evidence in the entry; the research is done when the entry cites it, and this TRACK stops once that is deployed. If it is not, change nothing."
+      + " Assumptions: each mail server seals with one stable domain, and the newest seal on the email is the one the mail server added."
+      + " Why this TRACK exists: to notice a mail server changing its sealing domain, which would otherwise silently turn every email from it GRAY.",
+    );
   });
 
-  it("mismatch: sealed by the listed domain but not verified", async () => {
-    expect(await messageOf(BASE_EMX, sealBy("google.com", "fail"))).toBe("EMX exchange email's newest ARC seal does not match google.com, listed for gmail: fail by google.com. Either the email did not come through that mail server as sealed, or the mail server changed its sealing domain and ARC_SEAL_DOMAINS needs updating.");
+  it.each([
+    { label: "not sealed", seal: { result: "none" as const }, newest: "no seal", results: "none" },
+    { label: "sealed by the pinned domain but not verified", seal: sealBy("google.com", "fail"), newest: "fail by google.com", results: "spf=pass" },
+  ])("unsealed: $label", async ({ seal, newest, results }) => {
+    expect(await messageOf(BASE_EMX, seal)).toBe(
+      `EMX gmail email (mail server gmail, mailbox domain gmail.com) arrived without a verified ARC seal from its pinned sealing domain google.com; newest seal: ${newest}; sealed results: ${results}.`
+      + ` Why reported: ${ARC_PURPOSE("gmail")} Without it, ${GRAY_OUTCOME}`
+      + " Research: whether gmail still seals the email it receives with google.com, and whether this email reached the mailbox without passing through the receiving server of gmail (imported, moved in from another mailbox, or sent from the mailbox itself) or was altered after it was sealed."
+      + " Action: none if the email never passed through the receiving server of gmail; if gmail no longer seals with google.com, change or remove its ARC_SEAL_DOMAINS entry and cite the evidence in the entry."
+      + " Assumptions: every email gmail receives carries its seal by google.com, and the raw MIME we fetch is the same bytes it sealed."
+      + " Why this TRACK exists: to notice a pinned mail server stop sealing, which would otherwise silently turn every email from it GRAY.",
+    );
   });
 
-  it("mismatch: not sealed", async () => {
-    expect(await messageOf(BASE_EMX, { result: "none" })).toBe("EMX exchange email's newest ARC seal does not match google.com, listed for gmail: it has no seal. Either the email did not come through that mail server as sealed, or the mail server changed its sealing domain and ARC_SEAL_DOMAINS needs updating.");
-  });
-
-  it("unmapped mail server, sealed", async () => {
-    expect(await messageOf(IMAP_EMX, sealBy("fastmail.example"))).toBe("EMX exchange mail server imap.fastmail.example (host) has no listed ARC sealing domain; this email's newest seal is pass by fastmail.example. [Action Required] Add the mail server's sealing domain to ARC_SEAL_DOMAINS once the seals it sends confirm it.");
-  });
-
-  it("unmapped mail server, not sealed", async () => {
-    expect(await messageOf(IMAP_EMX, { result: "none" })).toBe("EMX exchange mail server imap.fastmail.example (host) has no listed ARC sealing domain; this email's newest seal is absent. [Action Required] Add the mail server's sealing domain to ARC_SEAL_DOMAINS once the seals it sends confirm it.");
+  it.each([
+    { label: "sealed", seal: sealBy("fastmail.example"), newest: "pass by fastmail.example", results: "spf=pass" },
+    { label: "not sealed", seal: { result: "none" as const }, newest: "no seal", results: "none" },
+  ])("unmapped mail server, $label", async ({ seal, newest, results }) => {
+    expect(await messageOf(IMAP_EMX, seal)).toBe(
+      `[ACTION REQUIRED] EMX imap email (mail server host imap.fastmail.example, mailbox domain fastmail.example) has no pinned ARC sealing domain; newest seal: ${newest}; sealed results: ${results}.`
+      + ` Why reported: ${ARC_PURPOSE("imap")} A seal is trusted only from the domain pinned for that mail server, so with none pinned this seal was ignored, and ${GRAY_OUTCOME} The same is true of every email from this mail server until it is pinned.`
+      + " Research: the domain this mail server seals with, from the provider's documentation or the newest seal on several emails from it, and that the domain belongs to the provider."
+      + " Action: add it to ARC_SEAL_DOMAINS (byHost for an IMAP or JMAP host, byMailboxDomain for a hosted tenant) and cite that evidence in the entry; the research is done when the entry cites it, and this TRACK stops once that is deployed."
+      + " Assumptions: the mail server ARC-seals the email it receives with a domain it controls, and nothing publishes which domain that is."
+      + " Why this TRACK exists: pinning is added by hand, and this TRACK is how we learn which mail servers still need an entry.",
+    );
   });
 });
