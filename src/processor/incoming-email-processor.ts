@@ -2025,6 +2025,7 @@ export class IncomingEmailProcessor {
       case "aurora_error":
         switch (error.type) {
           case "statement_timeout":
+          case "table_locked":
           case "throttled":
           case "service_unavailable":
           case "connection_lost":

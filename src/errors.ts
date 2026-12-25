@@ -5,7 +5,7 @@ import { ok, err } from "neverthrow";
 
 export type DbError = { kind: "db_error"; message: string; cause: Error; lambdaRequestId?: string; operation?: string };
 /** What Aurora (RDS Data API) reported. Says what happened only; each caller decides how to treat it. */
-export type AuroraErrorType = "statement_timeout" | "throttled" | "service_unavailable" | "connection_lost" | "cluster_resuming" | "request_rejected" | "unrecognized";
+export type AuroraErrorType = "statement_timeout" | "table_locked" | "throttled" | "service_unavailable" | "connection_lost" | "cluster_resuming" | "request_rejected" | "unrecognized";
 export type AuroraError = { kind: "aurora_error"; type: AuroraErrorType; message: string; cause: Error; operation: string };
 /** The cluster's tables do not match the code: the applied migrations are behind `src/database/schema.ts`, or one failed to apply. */
 export type AuroraSchemaMismatchError = { kind: "aurora_schema_mismatch"; message: string; cause: Error; operation: string };

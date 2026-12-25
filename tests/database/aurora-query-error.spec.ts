@@ -23,6 +23,7 @@ describe("toAuroraQueryError", () => {
     ["NetworkingError", "connection_lost", sdkError("socket hang up", { name: "NetworkingError" })],
     ["Connection reset", "connection_lost", new Error("Connection reset by peer")],
     ["cluster resuming from auto-pause", "cluster_resuming", new Error("The database is resuming after being auto-paused")],
+    ["a statement that hit lock_timeout behind a migration's table lock", "table_locked", sdkError("ERROR: canceling statement due to lock timeout; SQLState: 55P03", { name: "BadRequestException", httpStatusCode: 400 })],
     ["BadRequestException", "request_rejected", sdkError("invalid input syntax for type vector", { name: "BadRequestException" })],
     ["ValidationException", "request_rejected", sdkError("bad parameter", { name: "ValidationException" })],
     ["AccessDeniedException", "request_rejected", sdkError("not authorized", { name: "AccessDeniedException" })],

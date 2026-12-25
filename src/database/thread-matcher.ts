@@ -119,6 +119,8 @@ export function toAuroraQueryError(e: unknown, operation: string): AuroraQueryEr
 
   if (SCHEMA_MISMATCH_PATTERNS.some(pattern => pattern.test(message))) return auroraSchemaMismatchError(cause, operation, message);
   if (error?.name === "StatementTimeoutException") return auroraError("statement_timeout", cause, operation, message);
+  // Postgres SQLSTATE 55P03 surfaces only in the message text, as a BadRequestException.
+  if (/lock timeout/i.test(message)) return auroraError("table_locked", cause, operation, message);
   if (error?.name === "ThrottlingException" || error?.code === "ThrottlingException" || status === 429) return auroraError("throttled", cause, operation, message);
   if (error?.name === "ServiceUnavailableError" || error?.name === "InternalServerErrorException" || (status != null && status >= 500)) return auroraError("service_unavailable", cause, operation, message);
   if (error?.name === "NetworkingError" || message.includes("Connection reset")) return auroraError("connection_lost", cause, operation, message);
@@ -134,6 +136,7 @@ function shouldRetryInline(failure: AuroraQueryError): boolean {
     case "aurora_error":
       switch (failure.type) {
         case "statement_timeout":
+        case "table_locked":
         case "throttled":
         case "service_unavailable":
         case "connection_lost":
@@ -161,6 +164,17 @@ function errorReason(e: unknown): string {
     return error.message;
   }
   return e instanceof Error ? e.message : String(e);
+}
+
+const LOCK_TIMEOUT = "2s";
+
+/**
+ * Starts every Aurora transaction: scopes it to the account for row-level security, and bounds how
+ * long a statement waits for a lock. A migration holding the table makes the statement fail as
+ * table_locked after LOCK_TIMEOUT (and be retried) instead of queueing every later query behind it.
+ */
+async function scopeTransaction(tx: { execute: (query: ReturnType<typeof sql>) => Promise<unknown> }, accountId: string): Promise<void> {
+  await tx.execute(sql`SELECT set_config('app.current_account_id', ${accountId}, true), set_config('lock_timeout', ${sql.raw(`'${LOCK_TIMEOUT}'`)}, true)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -294,9 +308,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
 
     const threadIdResult = await withRetry(async () => {
       return db.transaction(async (tx) => {
-        // SET LOCAL does not support parameterized values in PostgreSQL —
-        // accountId is an internal value from DDB (not user input), safe to interpolate.
-        await tx.execute(sql.raw(`SET LOCAL app.current_account_id = '${accountId.replace(/'/g, "''")}'`));
+        await scopeTransaction(tx, accountId);
 
         return tx
           .select({ threadId: threadEmbeddings.threadId, senderOrganization: threadEmbeddings.senderOrganization })
@@ -327,10 +339,13 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
         // Prune orphaned embeddings so this ghost thread never matches again — best-effort,
         // not fatal to the lookup: on failure it just retries the next time this thread matches.
         const pruneResult = await withRetry(async () => {
-          await db.delete(threadEmbeddings).where(and(
-            eq(threadEmbeddings.threadId, threadId),
-            eq(threadEmbeddings.accountId, accountId),
-          ));
+          await db.transaction(async (tx) => {
+            await scopeTransaction(tx, accountId);
+            await tx.delete(threadEmbeddings).where(and(
+              eq(threadEmbeddings.threadId, threadId),
+              eq(threadEmbeddings.accountId, accountId),
+            ));
+          });
         }, this.logger, "deleteGhostEmbeddings");
         if (pruneResult.isErr()) {
           this.logger.warn("Failed to delete orphaned embeddings — will retry on next match.", { code: "thread_matcher.ghost_thread_prune_failed", threadId, accountId, error: pruneResult.error });
@@ -360,7 +375,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
 
     const result = await withRetry(async () => {
       return db.transaction(async (tx) => {
-        await tx.execute(sql.raw(`SET LOCAL app.current_account_id = '${opts.accountId.replace(/'/g, "''")}'`));
+        await scopeTransaction(tx, opts.accountId);
 
         return tx
           .select({ threadId: threadEmbeddings.threadId, senderOrganization: threadEmbeddings.senderOrganization })
@@ -389,7 +404,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
 
     const rowsResult = await withRetry(async () => {
       return db.transaction(async (tx) => {
-        await tx.execute(sql.raw(`SET LOCAL app.current_account_id = '${accountId.replace(/'/g, "''")}'`));
+        await scopeTransaction(tx, accountId);
 
         // With multi-row embeddings (one per signal), DISTINCT ON deduplicates at DB level:
         // inner query picks closest embedding per thread, outer sorts by global distance.
@@ -419,7 +434,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
 
     const rowsResult = await withRetry(async () => {
       return db.transaction(async (tx) => {
-        await tx.execute(sql.raw(`SET LOCAL app.current_account_id = '${accountId.replace(/'/g, "''")}'`));
+        await scopeTransaction(tx, accountId);
         const result = await tx.execute(sql`
           SELECT thread_id FROM thread_embeddings
           WHERE account_id = ${accountId}
@@ -508,7 +523,7 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
 
     const result = await withRetry(async () => {
       await db.transaction(async (tx) => {
-        await tx.execute(sql.raw(`SET LOCAL app.current_account_id = '${opts.accountId.replace(/'/g, "''")}'`));
+        await scopeTransaction(tx, opts.accountId);
 
         await tx
           .insert(threadEmbeddings)
@@ -546,10 +561,13 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
     const db = getDbForCluster(cluster);
 
     const result = await withRetry(async () => {
-      await db.delete(threadEmbeddings).where(and(
-        eq(threadEmbeddings.threadId, threadId),
-        eq(threadEmbeddings.accountId, accountId),
-      ));
+      await db.transaction(async (tx) => {
+        await scopeTransaction(tx, accountId);
+        await tx.delete(threadEmbeddings).where(and(
+          eq(threadEmbeddings.threadId, threadId),
+          eq(threadEmbeddings.accountId, accountId),
+        ));
+      });
     }, this.logger, "deleteEmbeddingsForThread");
     if (result.isErr()) return err(result.error);
     return ok(undefined);
