@@ -253,11 +253,20 @@ export class SignalClassifier {
       ? raw.labels.filter((l) => input.allowedLabels.includes(l))
       : [];
 
+    const workflowData = { ...raw.workflowData } as Record<string, unknown>;
+
+    // Strip sentinel/placeholder values — LLM sometimes outputs these instead of omitting.
+    // Runs before the URL check so an absent URL is not reported as an invalid one.
+    for (const [key, value] of Object.entries(workflowData)) {
+      if (typeof value === "string" && isUnspecifiedSentinel(value)) {
+        workflowData[key] = null;
+      }
+    }
+
     // Sanitize URL fields in workflowData — nullify non-URL values (skip [link-N] references for later resolution).
     // A field is a URL field iff its name ends in "Url" (e.g. actionUrl, ticketUrl, eventUrl). This is derived
     // from the field name at runtime — no hardcoded allowlist to keep in sync with the workflow registry.
     const LINK_REF_PATTERN = /^\[link-\d+\]$/;
-    const workflowData = { ...raw.workflowData } as Record<string, unknown>;
     for (const [field, value] of Object.entries(workflowData)) {
       if (!isUrlFieldName(field) || typeof value !== "string") continue;
       if (!isValidUrl(value) && !LINK_REF_PATTERN.test(value)) {
@@ -265,13 +274,6 @@ export class SignalClassifier {
         // mailto: links are intentionally unsupported — nullify silently, nothing to report.
         if (/^mailto:/i.test(value.trim())) continue;
         this.logger.reportToDevTeam(`Classifier returned non-URL value [${value}] for URL field [${raw.workflow}.${field}] — nullified.`, { code: "classifier.invalid_url_field", field, value, input, rawResponse: jsonText });
-      }
-    }
-
-    // Strip sentinel/placeholder values — LLM sometimes outputs these instead of omitting
-    for (const [key, value] of Object.entries(workflowData)) {
-      if (typeof value === "string" && isUnspecifiedSentinel(value)) {
-        workflowData[key] = null;
       }
     }
 

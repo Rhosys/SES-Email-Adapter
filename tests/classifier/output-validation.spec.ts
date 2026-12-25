@@ -328,4 +328,28 @@ describe("SignalClassifier — output validation", () => {
     expect(output.actions).toHaveLength(1);
     expect(output.actions[0]).toEqual({ url: "https://valid.com", text: "Has URL" });
   });
+
+  // -------------------------------------------------------------------------
+  // URL fields — an absent URL is not an invalid one
+  // -------------------------------------------------------------------------
+
+  it.each([
+    { value: "null", reports: 0 },
+    { value: "<UNSPECIFIED>", reports: 0 },
+    { value: "N/A", reports: 0 },
+    { value: "track it in the app", reports: 1 },
+  ])("trackingUrl [$value] becomes null with $reports dev-team reports", async ({ value, reports }) => {
+    mockClassifyResponse({
+      workflow: "package",
+      workflowData: { packageType: "shipping", retailer: "Acme", trackingUrl: value },
+      tags: [],
+      summary: "Package shipped.",
+      labels: [],
+    });
+
+    const output = (await classifier.classify(baseInput))._unsafeUnwrap();
+
+    expect((output.workflowData as { trackingUrl?: string | null }).trackingUrl ?? null).toBeNull();
+    expect(mockLogger.reportToDevTeam).toHaveBeenCalledTimes(reports);
+  });
 });

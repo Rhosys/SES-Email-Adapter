@@ -63,14 +63,14 @@ function codes(logger: ReturnType<typeof createMockLogger>, method: string): unk
 }
 
 describe("ReportDSNFailureToEnvelopeSenderWorker", () => {
-  it("reports the failure through SES from MAILER-DAEMON at the recipient's own domain, and TRACKs it as sent", async () => {
+  it("reports the failure through SES from MAILER-DAEMON at the recipient's own domain, and INFO-logs it as sent", async () => {
     const h = makeWorker();
 
     const result = await h.worker.process(PAYLOAD);
 
     expect(result.isOk()).toBe(true);
     expect(h.sesExchange.reportDSNFailureToEnvelopeSender).toHaveBeenCalledWith({ providerMessageId: PAYLOAD.providerMessageId, recipient: PAYLOAD.recipient, bounceSender: BOUNCE_SENDER, status: PAYLOAD.status });
-    expect(h.logger.calls).toContainEqual({ method: "track", message: expect.any(String), context: { code: "report_dsn_failure_to_envelope_sender.sent", payload: PAYLOAD, bounceSender: BOUNCE_SENDER, sesDeliveryConfirmationMessageId: "0100018def-dsn" } });
+    expect(h.logger.calls).toContainEqual({ method: "info", message: expect.any(String), context: { code: "report_dsn_failure_to_envelope_sender.sent", payload: PAYLOAD, bounceSender: BOUNCE_SENDER, sesDeliveryConfirmationMessageId: "0100018def-dsn" } });
   });
 
   describe("resolveInboundExchangeAdapter — the adapter that delivered mail to this alias", () => {
