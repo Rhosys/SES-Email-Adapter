@@ -1,3 +1,9 @@
+<mj-raw>
+  <div itemscope="" itemtype="http://schema.org/Organization">
+    <meta itemprop="name" content="Numaeel">
+    <meta itemprop="logo" content="https://{{domain}}/a/pwa-512x512.png">
+  </div>
+</mj-raw>
 <mj-section background-color="{{theme.footerBg}}" padding="24px 20px">
   <mj-column>
     <mj-divider border-color="{{theme.divider}}" border-width="1px" padding="0 0 20px 0" />

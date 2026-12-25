@@ -10,7 +10,7 @@
     <mj-section padding="32px 20px 0">
       <mj-group>
         <mj-column width="15%" vertical-align="middle">
-          <mj-image width="36px" height="36px" src="https://{{domain}}/favicon.svg" alt="Numaeel" align="left" padding="0" />
+          <mj-image width="36px" height="36px" src="https://{{domain}}/a/pwa-192x192.png" alt="Numaeel" align="left" padding="0" />
         </mj-column>
         <mj-column width="85%" vertical-align="middle">
           <mj-text font-size="13px" color="{{theme.subtext}}" padding="0">

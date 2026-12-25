@@ -15,7 +15,7 @@
     <!-- Logo mark -->
     <mj-section padding="32px 20px 0">
       <mj-column>
-        <mj-image width="36px" height="36px" src="https://{{domain}}/favicon.svg" alt="Numaeel" align="left" />
+        <mj-image width="36px" height="36px" src="https://{{domain}}/a/pwa-192x192.png" alt="Numaeel" align="left" />
       </mj-column>
     </mj-section>
 
