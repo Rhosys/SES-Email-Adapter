@@ -149,7 +149,7 @@ export class ForwardingService implements IForwardingService {
   // ---------------------------------------------------------------------------
 
   private async sendEmailVerificationTarget(accountId: string, target: string, token: string): Promise<Result<void, VerificationError>> {
-    const verifyUrl = `${this.emailService.appBaseUrl}/settings/email-forwarding?tab=forwarding&verifyAddress=${encodeURIComponent(target)}&token=${token}&accountId=${accountId}`
+    const verifyUrl = `${this.emailService.appBaseUrl}/a/settings/email-forwarding?tab=forwarding&verifyAddress=${encodeURIComponent(target)}&token=${token}&accountId=${accountId}`
     const triggerId = `fwdverify-${accountId}-${target}`
     const tags = buildEmailTags({
       accountId,

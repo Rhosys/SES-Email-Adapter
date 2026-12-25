@@ -62,6 +62,19 @@ describe("ForwardingService.sendVerification — permanent SES error", () => {
   });
 });
 
+describe("ForwardingService.sendVerification — the verification link", () => {
+  it("opens the site's settings route under /a/, where the token is verified", async () => {
+    const { renderTemplate } = await import("../../src/email/template-renderer.js");
+    vi.mocked(renderTemplate).mockClear();
+    const emailService = { ...makeEmailService(), appBaseUrl: "https://email.rhosys.cloud", appDomain: "email.rhosys.cloud" } as unknown as EmailService;
+    const service = new ForwardingService(emailService, {} as IForwardingTargetStore, {} as IEmailSignalStore, "mail.test.com", createMockLogger());
+
+    await service.sendVerification("acct-test", makeTarget());
+
+    expect(vi.mocked(renderTemplate).mock.calls[0]![1]["verifyUrl"]).toBe("https://email.rhosys.cloud/a/settings/email-forwarding?tab=forwarding&verifyAddress=user%40example.com&token=tok-abc&accountId=acct-test");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // forward — original email expired from storage
 // ---------------------------------------------------------------------------
