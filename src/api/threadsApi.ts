@@ -124,6 +124,21 @@ export class ThreadsApi {
           return err(c, 400, "Query must be between 3 and 64 characters");
         }
 
+        // The thread content often never names the alias ("meetup@…" for Meetup mail), so an alias
+        // containing the query finds threads the vector search misses.
+        const aliasesResult = await accountDb.listAliases(accountId);
+        if (aliasesResult.isErr()) {
+          logger.error(`Failed to list aliases for search: ${aliasesResult.error.message}`, { code: "api.threads.search_aliases_failed", accountId, q, error: aliasesResult.error });
+          return err(c, 500, "Internal Server Error");
+        }
+        const queryLower = q.toLowerCase();
+        const matchingAliases = aliasesResult.value.map(alias => alias.aliasAddress).filter(address => address.toLowerCase().includes(queryLower));
+        const aliasThreadIdsResult = await threadMatcher.searchByRecipientAddresses(accountId, matchingAliases, 10);
+        if (aliasThreadIdsResult.isErr()) {
+          logger.error(`Alias search failed: ${aliasThreadIdsResult.error.message}`, { code: "api.threads.search_alias_failed", accountId, q, matchingAliases, error: aliasThreadIdsResult.error });
+          return err(c, 503, "Search temporarily unavailable");
+        }
+
         const embeddingResult = await embeddingGenerator.generateForModel(
           q, getPrimaryThreadMatcherRegistry().modelId
         );
@@ -140,17 +155,20 @@ export class ThreadsApi {
           return err(c, 503, "Search temporarily unavailable");
         }
 
-        if (threadIdsResult.value.length === 0) {
+        const threadIds = [...new Set([...aliasThreadIdsResult.value, ...threadIdsResult.value])];
+        if (threadIds.length === 0) {
           return c.json(page("threads", [], undefined), 200);
         }
 
-        const threadsResult = await threadDb.batchGetThreads(accountId, threadIdsResult.value);
+        const threadsResult = await threadDb.batchGetThreads(accountId, threadIds);
         if (threadsResult.isErr()) {
           logger.error(`Failed to hydrate search results: ${threadsResult.error.message}`, { code: "api.threads.search_hydrate_failed", error: threadsResult.error });
           return err(c, 500, "Internal Server Error");
         }
 
-        return c.json(page("threads", threadsResult.value.map(toApiThread), undefined), 200);
+        const rank = new Map(threadIds.map((id, index) => [id, index]));
+        const ranked = [...threadsResult.value].sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
+        return c.json(page("threads", ranked.map(toApiThread), undefined), 200);
       }
       const params: ListThreadsParams = {
         ...(query["workflow"] ? { workflow: query["workflow"] as Workflow } : {}),

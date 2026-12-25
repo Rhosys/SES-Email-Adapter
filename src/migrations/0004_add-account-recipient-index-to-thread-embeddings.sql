@@ -1,0 +1,1 @@
+CREATE INDEX "thread_embeddings_account_recipient_idx" ON "thread_embeddings" USING btree ("account_id","recipient_address");

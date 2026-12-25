@@ -68,6 +68,54 @@ vi.mock("../../src/embedding/cluster-registry.js", () => ({
 
 const rdsMock = mockClient(RDSDataClient);
 
+describe("ThreadMatcher.searchByRecipientAddresses — threads that arrived at one of the account's aliases", () => {
+  let matcher: ThreadMatcher;
+
+  beforeEach(() => {
+    rdsMock.reset();
+    matcher = new ThreadMatcher(createMockLogger());
+  });
+
+  function stubQuery(records: Array<Array<{ stringValue: string }>>) {
+    rdsMock
+      .on(BeginTransactionCommand).resolves({ transactionId: "txn-alias" })
+      .on(ExecuteStatementCommand)
+        .resolvesOnce({})
+        .resolvesOnce({ columnMetadata: [{ name: "thread_id" }], records })
+      .on(CommitTransactionCommand).resolves({});
+  }
+
+  it("filters by account and the exact alias addresses, so the (account_id, recipient_address) index serves it", async () => {
+    stubQuery([]);
+
+    await matcher.searchByRecipientAddresses("acct_1", ["meetup@warrenparad.net", "meetups@warrenparad.net"], 10);
+
+    const execCalls = rdsMock.commandCalls(ExecuteStatementCommand);
+    expect((execCalls[0]!.args[0].input as { sql?: string }).sql).toBe("SET LOCAL app.current_account_id = 'acct_1'");
+    const select = execCalls[1]!.args[0].input as { sql?: string; parameters?: Array<{ value: { stringValue?: string; longValue?: number } }> };
+    expect(select.sql).toMatch(/WHERE account_id = :\d+\s+AND recipient_address IN \(:\d+, :\d+\)/);
+    expect(select.sql).not.toMatch(/LIKE/i);
+    expect(select.parameters?.map(p => p.value.stringValue ?? p.value.longValue)).toEqual(expect.arrayContaining(["acct_1", "meetup@warrenparad.net", "meetups@warrenparad.net", 10]));
+  });
+
+  it("returns each thread once, most recently embedded first", async () => {
+    stubQuery([[{ stringValue: "thr_new" }], [{ stringValue: "thr_old" }]]);
+
+    const result = await matcher.searchByRecipientAddresses("acct_1", ["meetup@warrenparad.net"], 10);
+
+    expect(result._unsafeUnwrap()).toEqual(["thr_new", "thr_old"]);
+    const select = rdsMock.commandCalls(ExecuteStatementCommand)[1]!.args[0].input as { sql?: string };
+    expect(select.sql).toMatch(/GROUP BY thread_id\s+ORDER BY MAX\(updated_at\) DESC\s+LIMIT/);
+  });
+
+  it("queries nothing when no alias matched", async () => {
+    const result = await matcher.searchByRecipientAddresses("acct_1", [], 10);
+
+    expect(result._unsafeUnwrap()).toEqual([]);
+    expect(rdsMock.commandCalls(ExecuteStatementCommand)).toHaveLength(0);
+  });
+});
+
 describe("ThreadMatcher.searchByVector", () => {
   let matcher: ThreadMatcher;
 

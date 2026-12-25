@@ -412,6 +412,30 @@ export class ThreadMatcher implements ThreadMatcherPort, MultiClusterAuroraWrite
     return ok(rowsResult.value.map(r => r.thread_id));
   }
 
+  /** Threads that arrived at any of these alias addresses, most recently embedded first. Exact matches only, so the (account_id, recipient_address) index serves the lookup. */
+  async searchByRecipientAddresses(accountId: string, recipientAddresses: string[], limit: number): Promise<Result<string[], AuroraQueryError>> {
+    if (recipientAddresses.length === 0) return ok([]);
+    const db = getDbForCluster(getPrimaryThreadMatcherRegistry());
+
+    const rowsResult = await withRetry(async () => {
+      return db.transaction(async (tx) => {
+        await tx.execute(sql.raw(`SET LOCAL app.current_account_id = '${accountId.replace(/'/g, "''")}'`));
+        const result = await tx.execute(sql`
+          SELECT thread_id FROM thread_embeddings
+          WHERE account_id = ${accountId}
+            AND recipient_address IN (${sql.join(recipientAddresses.map(address => sql`${address}`), sql`, `)})
+          GROUP BY thread_id
+          ORDER BY MAX(updated_at) DESC
+          LIMIT ${limit}
+        `);
+        return result.rows as Array<{ thread_id: string }>;
+      });
+    }, this.logger, "searchByRecipientAddresses");
+    if (rowsResult.isErr()) return err(rowsResult.error);
+
+    return ok(rowsResult.value.map(r => r.thread_id));
+  }
+
   // ---------------------------------------------------------------------------
   // Embedding existence check — used by healthcheck validation
   // ---------------------------------------------------------------------------

@@ -1316,12 +1316,12 @@ describe("API", () => {
 
   describe("GET /accounts/:accountId/threads?q= (vector search)", () => {
     let embeddingGenerator: { generateForModel: ReturnType<typeof vi.fn> };
-    let threadMatcherMock: { searchByVector: ReturnType<typeof vi.fn> };
+    let threadMatcherMock: { searchByVector: ReturnType<typeof vi.fn>; searchByRecipientAddresses: ReturnType<typeof vi.fn> };
     let searchApp: ReturnType<typeof createApp>;
 
     beforeEach(() => {
       embeddingGenerator = { generateForModel: vi.fn().mockResolvedValue(ok({ modelId: "amazon.titan-embed-text-v2:0", vector: [0.1, 0.2], dimensions: 1024 })) };
-      threadMatcherMock = { searchByVector: vi.fn().mockResolvedValue(ok([])) };
+      threadMatcherMock = { searchByVector: vi.fn().mockResolvedValue(ok([])), searchByRecipientAddresses: vi.fn().mockResolvedValue(ok([])) };
       searchApp = createApp(makeAppDeps({ threadDb: threadDb as unknown as ThreadDatabase, accountDb: accountDb as unknown as AccountDatabase, auditDb: auditDb as unknown as AuditDatabase, auth, access, logger: createMockLogger(), forwardingService, jobDispatcher: { dispatchReindex: vi.fn(), dispatchSegment: vi.fn() } as never, draftSendDispatcher, accountCreationStarter: { start: vi.fn() }, contentCdnBaseUrl: "https://cdn.test", astValidator, billingHandler: new BillingHandler(), emailService: { send: vi.fn().mockResolvedValue(ok({ messageId: "ses-cal-001" })), sendRaw: vi.fn() } as unknown as EmailService, domainIdentityService: { ensure: vi.fn().mockResolvedValue(ok({ repairs: [] })), deregister: vi.fn().mockResolvedValue(ok(undefined)) }, calendarForwarder: { forwardInvite: vi.fn().mockResolvedValue(ok(undefined)), sendReply: vi.fn().mockResolvedValue(ok({ messageId: "stub" })) } as unknown as CalendarForwarder, schedulerClient: { scheduleMessage: vi.fn().mockResolvedValue(ok(undefined)), deleteSchedule: vi.fn().mockResolvedValue(ok(undefined)) } as never, embeddingGenerator: embeddingGenerator as never, threadMatcher: threadMatcherMock as never }));
     });
 
@@ -1362,6 +1362,38 @@ describe("API", () => {
       const body = await res.json() as { threads: unknown[]; pagination: { cursor: null } };
       expect(body.threads).toEqual([]);
       expect(body.pagination).toEqual({ cursor: null });
+    });
+
+    it("lists threads at an alias containing the query first, then the vector matches, each thread once", async () => {
+      vi.mocked(accountDb.listAliases).mockResolvedValueOnce(ok([
+        makeAlias({ aliasAddress: "meetup@warrenparad.net", aliasName: "meetup" }),
+        makeAlias({ aliasAddress: "Meetups@other.example", aliasName: "Meetups" }),
+        makeAlias({ aliasAddress: "bank@warrenparad.net", aliasName: "bank" }),
+      ]));
+      threadMatcherMock.searchByRecipientAddresses.mockResolvedValueOnce(ok(["arc-alias", "arc-both"]));
+      threadMatcherMock.searchByVector.mockResolvedValueOnce(ok(["arc-both", "arc-vector"]));
+      vi.mocked(threadDb.batchGetThreads).mockResolvedValueOnce(ok([makeThread({ id: "arc-vector" }), makeThread({ id: "arc-alias" }), makeThread({ id: "arc-both" })]));
+
+      const res = await req(searchApp, "GET", `${A}/threads?q=MeetUp`);
+
+      expect(res.status).toBe(200);
+      expect(threadMatcherMock.searchByRecipientAddresses).toHaveBeenCalledWith(TEST_ACCOUNT_ID, ["meetup@warrenparad.net", "Meetups@other.example"], 10);
+      expect(threadDb.batchGetThreads).toHaveBeenCalledWith(TEST_ACCOUNT_ID, ["arc-alias", "arc-both", "arc-vector"]);
+      const body = await res.json() as { threads: Array<{ threadId: string }> };
+      expect(body.threads.map(t => t.threadId)).toEqual(["arc-alias", "arc-both", "arc-vector"]);
+    });
+
+    it("returns 500 when the account's aliases cannot be read", async () => {
+      vi.mocked(accountDb.listAliases).mockResolvedValueOnce(err({ kind: "db_error", message: "dynamo error", cause: new Error("dynamo error") }));
+      const res = await req(searchApp, "GET", `${A}/threads?q=meetup`);
+      expect(res.status).toBe(500);
+    });
+
+    it("returns 503 when the alias search fails", async () => {
+      vi.mocked(accountDb.listAliases).mockResolvedValueOnce(ok([makeAlias({ aliasAddress: "meetup@warrenparad.net", aliasName: "meetup" })]));
+      threadMatcherMock.searchByRecipientAddresses.mockResolvedValueOnce(err({ kind: "aurora_error", type: "unrecognized", operation: "searchByRecipientAddresses", message: "conn reset", cause: new Error("conn reset") }));
+      const res = await req(searchApp, "GET", `${A}/threads?q=meetup`);
+      expect(res.status).toBe(503);
     });
 
     it("returns 200 with hydrated results", async () => {

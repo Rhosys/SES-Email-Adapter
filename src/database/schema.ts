@@ -20,4 +20,5 @@ export const threadEmbeddings = pgTable("thread_embeddings", {
 }, (table) => [
   primaryKey({ columns: [table.signalId, table.threadId, table.accountId, table.recipientAddress] }),
   index("thread_embeddings_hnsw_idx").using("hnsw", table.embedding.op("vector_cosine_ops")),
+  index("thread_embeddings_account_recipient_idx").on(table.accountId, table.recipientAddress),
 ]);
