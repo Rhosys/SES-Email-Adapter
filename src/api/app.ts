@@ -143,13 +143,14 @@ export function createApp({ threadDb, resourceDb, accountDb, exchangesDb, auditD
     403: { content: { "application/json": { schema: ErrorResponse } }, description: "Forbidden" },
     404: { content: { "application/json": { schema: ErrorResponse } }, description: "Not found" },
     409: { content: { "application/json": { schema: ErrorResponse } }, description: "Conflict" },
+    412: { content: { "application/json": { schema: ErrorResponse } }, description: "Precondition failed" },
     422: { content: { "application/json": { schema: ErrorResponse } }, description: "Unprocessable entity" },
     500: { content: { "application/json": { schema: ErrorResponse } }, description: "Internal server error" },
     501: { content: { "application/json": { schema: ErrorResponse } }, description: "Not implemented" },
     503: { content: { "application/json": { schema: ErrorResponse } }, description: "Service unavailable" },
   } as const;
 
-  type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 422 | 500 | 501 | 503;
+  type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 412 | 422 | 500 | 501 | 503;
   type ErrorCodeLiteral = z.infer<typeof ErrorCode>;
   type ErrorBody = { title: string; errorCode?: ErrorCodeLiteral; details?: unknown };
 

@@ -245,16 +245,42 @@ describe("PATCH /accounts/:accountId/threads/:id — followupAt handling", () =>
   // followupAt alone (no status change) → schedule created, arc unchanged
   // -------------------------------------------------------------------------
 
-  it("archiving ignores If-Unmodified-Since: a thread with a signal newer than the header is still archived", async () => {
-    const arc = makeThread({ status: "active", lastSignalAt: "2024-06-01T12:00:00Z" });
-    threadDb.getThread.mockResolvedValue(ok(arc));
-    const res = await app.fetch(new Request(`http://localhost${A}/threads/${ARC_ID}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer valid-token", "If-Unmodified-Since": "2024-06-01T11:00:00Z" },
-      body: JSON.stringify({ status: "archived" }),
-    }));
+  const patchWithPrecondition = (ifUnmodifiedSince: string, body: unknown) => app.fetch(new Request(`http://localhost${A}/threads/${ARC_ID}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer valid-token", "If-Unmodified-Since": ifUnmodifiedSince },
+    body: JSON.stringify(body),
+  }));
+
+  it("If-Unmodified-Since older than the thread's last signal: 412 and nothing is written, so the user can see the new signal first", async () => {
+    threadDb.getThread.mockResolvedValue(ok(makeThread({ status: "active", lastSignalAt: "2024-06-01T12:00:00Z" })));
+
+    const res = await patchWithPrecondition("2024-06-01T11:00:00Z", { status: "archived" });
+
+    expect(res.status).toBe(412);
+    expect(await res.json()).toMatchObject({ errorCode: "THREAD_HAS_NEWER_SIGNALS" });
+    expect(threadDb.updateThread).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "equal to", since: "2024-06-01T12:00:00Z" },
+    { label: "later than", since: "2024-06-01T12:00:01Z" },
+    { label: "the same instant in another offset as", since: "2024-06-01T14:00:00+02:00" },
+  ])("If-Unmodified-Since $label the last signal: the archive goes ahead", async ({ since }) => {
+    threadDb.getThread.mockResolvedValue(ok(makeThread({ status: "active", lastSignalAt: "2024-06-01T12:00:00Z" })));
+
+    const res = await patchWithPrecondition(since, { status: "archived" });
+
     expect(res.status).toBe(200);
-    expect(threadDb.updateThread).toHaveBeenCalledWith(TEST_ACCOUNT_ID, ARC_ID, "archived", arc.lastSignalAt, {});
+    expect(threadDb.updateThread).toHaveBeenCalledWith(TEST_ACCOUNT_ID, ARC_ID, "archived", "2024-06-01T12:00:00Z", {});
+  });
+
+  it("If-Unmodified-Since that is not an ISO 8601 timestamp: 400", async () => {
+    threadDb.getThread.mockResolvedValue(ok(makeThread({ status: "active" })));
+
+    const res = await patchWithPrecondition("Sat, 01 Jun 2024 11:00:00 GMT", { status: "archived" });
+
+    expect(res.status).toBe(400);
+    expect(threadDb.updateThread).not.toHaveBeenCalled();
   });
 
   it("followupAt alone → thread archived (snooze implies leaving the active list) and schedule created", async () => {

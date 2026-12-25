@@ -229,6 +229,16 @@ export class ThreadsApi {
       }
       const thread = threadResult.value;
       if (!thread) return err(c, 404, "Thread not found", "THREAD_NOT_FOUND");
+      // The client sends the last signal time it showed the user, so a change made without seeing a
+      // newer signal (archiving a thread that just got a reply) is refused rather than applied.
+      const ifUnmodifiedSince = c.req.header("If-Unmodified-Since");
+      if (ifUnmodifiedSince !== undefined) {
+        const shownUntil = DateTime.fromISO(ifUnmodifiedSince);
+        if (!shownUntil.isValid) return err(c, 400, "If-Unmodified-Since must be an ISO 8601 timestamp");
+        if (DateTime.fromISO(thread.lastSignalAt) > shownUntil) {
+          return err(c, 412, "The thread has signals newer than If-Unmodified-Since", "THREAD_HAS_NEWER_SIGNALS", { lastSignalAt: thread.lastSignalAt });
+        }
+      }
       const body = await zParse(UpdateThreadRequest, c.req.raw);
 
       if (body.status === "report_violation") {
