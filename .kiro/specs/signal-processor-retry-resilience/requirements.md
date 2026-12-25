@@ -46,6 +46,8 @@ Refactor the signal processor's retry and resilience model from a binary dedup-o
 
 ### Requirement 3: Aurora failure forces retry
 
+> **Superseded (Dec 2026), along with Requirement 2.1–2.2:** an Aurora upsert failure no longer fails the record or holds back side-effects. Each failing cluster is logged (infrastructure faults as WARN with `levelThreshold: 1`, anything a developer must fix as ERROR), and the email is delivered without that cluster's embedding. The vectors stay on the signal in DynamoDB for a reindex.
+
 **User Story:** As the system, I want Aurora upsert failures on any cluster to force a retry via batchItemFailure, so that embeddings are eventually consistent across all clusters.
 
 #### Acceptance Criteria

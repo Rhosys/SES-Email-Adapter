@@ -429,18 +429,13 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
       vi.mocked(auroraWriter.upsertEmbedding).mockResolvedValue(err(dbError(new Error("Aurora cluster timeout"))));
     });
 
-    it("returns batchItemFailure and does not dispatch side-effects", async () => {
+    it("still succeeds and dispatches side-effects; the embedding is left for a reindex", async () => {
       const message = makeMessage({});
 
       const result = await processor.processInbound(message, 2);
 
-      // Record returned as failure
-      expect(result.isErr()).toBe(true);
-
-      // Side-effect dispatch was NOT called (Aurora failed)
-      expect(sqsDispatcher.sendMessage).not.toHaveBeenCalled();
-
-      // S3 retention still ran (fire-and-forget, before Aurora)
+      expect(result.isOk()).toBe(true);
+      expect(sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -679,35 +679,14 @@ describe("processInbound — dedup and retry-resume", () => {
     expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
   });
 
-  it("on redelivery, fails and does not dispatch when the Aurora upsert fails", async () => {
+  it("on redelivery, still dispatches when the Aurora upsert fails", async () => {
     const h = makeHarness();
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
     h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
     h.auroraWriter.upsertEmbedding.mockResolvedValue(err(auroraError("service_unavailable", new Error("aurora down"), "upsertEmbedding")));
     const result = await run(h, makeMessage(), 2);
-    expect(result.isErr()).toBe(true);
+    expect(result.isOk()).toBe(true);
     expect(logCodes(h, "warn")).toContain("processor.aurora_upsert_failed");
-    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
-  });
-
-  it("re-runs the Aurora upsert on redelivery after a failed first delivery, then dispatches", async () => {
-    const h = makeHarness();
-    h.auroraWriter.upsertEmbedding.mockResolvedValueOnce(err(auroraError("service_unavailable", new Error("aurora down"), "upsertEmbedding")));
-    const first = await run(h);
-    expect(first.isErr()).toBe(true);
-    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
-
-    const savedEmail = onlySavedEmailSignal(h);
-    const savedThread = h.threadDb.createThread.mock.calls[0]![0];
-    h.threadDb.getSignalByMessageId.mockResolvedValue(ok(savedEmail));
-    h.threadDb.getThread.mockResolvedValue(ok(savedThread));
-    h.auroraWriter.upsertEmbedding.mockClear();
-
-    const retry = await run(h, makeMessage(), 2);
-
-    expect(retry.isOk()).toBe(true);
-    expect(h.auroraWriter.upsertEmbedding).toHaveBeenCalledTimes(1);
-    expect(h.auroraWriter.upsertEmbedding).toHaveBeenCalledWith(expect.objectContaining({ signalId: savedEmail.id, threadId: savedThread.id }));
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -2560,13 +2539,21 @@ describe("processInbound — active post-save steps", () => {
       { label: `an Aurora fault a developer must fix (${type})`, error: auroraError(type, new Error("aurora fault"), "upsertEmbedding"), code: "processor.aurora_upsert_failed", level: "error" as const })),
     { label: "a schema mismatch", error: auroraSchemaMismatchError(new Error('column "signal_id" does not exist'), "upsertEmbedding"), code: "processor.aurora_upsert_schema_mismatch", level: "error" as const },
     { label: "a cluster missing from the registry", error: dbError('Cluster "cluster-x" not found in CLUSTER_REGISTRY'), code: "processor.aurora_upsert_failed", level: "error" as const },
-  ])("fails without dispatching when the Aurora upsert hits $label, logging at $level", async ({ error, code, level }) => {
+  ])("still processes and dispatches the email when the Aurora upsert hits $label, logging at $level", async ({ error, code, level }) => {
     const h = makeHarness();
     h.auroraWriter.upsertEmbedding.mockResolvedValue(err(error));
     const result = await run(h);
-    expect(result.isErr()).toBe(true);
+    expect(result.isOk()).toBe(true);
     expect(logCodes(h, level)).toContain(code);
-    expect(h.sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+    expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["statement_timeout", "table_locked", "throttled", "service_unavailable", "connection_lost", "cluster_resuming"] as const)("an Aurora infrastructure fault (%s) leaves the signal without an embedding: a WARN on the first occurrence", async (type) => {
+    const h = makeHarness();
+    h.auroraWriter.upsertEmbedding.mockResolvedValue(err(auroraError(type, new Error("aurora fault"), "upsertEmbedding")));
+    await run(h);
+    const warn = h.logger.calls.find(c => c.method === "warn" && c.context?.["code"] === "processor.aurora_upsert_failed");
+    expect(warn?.context).toMatchObject({ levelThreshold: 1 });
   });
 
   it("dispatches the side-effect payload with the saved signal and thread", async () => {

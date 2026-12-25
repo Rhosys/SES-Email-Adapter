@@ -299,16 +299,15 @@ describe("Feature: signal-processor-retry-resilience, Property 4: Arc saved befo
 
 
 // ---------------------------------------------------------------------------
-// Property 6: Aurora failure returns batchItemFailure with appropriate log level
+// Property 6: Aurora failure is logged per cluster and the email is still delivered
 // **Validates: Requirements 3.1, 3.2**
 // ---------------------------------------------------------------------------
 
 /**
- * For any Aurora upsert failure, the processor SHALL return the record as a
- * batchItemFailure. The log level SHALL be WARN for every failing cluster (the retry is the
- * remedy). Each log entry SHALL include the cluster identifier and error message.
+ * For any Aurora upsert infrastructure fault, the processor logs a WARN with the cluster
+ * identifier and error message, and still delivers the email.
  */
-describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure returns batchItemFailure with appropriate log level", () => {
+describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure is logged per cluster and the email is still delivered", () => {
   let mockLogger: MockLogger;
   beforeEach(() => { mockLogger = createMockLogger(); });
   afterEach(() => { vi.restoreAllMocks(); });
@@ -424,7 +423,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     { label: "both clusters fail (total Aurora outage)", vectorA: [0.1, -0.9, 0.5], vectorB: [0.2, 0.8, -0.4], messageId: "msg-both-fail" },
   ];
 
-  it.each(PRIMARY_FAILURE_CASES)("primary cluster failure logs at WARN level with cluster ID and error message, and returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
+  it.each(PRIMARY_FAILURE_CASES)("primary cluster failure logs at WARN level with cluster ID and error message, and the email is still delivered ($label)", async ({ vectorA, vectorB, messageId }) => {
     mockLogger.calls.length = 0;
 
     const embeddingGenerator: EmbeddingGenerator = {
@@ -471,7 +470,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
 
     const result = await processor.processInbound(makeMessage(messageId), 1);
 
-    expect(result.isErr()).toBe(true);
+    expect(result.isOk()).toBe(true);
 
     const errorLogs = mockLogger.calls.filter((c) => c.method === "warn");
     const auroraErrorLog = errorLogs.find((c) => c.context?.registryId === "cluster-a");
@@ -481,7 +480,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     expect(String((auroraErrorLog!.context!.error as { cause: unknown }).cause)).toContain("Connection timeout on primary");
   });
 
-  it.each(SECONDARY_FAILURE_CASES)("non-primary cluster failure logs at WARN level with cluster ID and error message, and returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
+  it.each(SECONDARY_FAILURE_CASES)("non-primary cluster failure logs at WARN level with cluster ID and error message, and the email is still delivered ($label)", async ({ vectorA, vectorB, messageId }) => {
     mockLogger.calls.length = 0;
 
     const embeddingGenerator: EmbeddingGenerator = {
@@ -528,7 +527,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
 
     const result = await processor.processInbound(makeMessage(messageId), 1);
 
-    expect(result.isErr()).toBe(true);
+    expect(result.isOk()).toBe(true);
 
     // All Aurora failures now log at WARN level uniformly (no primary/non-primary distinction)
     const errorLogs = mockLogger.calls.filter((c) => c.method === "warn");
@@ -539,7 +538,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
     expect(String((auroraErrorLog!.context!.error as { cause: unknown }).cause)).toContain("Throttled on secondary");
   });
 
-  it.each(BOTH_FAIL_CASES)("both clusters failing logs WARN for all failures, returns batchItemFailure ($label)", async ({ vectorA, vectorB, messageId }) => {
+  it.each(BOTH_FAIL_CASES)("both clusters failing logs WARN for all failures, and the email is still delivered ($label)", async ({ vectorA, vectorB, messageId }) => {
     mockLogger.calls.length = 0;
 
     const embeddingGenerator: EmbeddingGenerator = {
@@ -585,7 +584,7 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
 
     const result = await processor.processInbound(makeMessage(messageId), 1);
 
-    expect(result.isErr()).toBe(true);
+    expect(result.isOk()).toBe(true);
 
     // All Aurora failures now log at WARN level uniformly
     const errorLogs = mockLogger.calls.filter((c) => c.method === "warn");
@@ -604,11 +603,10 @@ describe("Feature: signal-processor-retry-resilience, Property 6: Aurora failure
 // ---------------------------------------------------------------------------
 
 /**
- * For any signal with side-effects indicated by its outcome, the side-effect SQS
- * message SHALL be dispatched only after all active Aurora cluster upserts succeed.
- * If any Aurora upsert fails, no side-effect message SHALL be dispatched for that record.
+ * The side-effect SQS message is dispatched after the Aurora upserts whether or not they succeed:
+ * the embedding only serves thread matching and search, so it never holds back delivery.
  */
-describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects dispatch iff all Aurora upserts succeed", () => {
+describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects dispatch regardless of the Aurora upserts", () => {
   let mockLogger: MockLogger;
   beforeEach(() => { mockLogger = createMockLogger(); });
   afterEach(() => { vi.restoreAllMocks(); });
@@ -759,7 +757,7 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
     expect(payload.thread).toBeDefined();
   });
 
-  it("when any Aurora upsert fails, sqsDispatcher.sendMessage is NOT called and record is a batchItemFailure", async () => {
+  it("when an Aurora upsert fails, the side-effects are still dispatched and the record succeeds", async () => {
     const vector = [0.1, -0.9, 0.5];
     const embeddingGenerator: EmbeddingGenerator = {
       generateForModel: vi.fn().mockResolvedValue(
@@ -797,8 +795,8 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
 
     const result = await processor.processInbound(makeMessage("msg-dispatch-aurora-fail"), 1);
 
-    expect(sqsDispatcher.sendMessage).not.toHaveBeenCalled();
-    expect(result.isErr()).toBe(true);
+    expect(sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
+    expect(result.isOk()).toBe(true);
   });
 
   it("when sqsDispatcher is undefined (backward compat), returns ok without dispatching", async () => {
@@ -896,8 +894,7 @@ describe("Feature: signal-processor-retry-resilience, Property 5: Side-effects d
 /**
  * For any signal where the primary cluster upsert succeeds but a non-primary
  * cluster upsert fails, the primary cluster's write SHALL NOT be rolled back.
- * The record SHALL be returned as a batchItemFailure so that the retry re-runs
- * all upserts (idempotent) until all clusters succeed.
+ * The record succeeds; the failed cluster is left without the embedding until a reindex.
  */
 describe("Feature: signal-processor-retry-resilience, Property 7: Partial Aurora success preserves primary write", () => {
   let mockLogger: MockLogger;
@@ -1001,7 +998,7 @@ describe("Feature: signal-processor-retry-resilience, Property 7: Partial Aurora
     { label: "non-primary fails with connection timeout", vector: [0.1, -0.9, 0.5], messageId: "msg-partial-timeout" },
   ];
 
-  it.each(PARTIAL_SUCCESS_CASES)("primary cluster write is preserved when non-primary cluster fails, record returned as batchItemFailure, no side-effects dispatched ($label)", async ({ vector, messageId }) => {
+  it.each(PARTIAL_SUCCESS_CASES)("primary cluster write is preserved when non-primary cluster fails, and the record succeeds with its side-effects dispatched ($label)", async ({ vector, messageId }) => {
     const completedUpserts: string[] = [];
 
     const threadDb = makeThreadDbMock();
@@ -1057,10 +1054,8 @@ describe("Feature: signal-processor-retry-resilience, Property 7: Partial Aurora
     // 1. Primary cluster's upsert was called and completed (not rolled back)
     expect(completedUpserts).toContain("cluster-a");
 
-    // 2. Record IS returned as a batchItemFailure (because non-primary failed)
-    expect(result.isErr()).toBe(true);
-
-    // 3. No side-effects are dispatched (Aurora failure gates side-effect dispatch)
-    expect(sqsDispatcher.sendMessage).not.toHaveBeenCalled();
+    // 2. The record succeeds and its side-effects are dispatched; the failed cluster has no embedding
+    expect(result.isOk()).toBe(true);
+    expect(sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 });

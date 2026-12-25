@@ -281,6 +281,8 @@ The side-effect handler calls `deriveOutcome(payload.signal.matchedRules)` to de
 
 **Validates: Requirements 2.3, 2.4**
 
+> **Properties 5–7 superseded (Dec 2026):** side-effects dispatch whether or not the Aurora upserts succeed, and an upsert failure no longer returns a batchItemFailure. See Requirement 3's note.
+
 ### Property 5: Side-effects dispatch if and only if all Aurora upserts succeed
 
 *For any* signal with side-effects indicated by its outcome, the side-effect SQS message SHALL be dispatched only after all active Aurora cluster upserts succeed. If any Aurora upsert fails, no side-effect message SHALL be dispatched for that record.
@@ -317,7 +319,7 @@ The side-effect handler calls `deriveOutcome(payload.signal.matchedRules)` to de
 |---|---|---|
 | DDB read (signal/arc) on retry | Return batchItemFailure | Yes (SQS redelivery) |
 | DDB save (signal or arc) on first attempt | Return batchItemFailure | Yes |
-| Aurora upsert (any cluster) | Log ERROR/WARN, return batchItemFailure | Yes |
+| Aurora upsert (any cluster) | Log WARN (`levelThreshold: 1`) or ERROR, deliver without that embedding | No (superseded Dec 2026) |
 | Side-effect SQS dispatch failure | Log error, return batchItemFailure (Aurora succeeded but side-effects won't fire without dispatch) | Yes |
 | Side-effect execution failure (forward, notify, pong, auto-reply) | Log error, continue with remaining side-effects | No |
 | S3 retention failure | Log warn, continue | No |
