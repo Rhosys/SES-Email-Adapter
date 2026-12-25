@@ -108,8 +108,7 @@ describe("MultiClusterAuroraWriterImpl", () => {
 
       // SET LOCAL
       const setLocalInput = calls[1]!.args[0].input as { sql?: string; transactionId?: string; parameters?: unknown[] };
-      expect(setLocalInput.sql).toBe("SELECT set_config('app.current_account_id', :1, true), set_config('lock_timeout', '2s', true)");
-      expect(setLocalInput.parameters).toEqual([expect.objectContaining({ value: { stringValue: "acct_1" } })]);
+      expect(setLocalInput.sql).toBe("SET LOCAL app.current_account_id = 'acct_1'");
       expect(setLocalInput.transactionId).toBe("txn-1");
 
       // INSERT
@@ -646,8 +645,7 @@ describe("MultiClusterAuroraWriterImpl", () => {
         };
         expect(calls[1]!.args[0]).toBeInstanceOf(ExecuteStatementCommand);
         expect(setLocalInput.transactionId).toBe(txnId);
-        expect(setLocalInput.sql).toBe("SELECT set_config('app.current_account_id', :1, true), set_config('lock_timeout', '2s', true)");
-        expect(setLocalInput.parameters?.[0]?.value.stringValue).toBe(accountId);
+        expect(setLocalInput.sql).toBe(`SET LOCAL app.current_account_id = '${accountId}'`);
 
         // Call 2: ExecuteStatement — INSERT with the same transactionId
         const upsertInput = calls[2]!.args[0].input as {

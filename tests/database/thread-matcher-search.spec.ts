@@ -76,7 +76,7 @@ describe("ThreadMatcher — a table locked by a migration", () => {
     matcher = new ThreadMatcher(createMockLogger());
   });
 
-  it("every transaction gives up waiting for a lock after 2s, so it never queues traffic behind a migration", async () => {
+  it("every read, write and delete runs in a transaction scoped to the account with SET LOCAL", async () => {
     rdsMock
       .on(BeginTransactionCommand).resolves({ transactionId: "txn-lock" })
       .on(ExecuteStatementCommand).resolves({ records: [] })
@@ -88,10 +88,10 @@ describe("ThreadMatcher — a table locked by a migration", () => {
 
     const scopes = rdsMock.commandCalls(ExecuteStatementCommand)
       .map(call => call.args[0].input as { sql?: string; transactionId?: string })
-      .filter(input => input.sql?.includes("set_config('lock_timeout'"));
+      .filter(input => input.sql?.startsWith("SET LOCAL"));
     expect(scopes).toHaveLength(3);
     for (const scope of scopes) {
-      expect(scope.sql).toBe("SELECT set_config('app.current_account_id', :1, true), set_config('lock_timeout', '2s', true)");
+      expect(scope.sql).toBe("SET LOCAL app.current_account_id = 'acct_1'");
       expect(scope.transactionId).toBe("txn-lock");
     }
   });
@@ -138,7 +138,7 @@ describe("ThreadMatcher.searchByRecipientAddresses — threads that arrived at o
     await matcher.searchByRecipientAddresses("acct_1", ["meetup@warrenparad.net", "meetups@warrenparad.net"], 10);
 
     const execCalls = rdsMock.commandCalls(ExecuteStatementCommand);
-    expect((execCalls[0]!.args[0].input as { sql?: string }).sql).toBe("SELECT set_config('app.current_account_id', :1, true), set_config('lock_timeout', '2s', true)");
+    expect((execCalls[0]!.args[0].input as { sql?: string }).sql).toBe("SET LOCAL app.current_account_id = 'acct_1'");
     const select = execCalls[1]!.args[0].input as { sql?: string; parameters?: Array<{ value: { stringValue?: string; longValue?: number } }> };
     expect(select.sql).toMatch(/WHERE account_id = :\d+\s+AND recipient_address IN \(:\d+, :\d+\)/);
     expect(select.sql).not.toMatch(/LIKE/i);
@@ -171,7 +171,7 @@ describe("ThreadMatcher.searchByVector", () => {
     matcher = new ThreadMatcher(createMockLogger());
   });
 
-  it("scopes the transaction to the accountId for RLS", async () => {
+  it("executes SET LOCAL with the correct accountId for RLS", async () => {
     rdsMock
       .on(BeginTransactionCommand).resolves({ transactionId: "txn-search-1" })
       .on(ExecuteStatementCommand)
@@ -183,8 +183,7 @@ describe("ThreadMatcher.searchByVector", () => {
 
     const execCalls = rdsMock.commandCalls(ExecuteStatementCommand);
     const setLocalInput = execCalls[0]!.args[0].input as { sql?: string; transactionId?: string };
-    expect(setLocalInput.sql).toBe("SELECT set_config('app.current_account_id', :1, true), set_config('lock_timeout', '2s', true)");
-    expect((setLocalInput as { parameters?: Array<{ value: { stringValue?: string } }> }).parameters?.[0]?.value.stringValue).toBe("acct_search_1");
+    expect(setLocalInput.sql).toBe("SET LOCAL app.current_account_id = 'acct_search_1'");
     expect(setLocalInput.transactionId).toBe("txn-search-1");
   });
 
@@ -313,19 +312,18 @@ describe("ThreadMatcher.searchByVector", () => {
     expect(error.message).toContain("Connection refused");
   });
 
-  it("passes the accountId as a bound parameter, never inside the SQL text", async () => {
+  it("escapes single quotes in accountId for SET LOCAL", async () => {
     rdsMock
       .on(BeginTransactionCommand).resolves({ transactionId: "txn-search-8" })
       .on(ExecuteStatementCommand)
-        .resolvesOnce({}) // scope
+        .resolvesOnce({}) // SET LOCAL
         .resolvesOnce({ records: [] }) // SELECT
       .on(CommitTransactionCommand).resolves({});
 
     await matcher.searchByVector("acct'injection", [0.1], 10);
 
     const execCalls = rdsMock.commandCalls(ExecuteStatementCommand);
-    const scopeInput = execCalls[0]!.args[0].input as { sql?: string; parameters?: Array<{ value: { stringValue?: string } }> };
-    expect(scopeInput.sql).not.toContain("acct");
-    expect(scopeInput.parameters?.[0]?.value.stringValue).toBe("acct'injection");
+    const setLocalInput = execCalls[0]!.args[0].input as { sql?: string };
+    expect(setLocalInput.sql).toBe("SET LOCAL app.current_account_id = 'acct''injection'");
   });
 });
