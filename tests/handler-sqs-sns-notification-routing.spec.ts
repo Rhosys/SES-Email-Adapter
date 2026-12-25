@@ -165,6 +165,11 @@ vi.mock("../src/database/thread-matcher.js", () => ({
   createSearchDatabase: () => ({ upsertEmbedding: vi.fn().mockResolvedValue({ isOk: () => true, value: undefined }) }),
 }));
 
+const mockRunExperiment = vi.fn().mockResolvedValue(undefined);
+vi.mock("../src/database/aurora-transaction-scope-experiment.js", () => ({
+  AuroraTransactionScopeExperiment: vi.fn().mockImplementation(() => ({ runAndReport: mockRunExperiment })),
+}));
+
 vi.mock("../src/jobs/reindex/reindex-worker.js", () => ({
   ReindexWorker: vi.fn().mockImplementation(() => ({})),
 }));
@@ -284,6 +289,25 @@ describe("Handler: SQS/SNS envelope routing", () => {
     expect(mockProcessRecord).toHaveBeenCalledTimes(1);
     expect(mockProcessNotification).not.toHaveBeenCalled();
     expect(result).toEqual({ batchItemFailures: [] });
+  });
+
+  it("every inbound email runs the Aurora transaction-scope experiment once, after it is processed", async () => {
+    const event = makeSqsEvent({
+      notificationType: "Received",
+      mail: { messageId: "ses-msg-exp", timestamp: "2026-07-11T00:00:00Z", destination: ["dest@example.com"] },
+      receipt: { recipients: ["dest@example.com"], dkimVerdict: { status: "PASS" }, dmarcVerdict: { status: "PASS" }, action: { objectKey: "inbound/ses-msg-exp" } },
+    });
+
+    await handler(event, dummyContext);
+
+    expect(mockRunExperiment).toHaveBeenCalledTimes(1);
+    expect(mockRunExperiment).toHaveBeenCalledWith({ sqsMessageId: "msg-1", receiveCount: 1, inbound: expect.objectContaining({ compositeMailMessageId: "ses-ses-msg-exp" }) });
+    expect(mockRunExperiment.mock.invocationCallOrder[0]).toBeGreaterThan(mockProcessRecord.mock.invocationCallOrder[0]!);
+  });
+
+  it("an SES feedback notification does not run the experiment", async () => {
+    await handler(makeSqsEvent(sesDeliveryEvent()), dummyContext);
+    expect(mockRunExperiment).not.toHaveBeenCalled();
   });
 
   it("routes on receipt.recipients (envelope) not mail.destination (headers) — picks the matched address even when headers list a different To", async () => {

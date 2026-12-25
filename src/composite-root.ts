@@ -38,6 +38,7 @@ import { createApp } from "./api/app.js";
 import { EmailContentStore, ContentStore } from "./content-store.js";
 import { BedrockEmbeddingGenerator } from "./embedding/embedding-generator.js";
 import { createSearchDatabase } from "./database/thread-matcher.js";
+import { AuroraTransactionScopeExperiment } from "./database/aurora-transaction-scope-experiment.js";
 import { ReindexWorker } from "./jobs/reindex/reindex-worker.js";
 import { AuthWorkflowHandler } from "./workflow/auth-handler.js";
 import { HandlerRegistry } from "./workflow/registry.js";
@@ -109,6 +110,7 @@ export class CompositeRoot {
   public readonly emxDispatchWorker: EmxDispatchWorker;
   public readonly emxIdleWorker: EmxIdleWorker;
   public readonly reportDSNFailureToEnvelopeSenderWorker: ReportDSNFailureToEnvelopeSenderWorker;
+  public readonly auroraTransactionScopeExperiment: AuroraTransactionScopeExperiment;
   public readonly app: ReturnType<typeof createApp>;
   public readonly wsDeliverer: WsDeliverer;
 
@@ -507,6 +509,7 @@ export class CompositeRoot {
     this.emxDispatchWorker = emxDispatchWorker;
     this.emxIdleWorker = emxIdleWorker;
     this.reportDSNFailureToEnvelopeSenderWorker = reportDSNFailureToEnvelopeSenderWorker;
+    this.auroraTransactionScopeExperiment = new AuroraTransactionScopeExperiment(logger);
     this.app = app;
     this.wsDeliverer = wsDeliverer;
   }

@@ -233,7 +233,7 @@ function sleep(ms: number): Promise<void> {
 
 const dbCache = new Map<string, AwsDataApiPgDatabase>();
 
-function getDbForCluster(cluster: ClusterRegistryEntry): AwsDataApiPgDatabase {
+export function getDbForCluster(cluster: ClusterRegistryEntry): AwsDataApiPgDatabase {
   let db = dbCache.get(cluster.registryId);
   if (!db) {
     const client = new RDSDataClient({});
