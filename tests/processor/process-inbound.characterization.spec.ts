@@ -2954,10 +2954,11 @@ describe("processSideEffect — calendar forward", () => {
 // ---------------------------------------------------------------------------
 // Which pipeline steps run, for every way an email enters processInbound. Only the processor's own
 // collaborators (databases, the sanitizer and classifier clients, the embedding generator, Aurora,
-// SQS) are mocked, so this pins the pipeline's routing whatever changes inside it.
+// SQS) are mocked, so this pins the pipeline's routing whatever changes inside it. Stats and the DSN
+// failure report are deliberately not listed: whether a rerun repeats them does not matter.
 // ---------------------------------------------------------------------------
 
-const PIPELINE_STEPS = ["duplicateLookup", "sanitizer", "classifier", "embedding", "similaritySearch", "rules", "threadSave", "emailSave", "stats", "auroraUpsert", "sideEffectDispatch"] as const;
+const PIPELINE_STEPS = ["duplicateLookup", "sanitizer", "classifier", "embedding", "similaritySearch", "rules", "threadSave", "emailSave", "auroraUpsert", "sideEffectDispatch"] as const;
 type PipelineStep = (typeof PIPELINE_STEPS)[number];
 
 function stepsThatRan(h: Harness): PipelineStep[] {
@@ -2970,7 +2971,6 @@ function stepsThatRan(h: Harness): PipelineStep[] {
     rules: h.accountDb.listEnabledRules.mock.calls.length > 0,
     threadSave: h.threadDb.createThread.mock.calls.length + h.threadDb.updateThread.mock.calls.length > 0,
     emailSave: savedEmailSignals(h).length > 0,
-    stats: h.accountDb.incrementStatMetric.mock.calls.length > 0,
     auroraUpsert: h.auroraWriter.upsertEmbedding.mock.calls.length > 0,
     sideEffectDispatch: vi.mocked(h.sqsDispatcher.sendMessage).mock.calls.length > 0,
   };
@@ -3003,7 +3003,7 @@ describe("processInbound — the steps each way into the pipeline runs", () => {
         h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
       },
       receiveCount: 2,
-      steps: ["duplicateLookup", "stats", "auroraUpsert", "sideEffectDispatch"],
+      steps: ["duplicateLookup", "auroraUpsert", "sideEffectDispatch"],
     },
     { scenario: "a full reprocess (force)", opts: () => ({ force: true, forceSignalId: "sgn-saved" }), steps: allStepsExcept("duplicateLookup") },
     {
@@ -3029,6 +3029,22 @@ describe("processInbound — the steps each way into the pipeline runs", () => {
 
     expect(result.isOk()).toBe(true);
     expect(stepsThatRan(h)).toEqual(steps);
+  });
+});
+
+describe("processInbound — what an accepted email's saved signal keeps for a later replay", () => {
+  it("keeps neither the sanitizer's extracted assets nor the classifier's labels; the labels go on the thread only", async () => {
+    const h = makeHarness();
+    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ assets: [{ type: "qr_code", label: "Ticket", rawValue: "TICKET-1" }] }) }));
+    h.classifier.classify.mockResolvedValue(ok(conversation({ labels: ["finance"] })));
+
+    const result = await run(h);
+
+    expect(result.isOk()).toBe(true);
+    const saved = onlySavedEmailSignal(h);
+    expect(Object.keys(saved.data)).not.toContain("assets");
+    expect(saved.labels).not.toContain("finance");
+    expect(h.threadDb.createThread.mock.calls[0]![0].labels).toContain("finance");
   });
 });
 
