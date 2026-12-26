@@ -242,7 +242,7 @@ export class IncomingCalendarRsvpProcessor {
     );
     if (recordResult.isErr()) return err(recordResult.error);
 
-    this.logger.reportToDevTeam("Calendar RSVP processed successfully.", {
+    this.logger.info("Calendar RSVP processed successfully.", {
       code: "processor.calendar_response.success",
       accountId,
       threadId,

@@ -269,16 +269,6 @@ describe("IncomingCalendarRsvpProcessor — happy path", () => {
     expect(typeof rsvp.respondedAt).toBe("string");
   });
 
-  it("reports every successfully relayed and recorded RSVP to the dev team as a TRACK", async () => {
-    const proxyUid = await buildProxyUid({ accountId: VALID_ACC_ID, threadId: VALID_ARC_ID, originalVeventUid: ORIGINAL_UID, serviceDomain: SERVICE_DOMAIN });
-    const { processor, logger } = makeProcessor({ raw: rawRsvpEmail({ proxyUid, partstat: "ACCEPTED" }) });
-
-    await processor.process(makeMessage());
-
-    const success = logger.calls.filter(c => c.context?.code === "processor.calendar_response.success");
-    expect(success.map(c => ({ method: c.method, message: c.message }))).toEqual([{ method: "track", message: "Calendar RSVP processed successfully." }]);
-  });
-
   it("records a second, separate RSVP-reply email for the same event as a new decision (a changed mind, not a duplicate)", async () => {
     // Two DISTINCT inbound emails (their own S3 key / SQS message in production) for the SAME
     // event and attendee — e.g. the user accepted, then later declined from their calendar app.
