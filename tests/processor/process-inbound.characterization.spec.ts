@@ -2792,6 +2792,22 @@ describe("processInbound — calendar attachments", () => {
     expect(approvalKey).toBe(arrivalKey);
   });
 
+  it("a quarantined email is saved with its sanitized content and classification, but without the embedding its arrival generated", async () => {
+    const h = makeHarness();
+    h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
+
+    const result = await run(h);
+
+    expect(result.isOk()).toBe(true);
+    expect(h.contentSanitizer.invoke).toHaveBeenCalledTimes(1);
+    expect(h.classifier.classify).toHaveBeenCalledTimes(1);
+    expect(h.embeddingGenerator.generateForModel).toHaveBeenCalledTimes(1);
+    const quarantined = onlySavedEmailSignal(h);
+    expect(quarantined.status).toBe("quarantine_visible");
+    expect(quarantined.data).toMatchObject({ workflow: "conversation", summary: "A conversation.", subject: expect.any(String), s3Key: expect.any(String) });
+    expect(quarantined.data.embeddings).toBeUndefined();
+  });
+
   it("approving a quarantined email re-runs the content sanitizer, the classifier and the embedding, though its arrival already ran them", async () => {
     const h = makeHarness();
     const quarantined = makeSavedSignal({ status: "quarantine_visible", threadId: null });
