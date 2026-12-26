@@ -2792,6 +2792,20 @@ describe("processInbound — calendar attachments", () => {
     expect(approvalKey).toBe(arrivalKey);
   });
 
+  it("approving a quarantined email re-runs the content sanitizer, the classifier and the embedding, though its arrival already ran them", async () => {
+    const h = makeHarness();
+    const quarantined = makeSavedSignal({ status: "quarantine_visible", threadId: null });
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "thr-landed" }));
+
+    const reprocessed = await h.processor.reprocessSignal(quarantined, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
+
+    expect(reprocessed.isOk()).toBe(true);
+    expect(h.contentSanitizer.invoke).toHaveBeenCalledTimes(1);
+    expect(h.classifier.classify).toHaveBeenCalledTimes(1);
+    expect(h.embeddingGenerator.generateForModel).toHaveBeenCalledTimes(1);
+    expect(h.threadMatcher.findMatch).toHaveBeenCalledTimes(1);
+  });
+
   it("approving a quarantined invite creates the calendar event on the new thread and forwards the invite to the user's calendar", async () => {
     const h = makeHarness();
     const quarantined = makeSavedSignal({ status: "quarantine_visible", threadId: null, data: { ...makeSavedSignal().data, attachments: [ICS_ATTACHMENT] } });
