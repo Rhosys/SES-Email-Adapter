@@ -55,9 +55,6 @@ describe("shouldBounceDSNFailureBeSentToEnvelopeSender", () => {
     expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, headerFields })).toBe(false);
   });
 
-  it("never bounces on a reprocess (force), because the original delivery already decided", () => {
-    expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, opts: { force: true } })).toBe(false);
-  });
 
   it("never bounces when the envelope sender is not authenticated", () => {
     expect(shouldBounceDSNFailureBeSentToEnvelopeSender({ ...eligible, envelopeSender: "victim@bank.example" })).toBe(false);

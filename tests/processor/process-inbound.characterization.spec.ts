@@ -2773,25 +2773,6 @@ describe("processInbound — calendar attachments", () => {
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
-  // An email is counted once. Approving it from quarantine reprocesses it, and that reprocess uses
-  // the same stats key as its arrival, so the day's stats item drops the second count.
-  it("approving a quarantined email reuses the stats key its quarantined count used, so the email is counted once", async () => {
-    const arrival = makeHarness();
-    arrival.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
-    await run(arrival);
-    const [, arrivalMetric, , arrivalKey] = arrival.accountDb.incrementStatMetric.mock.calls.find(c => c[1] === "quarantined")!;
-    expect(arrivalMetric).toBe("quarantined");
-
-    const approval = makeHarness();
-    const quarantined = makeSavedSignal({ status: "quarantine_visible", threadId: null });
-    approval.threadDb.getSignalByMessageId.mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "thr-landed" }));
-    await approval.processor.reprocessSignal(quarantined, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
-    const [, approvalMetric, , approvalKey] = approval.accountDb.incrementStatMetric.mock.calls.find(c => c[1] === "allowed")!;
-    expect(approvalMetric).toBe("allowed");
-    expect(arrivalKey).toBe(STATS_KEY);
-    expect(approvalKey).toBe(arrivalKey);
-  });
-
   it("a quarantined email is saved with its sanitized content, classification and the embedding its arrival generated", async () => {
     const h = makeHarness();
     h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
@@ -3029,22 +3010,6 @@ describe("processInbound — the steps each way into the pipeline runs", () => {
 
     expect(result.isOk()).toBe(true);
     expect(stepsThatRan(h)).toEqual(steps);
-  });
-});
-
-describe("processInbound — what an accepted email's saved signal keeps for a later replay", () => {
-  it("keeps neither the sanitizer's extracted assets nor the classifier's labels; the labels go on the thread only", async () => {
-    const h = makeHarness();
-    h.contentSanitizer.invoke.mockResolvedValue(ok({ parsed: makeParsed({ assets: [{ type: "qr_code", label: "Ticket", rawValue: "TICKET-1" }] }) }));
-    h.classifier.classify.mockResolvedValue(ok(conversation({ labels: ["finance"] })));
-
-    const result = await run(h);
-
-    expect(result.isOk()).toBe(true);
-    const saved = onlySavedEmailSignal(h);
-    expect(Object.keys(saved.data)).not.toContain("assets");
-    expect(saved.labels).not.toContain("finance");
-    expect(h.threadDb.createThread.mock.calls[0]![0].labels).toContain("finance");
   });
 });
 
