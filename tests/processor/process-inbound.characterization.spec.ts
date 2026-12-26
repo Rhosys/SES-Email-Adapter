@@ -2792,7 +2792,7 @@ describe("processInbound — calendar attachments", () => {
     expect(approvalKey).toBe(arrivalKey);
   });
 
-  it("a quarantined email is saved with its sanitized content and classification, but without the embedding its arrival generated", async () => {
+  it("a quarantined email is saved with its sanitized content, classification and the embedding its arrival generated", async () => {
     const h = makeHarness();
     h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" })));
 
@@ -2805,10 +2805,10 @@ describe("processInbound — calendar attachments", () => {
     const quarantined = onlySavedEmailSignal(h);
     expect(quarantined.status).toBe("quarantine_visible");
     expect(quarantined.data).toMatchObject({ workflow: "conversation", summary: "A conversation.", subject: expect.any(String), s3Key: expect.any(String) });
-    expect(quarantined.data.embeddings).toBeUndefined();
+    expect(quarantined.data.embeddings).toEqual({ [PRIMARY_MODEL]: [0.1, 0.2] });
   });
 
-  it("approving a quarantined email re-runs the content sanitizer, the classifier and the embedding, though its arrival already ran them", async () => {
+  it("a full reprocess of a quarantined email re-runs the content sanitizer, the classifier and the embedding", async () => {
     const h = makeHarness();
     const quarantined = makeSavedSignal({ status: "quarantine_visible", threadId: null });
     h.threadDb.getSignalByMessageId.mockResolvedValue(ok({ ...quarantined, status: "active", threadId: "thr-landed" }));
@@ -2948,5 +2948,121 @@ describe("processSideEffect — calendar forward", () => {
 
     expect(result.isErr()).toBe(true);
     expect(h.calendarForwarder.forwardInvite).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Which pipeline steps run, for every way an email enters processInbound. Only the processor's own
+// collaborators (databases, the sanitizer and classifier clients, the embedding generator, Aurora,
+// SQS) are mocked, so this pins the pipeline's routing whatever changes inside it.
+// ---------------------------------------------------------------------------
+
+const PIPELINE_STEPS = ["duplicateLookup", "sanitizer", "classifier", "embedding", "similaritySearch", "rules", "threadSave", "emailSave", "stats", "auroraUpsert", "sideEffectDispatch"] as const;
+type PipelineStep = (typeof PIPELINE_STEPS)[number];
+
+function stepsThatRan(h: Harness): PipelineStep[] {
+  const ran: Record<PipelineStep, boolean> = {
+    duplicateLookup: h.threadDb.getSignalByMessageId.mock.calls.length > 0,
+    sanitizer: h.contentSanitizer.invoke.mock.calls.length > 0,
+    classifier: h.classifier.classify.mock.calls.length > 0,
+    embedding: h.embeddingGenerator.generateForModel.mock.calls.length > 0,
+    similaritySearch: h.threadMatcher.findMatch.mock.calls.length > 0,
+    rules: h.accountDb.listEnabledRules.mock.calls.length > 0,
+    threadSave: h.threadDb.createThread.mock.calls.length + h.threadDb.updateThread.mock.calls.length > 0,
+    emailSave: savedEmailSignals(h).length > 0,
+    stats: h.accountDb.incrementStatMetric.mock.calls.length > 0,
+    auroraUpsert: h.auroraWriter.upsertEmbedding.mock.calls.length > 0,
+    sideEffectDispatch: vi.mocked(h.sqsDispatcher.sendMessage).mock.calls.length > 0,
+  };
+  return PIPELINE_STEPS.filter(step => ran[step]);
+}
+
+const allStepsExcept = (...skipped: PipelineStep[]) => PIPELINE_STEPS.filter(step => !skipped.includes(step));
+
+/** A quarantined email as its arrival saved it: sanitized content, classification and its vectors. */
+function quarantinedEmail(overrides: Partial<InboundEmailSignalData> = {}): Signal<InboundEmailSignalData> {
+  return makeSavedSignal({ status: "quarantine_visible", threadId: null, data: { ...makeSavedSignal().data, ...overrides } });
+}
+
+function resume(signal: Signal<InboundEmailSignalData>): ProcessInboundOptions {
+  return { resumeFromIngestedSignal: signal, forceSignalId: signal.id, unsafeSkipDmarc: true, skipNotify: true, skipAllMatchedRuleStatusActions: true };
+}
+
+describe("processInbound — the steps each way into the pipeline runs", () => {
+  it.each<{ scenario: string; setup?: (h: Harness) => void; receiveCount?: number; opts?: () => ProcessInboundOptions; steps: PipelineStep[] }>([
+    { scenario: "the first delivery of an accepted email", steps: [...PIPELINE_STEPS] },
+    {
+      scenario: "the first delivery of an email quarantined by the alias policy",
+      setup: (h) => h.accountDb.getAliasByGlobalAddress.mockResolvedValue(ok(makeAlias({ unknownSenderPolicy: "quarantine_visible" }))),
+      steps: allStepsExcept("threadSave", "auroraUpsert", "sideEffectDispatch"),
+    },
+    {
+      scenario: "a redelivery of an email already saved on a thread",
+      setup: (h) => {
+        h.threadDb.getSignalByMessageId.mockResolvedValue(ok(makeSavedSignal()));
+        h.threadDb.getThread.mockResolvedValue(ok(makeThread({ id: "thr-saved" })));
+      },
+      receiveCount: 2,
+      steps: ["duplicateLookup", "stats", "auroraUpsert", "sideEffectDispatch"],
+    },
+    { scenario: "a full reprocess (force)", opts: () => ({ force: true, forceSignalId: "sgn-saved" }), steps: allStepsExcept("duplicateLookup") },
+    {
+      scenario: "a quarantine approval resuming from the saved email, whose vector is for the primary cluster's model",
+      opts: () => resume(quarantinedEmail()),
+      steps: allStepsExcept("duplicateLookup", "sanitizer", "classifier", "embedding"),
+    },
+    {
+      scenario: "a quarantine approval resuming from the saved email, whose vector is for another model",
+      opts: () => resume(quarantinedEmail({ embeddings: { "an.older-model:0": [0.5, 0.5] } })),
+      steps: allStepsExcept("duplicateLookup", "sanitizer", "classifier", "embedding", "similaritySearch", "auroraUpsert"),
+    },
+    {
+      scenario: "a quarantine approval resuming from an email quarantined before vectors were saved with it",
+      opts: () => { const { embeddings: _embeddings, ...data } = quarantinedEmail().data; return resume(makeSavedSignal({ status: "quarantine_visible", threadId: null, data })); },
+      steps: allStepsExcept("duplicateLookup", "sanitizer", "classifier", "embedding", "similaritySearch", "auroraUpsert"),
+    },
+  ])("$scenario", async ({ setup, receiveCount, opts, steps }) => {
+    const h = makeHarness();
+    setup?.(h);
+
+    const result = await run(h, makeMessage(), receiveCount ?? 1, opts?.());
+
+    expect(result.isOk()).toBe(true);
+    expect(stepsThatRan(h)).toEqual(steps);
+  });
+});
+
+describe("processInbound — resuming a quarantine approval from the saved email", () => {
+  it("places the email on a thread with the classification and content its arrival saved, keeping its id", async () => {
+    const h = makeHarness();
+    const saved = quarantinedEmail({ summary: "Saved summary", subject: "Saved subject" });
+
+    const result = await run(h, makeMessage(), 1, resume(saved));
+
+    expect(result.isOk()).toBe(true);
+    expect(h.threadDb.createThread.mock.calls[0]![0]).toMatchObject({ workflow: "conversation", summary: "Saved summary", subject: "Saved subject" });
+    expect(onlySavedEmailSignal(h)).toMatchObject({ id: saved.id, status: "active", data: { summary: "Saved summary", subject: "Saved subject", s3Key: S3_KEY } });
+  });
+
+  it("matches threads and writes Aurora with the vector its arrival saved", async () => {
+    const h = makeHarness();
+
+    await run(h, makeMessage(), 1, resume(quarantinedEmail()));
+
+    expect(h.threadMatcher.findMatch.mock.calls[0]![2]).toEqual([0.5, 0.5]);
+    expect(h.auroraWriter.upsertEmbedding).toHaveBeenCalledWith(expect.objectContaining({ registryId: "cluster-primary", embedding: [0.5, 0.5] }));
+    expect(onlySavedEmailSignal(h).data.embeddings).toEqual({ [PRIMARY_MODEL]: [0.5, 0.5] });
+  });
+
+  it("reprocessSignal resumes from the email it is given when asked, instead of re-running the sanitizer and classifier", async () => {
+    const h = makeHarness();
+    h.threadDb.getSignalByMessageId.mockResolvedValue(ok({ ...quarantinedEmail(), status: "active", threadId: "thr-landed" }));
+
+    const reprocessed = await h.processor.reprocessSignal(quarantinedEmail(), { skipNotify: true, skipAllMatchedRuleStatusActions: true, resumeFromIngestedSignal: true });
+
+    expect(reprocessed.isOk()).toBe(true);
+    expect(h.contentSanitizer.invoke).not.toHaveBeenCalled();
+    expect(h.classifier.classify).not.toHaveBeenCalled();
+    expect(onlySavedEmailSignal(h)).toMatchObject({ id: "sgn-saved", status: "active" });
   });
 });

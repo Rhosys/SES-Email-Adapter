@@ -14,9 +14,9 @@ import type { ProviderSendError } from "../external-exchanges/provider-adapter.j
 import type { Signal, SignalStatus, Thread, Rule, Workflow, WorkflowData, Alias, AliasSender, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
 import { deriveGroupingKey } from "../grouping-key.js";
 import { DEFAULT_UNKNOWN_SENDER_POLICY, NO_EMAIL_HEADER_FIELDS, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData, THREAD_URGENCIES } from "../types/index.js";
-import type { EmailHeaderFields, SuppressionReason } from "../types/index.js";
+import type { Account, EmailHeaderFields, SuppressionReason } from "../types/index.js";
 import type { ParsedMime } from "./mime.js";
-import type { ContentSanitizerClient, BounceInfo, ExtractedAsset } from "./content-sanitizer-client.js";
+import type { ContentSanitizerClient, ContentSanitizeResponse, BounceInfo, ExtractedAsset } from "./content-sanitizer-client.js";
 import type { UserCodeExecutorClient, TemplateParameterResult } from "./user-code-client.js";
 import type { RuleEvalResult } from "./interpret-rule-result.js";
 import { buildEmbedText } from "../embedding/embed-text.js";
@@ -200,6 +200,12 @@ export interface InboundSignalMessage {
   envelopeSender: string;
 }
 
+export interface ReprocessSignalOptions {
+  skipNotify?: boolean;
+  skipAllMatchedRuleStatusActions?: boolean;
+  resumeFromIngestedSignal?: boolean;
+}
+
 export interface ProcessInboundOptions {
   /** Skip the dedup/retry lookup and always run the full pipeline (reprocess). */
   force?: boolean;
@@ -207,6 +213,12 @@ export interface ProcessInboundOptions {
   unsafeSkipDmarc?: boolean;
   /** Reuse this exact signal id instead of minting a new one (reprocess in place). */
   forceSignalId?: string;
+  /**
+   * Place an email already received once (a quarantined email being approved) using the sanitized
+   * content, classification and vectors its arrival saved, instead of sanitizing, classifying and
+   * embedding it again. Like force, it skips the duplicate-delivery lookup and never bounces.
+   */
+  resumeFromIngestedSignal?: Signal<InboundEmailSignalData>;
   /**
    * Suppress the notify side-effect for this run. Set when a user-initiated bulk action
    * (e.g. approving a sender from quarantine, which reprocesses sibling signals) is happening
@@ -260,7 +272,7 @@ export function shouldBounceDSNFailureBeSentToEnvelopeSender(input: {
   return (input.status === "block_reject" || input.status === "report_violation")
     && !isSystemAccount(input.accountId)
     && !isAutomatedMessage(input.headerFields)
-    && !input.opts?.force
+    && !isRerun(input.opts)
     && isEnvelopeAuthenticated(input.envelopeSender, input.verifiedDkimDomains);
 }
 
@@ -1149,7 +1161,7 @@ export class IncomingEmailProcessor {
 
     // 1. A signal already saved for this message (a redelivery, or a duplicate first delivery) is
     // completed, never created again. On force (reprocess) the lookup is skipped and it is recreated.
-    const existingResult = opts?.force ? ok(null) : await this.threadDb.getSignalByMessageId(accountId, msg.compositeMailMessageId);
+    const existingResult = isRerun(opts) ? ok(null) : await this.threadDb.getSignalByMessageId(accountId, msg.compositeMailMessageId);
     if (existingResult.isErr()) return err(existingResult.error);
     this.logger.trackPoint("signal_dedup_lookup");
     const existing = existingResult.value;
@@ -1181,6 +1193,124 @@ export class IncomingEmailProcessor {
       saved = createResult.value;
     }
     return this.continueProcessingInboundSignal(saved, msg, receiveCount, opts);
+  }
+
+  /**
+   * Runs the content sanitizer on the raw email. Returns null when the email is a bounce report,
+   * which is handled here and produces no signal.
+   */
+  private async sanitizeContent(msg: InboundSignalMessage, receiveCount: number, opts: ProcessInboundOptions | undefined, accountId: string): Promise<Result<SanitizedContent | null, DbError | InvalidResponseError>> {
+    // S3 lifecycle tagging for extracted content is independent of account/DDB retention config.
+    const s3Tag = retentionToS3Tag(resolveRetention({}, null));
+    const keyPrefix = `content/accounts/${accountId}/extracted/${msg.compositeMailMessageId}/`;
+
+    const [presignedGet, presignedPost] = await Promise.all([
+      this.emailContentStore.createReadUrl(msg.s3Key),
+      this.contentStore.createContentUploadTicket(keyPrefix, s3Tag),
+    ]);
+
+    const sanitizeResult = await this.contentSanitizer.invoke({
+      presignedGetUrl: presignedGet,
+      presignedPost,
+      accountId,
+      senderEtld1: "",
+      keyPrefix,
+      retentionTag: s3Tag,
+    });
+    if (sanitizeResult.isErr()) return err(sanitizeResult.error);
+    const { parsed: sanitizedParsed } = sanitizeResult.value;
+
+    // 2a. External bounce/DSN detection — see processDSNBounceReportFromRecipientInboxProvider for what this covers and why.
+    const bounceInfo = sanitizedParsed.bounce;
+    if (bounceInfo) {
+      const bounceResult = await this.processDSNBounceReportFromRecipientInboxProvider(bounceInfo, sanitizedParsed.from.address, sanitizedParsed.headerFields, accountId, msg.compositeMailMessageId);
+      if (bounceResult.isErr()) return err(bounceResult.error);
+      // A detected bounce is always terminal here — it never falls through to classify/rules.
+      // Reaching SR-04 (block all notices) with a notice/bounce would mean bounce handling leaked.
+      return ok(null);
+    }
+
+    if (sanitizedParsed.droppedAttachments && sanitizedParsed.droppedAttachments.length > 0) {
+      const reasonSummary = summarizeDroppedReasons(sanitizedParsed.droppedAttachments);
+      this.logger.warn(`Message had attachment(s) dropped by content sanitizer: ${reasonSummary}`, {
+        code: "processor.attachments_dropped",
+        accountId,
+        droppedCount: sanitizedParsed.droppedAttachments.length,
+        dropped: sanitizedParsed.droppedAttachments.map(d => ({ mimeType: d.mimeType, sizeBytes: d.sizeBytes, reason: d.reason, detail: d.detail })),
+        msg,
+        receiveCount,
+        opts,
+      });
+    }
+
+    const parsed: ParsedMime = {
+      from: sanitizedParsed.from,
+      to: sanitizedParsed.to,
+      cc: sanitizedParsed.cc,
+      subject: sanitizedParsed.subject,
+      attachments: sanitizedParsed.attachments.map(a => ({
+        filename: a.filename,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+        s3Key: a.s3Key,
+      })),
+      headers: sanitizedParsed.headers,
+      headerFields: sanitizedParsed.headerFields,
+      ...(sanitizedParsed.replyTo ? { replyTo: sanitizedParsed.replyTo } : {}),
+      ...(sanitizedParsed.textBody !== undefined ? { textBody: sanitizedParsed.textBody } : {}),
+      ...(sanitizedParsed.htmlBody !== undefined ? { htmlBody: sanitizedParsed.htmlBody } : {}),
+      ...(sanitizedParsed.htmlBodyHeights !== undefined ? { htmlBodyHeights: sanitizedParsed.htmlBodyHeights } : {}),
+      ...(sanitizedParsed.sentAt !== undefined ? { sentAt: sanitizedParsed.sentAt } : {}),
+      ...(sanitizedParsed.inlineImages ? { inlineImages: sanitizedParsed.inlineImages } : {}),
+    };
+    return ok({ parsed, verifiedDkimDomains: sanitizedParsed.verifiedDkimDomains, assets: sanitizedParsed.assets ?? [], links: sanitizedParsed.links ?? [] });
+  }
+
+  /** Classifies the sanitized email; a failed classification falls back to workflow "unspecified". */
+  private async classify(ingested: SanitizedContent, msg: InboundSignalMessage, receiveCount: number, opts: ProcessInboundOptions | undefined, accountId: string, account: Account | null): Promise<ClassificationOutput> {
+    const { parsed } = ingested;
+    // Account labels for closed-set label selection
+    const labelsResult = await this.accountDb.listLabels(accountId);
+    const allowedLabels = labelsResult.isOk() ? labelsResult.value.map(l => l.name) : [];
+    const labelInstructions: Record<string, string> = {};
+    if (labelsResult.isOk()) {
+      for (const label of labelsResult.value) {
+        labelInstructions[label.name] = label.applyInstruction;
+      }
+    }
+
+    const classificationHeaders: Record<string, string> = {};
+    if (parsed.headerFields.contentLanguage) classificationHeaders["content-language"] = parsed.headerFields.contentLanguage;
+    // Extract <html lang="..."> attribute from raw HTML as an additional locale signal
+    if (parsed.htmlBody) {
+      const htmlLangMatch = parsed.htmlBody.match(/<html[^>]*\slang=["']([^"']+)["']/i);
+      if (htmlLangMatch?.[1]) {
+        classificationHeaders["x-html-lang"] = htmlLangMatch[1];
+      }
+    }
+    const classification = await this.classifier.classify({
+      from: parsed.from.address,
+      to: parsed.to.map((a) => a.address),
+      subject: parsed.subject,
+      body: parsed.htmlBody != null ? stripHtmlForClassifier(parsed.htmlBody) : (parsed.textBody ?? ""),
+      headers: classificationHeaders,
+      receivedAt: msg.timestamp,
+      allowedLabels,
+      labelInstructions,
+      extractedLinks: ingested.links,
+      signalId: msg.compositeMailMessageId,
+      accountId,
+      accountTimezone: account?.timezone ?? "UTC",
+      ambiguousDateFormat: account?.ambiguousDateFormat ?? "skip",
+    });
+
+    if (classification.isErr()) {
+      const cause = classification.error.cause;
+      const reason = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "unknown cause";
+      this.logger.warn(`Classification failed [${reason}] — proceeding with workflow:none fallback.`, { code: "processor.classification_fallback", accountId, compositeMailMessageId: msg.compositeMailMessageId, error: classification.error, msg, receiveCount, opts });
+      return { workflow: "unspecified", workflowData: { workflow: "unspecified" }, tags: [], summary: "", labels: [], actions: [] };
+    }
+    return classification.value;
   }
 
   /**
@@ -1268,74 +1398,17 @@ export class IncomingEmailProcessor {
       }
     }
 
-    // Resolve retention and generate pre-signed URLs for the content sanitizer
-    // (S3 lifecycle tagging for extracted content is independent of account/DDB retention config)
-    const retentionDuration = resolveRetention({}, null);
-    const s3Tag = retentionToS3Tag(retentionDuration);
-    const keyPrefix = `content/accounts/${accountId}/extracted/${msg.compositeMailMessageId}/`;
-
-    const [presignedGet, presignedPost] = await Promise.all([
-      this.emailContentStore.createReadUrl(s3Key),
-      this.contentStore.createContentUploadTicket(keyPrefix, s3Tag),
-    ]);
-
-    const sanitizeResult = await this.contentSanitizer.invoke({
-      presignedGetUrl: presignedGet,
-      presignedPost,
-      accountId,
-      senderEtld1: "",
-      keyPrefix,
-      retentionTag: s3Tag,
-    });
-
-    if (sanitizeResult.isErr()) return err(sanitizeResult.error);
-    const { parsed: sanitizedParsed } = sanitizeResult.value;
-    const sanitizerAssets = sanitizedParsed.assets ?? [];
-
-    // 2a. External bounce/DSN detection — see processDSNBounceReportFromRecipientInboxProvider for what this covers and why.
-    const bounceInfo = sanitizedParsed.bounce;
-    if (bounceInfo) {
-      const bounceResult = await this.processDSNBounceReportFromRecipientInboxProvider(bounceInfo, sanitizedParsed.from.address, sanitizedParsed.headerFields, accountId, msg.compositeMailMessageId);
-      if (bounceResult.isErr()) return err(bounceResult.error);
-      // A detected bounce is always terminal here — it never falls through to classify/rules.
-      // Reaching SR-04 (block all notices) with a notice/bounce would mean bounce handling leaked.
-      return ok(null);
+    const resumedSignal = opts?.resumeFromIngestedSignal;
+    let ingested: SanitizedContent;
+    if (resumedSignal) {
+      ingested = sanitizedContentOf(resumedSignal);
+    } else {
+      const sanitizeResult = await this.sanitizeContent(msg, receiveCount, opts, accountId);
+      if (sanitizeResult.isErr()) return err(sanitizeResult.error);
+      if (!sanitizeResult.value) return ok(null);
+      ingested = sanitizeResult.value;
     }
-
-    if (sanitizedParsed.droppedAttachments && sanitizedParsed.droppedAttachments.length > 0) {
-      const reasonSummary = summarizeDroppedReasons(sanitizedParsed.droppedAttachments);
-      this.logger.warn(`Message had attachment(s) dropped by content sanitizer: ${reasonSummary}`, {
-        code: "processor.attachments_dropped",
-        accountId,
-        droppedCount: sanitizedParsed.droppedAttachments.length,
-        dropped: sanitizedParsed.droppedAttachments.map(d => ({ mimeType: d.mimeType, sizeBytes: d.sizeBytes, reason: d.reason, detail: d.detail })),
-        msg,
-        receiveCount,
-        opts,
-      });
-    }
-
-    // Map sanitized response to ParsedMime for downstream compatibility
-    const parsed: ParsedMime = {
-      from: sanitizedParsed.from,
-      to: sanitizedParsed.to,
-      cc: sanitizedParsed.cc,
-      subject: sanitizedParsed.subject,
-      attachments: sanitizedParsed.attachments.map(a => ({
-        filename: a.filename,
-        mimeType: a.mimeType,
-        sizeBytes: a.sizeBytes,
-        s3Key: a.s3Key,
-      })),
-      headers: sanitizedParsed.headers,
-      headerFields: sanitizedParsed.headerFields,
-      ...(sanitizedParsed.replyTo ? { replyTo: sanitizedParsed.replyTo } : {}),
-      ...(sanitizedParsed.textBody !== undefined ? { textBody: sanitizedParsed.textBody } : {}),
-      ...(sanitizedParsed.htmlBody !== undefined ? { htmlBody: sanitizedParsed.htmlBody } : {}),
-      ...(sanitizedParsed.htmlBodyHeights !== undefined ? { htmlBodyHeights: sanitizedParsed.htmlBodyHeights } : {}),
-      ...(sanitizedParsed.sentAt !== undefined ? { sentAt: sanitizedParsed.sentAt } : {}),
-      ...(sanitizedParsed.inlineImages ? { inlineImages: sanitizedParsed.inlineImages } : {}),
-    };
+    const { parsed } = ingested;
     this.logger.trackPoint("email_parsed");
 
     // Extract Message-ID for GSI3 threading index (used by In-Reply-To thread matching)
@@ -1366,7 +1439,7 @@ export class IncomingEmailProcessor {
         compositeMailMessageId: msg.compositeMailMessageId,
         providerMessageId: msg.providerMessageId,
         envelopeSender: msg.envelopeSender,
-        verifiedDkimDomains: sanitizedParsed.verifiedDkimDomains,
+        verifiedDkimDomains: ingested.verifiedDkimDomains,
         recipientAddress,
         parsed,
         classification: UNCLASSIFIED_BLOCKED_SENDER,
@@ -1382,52 +1455,10 @@ export class IncomingEmailProcessor {
       return ok({ signal, thread: null, resourceAssets: [], calendarExtraction: null });
     }
 
-    // 3. Fetch account labels for closed-set label selection
-    const labelsResult = await this.accountDb.listLabels(accountId);
-    const allowedLabels = labelsResult.isOk() ? labelsResult.value.map(l => l.name) : [];
-    const labelInstructions: Record<string, string> = {};
-    if (labelsResult.isOk()) {
-      for (const label of labelsResult.value) {
-        labelInstructions[label.name] = label.applyInstruction;
-      }
-    }
-
-    // 4. Classify email (must complete before embedding — sequential dependency)
-    const classificationHeaders: Record<string, string> = {};
-    if (parsed.headerFields.contentLanguage) classificationHeaders["content-language"] = parsed.headerFields.contentLanguage;
-    // Extract <html lang="..."> attribute from raw HTML as an additional locale signal
-    if (parsed.htmlBody) {
-      const htmlLangMatch = parsed.htmlBody.match(/<html[^>]*\slang=["']([^"']+)["']/i);
-      if (htmlLangMatch?.[1]) {
-        classificationHeaders["x-html-lang"] = htmlLangMatch[1];
-      }
-    }
-    const extractedLinks = sanitizedParsed.links ?? [];
-    const classification = await this.classifier.classify({
-      from: parsed.from.address,
-      to: parsed.to.map((a) => a.address),
-      subject: parsed.subject,
-      body: parsed.htmlBody != null ? stripHtmlForClassifier(parsed.htmlBody) : (parsed.textBody ?? ""),
-      headers: classificationHeaders,
-      receivedAt: timestamp,
-      allowedLabels,
-      labelInstructions,
-      extractedLinks,
-      signalId: msg.compositeMailMessageId,
-      accountId,
-      accountTimezone: account?.timezone ?? "UTC",
-      ambiguousDateFormat: account?.ambiguousDateFormat ?? "skip",
-    });
-
-    let classificationOutput: ClassificationOutput;
-    if (classification.isErr()) {
-      const cause = classification.error.cause;
-      const reason = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "unknown cause";
-      this.logger.warn(`Classification failed [${reason}] — proceeding with workflow:none fallback.`, { code: "processor.classification_fallback", accountId, compositeMailMessageId: msg.compositeMailMessageId, error: classification.error, msg, receiveCount, opts });
-      classificationOutput = { workflow: "unspecified", workflowData: { workflow: "unspecified" }, tags: [], summary: "", labels: [], actions: [] };
-    } else {
-      classificationOutput = classification.value;
-    }
+    // 3–4. Classify email (must complete before embedding — sequential dependency)
+    const classificationOutput: ClassificationOutput = resumedSignal
+      ? classificationOf(resumedSignal)
+      : await this.classify(ingested, msg, receiveCount, opts, accountId, account);
 
     // A detected bounce was already handled terminally at step 2a and returned before here, so no
     // bounce reaches classification: there is no notice/bounce override and no bounce can flow into
@@ -1446,15 +1477,22 @@ export class IncomingEmailProcessor {
     const senderDomain = parsed.from.address.split("@").pop() ?? "";
     const embedText = buildEmbedText(senderDomain, classificationOutput, parsed.subject);
 
-    // Phase 1: Primary embedding (fail-hard) — must succeed for thread matching
+    // Phase 1: Primary embedding (fail-hard on arrival) — thread matching needs it. A resumed email
+    // keeps the vectors its arrival saved; one saved for another model cannot be compared with the
+    // primary cluster's, so similarity matching is skipped for it.
     const readCluster = getPrimaryThreadMatcherRegistry();
-    const primaryResult = await this.embeddingGenerator.generateForModel(embedText, readCluster.modelId);
-
-    if (primaryResult.isErr()) {
-      this.logger.error(`Primary embedding generation failed — thread matching cannot proceed, message will be retried: ${primaryResult.error.message}`, { code: "embedding.primary_failed", modelId: readCluster.modelId, error: primaryResult.error, msg, receiveCount, opts });
-      return err(dbError(primaryResult.error));
+    let primaryEmbeddings: Record<string, number[]>;
+    if (resumedSignal) {
+      primaryEmbeddings = resumedSignal.data.embeddings ?? {};
+    } else {
+      const primaryResult = await this.embeddingGenerator.generateForModel(embedText, readCluster.modelId);
+      if (primaryResult.isErr()) {
+        this.logger.error(`Primary embedding generation failed — thread matching cannot proceed, message will be retried: ${primaryResult.error.message}`, { code: "embedding.primary_failed", modelId: readCluster.modelId, error: primaryResult.error, msg, receiveCount, opts });
+        return err(dbError(primaryResult.error));
+      }
+      primaryEmbeddings = { [primaryResult.value.modelId]: primaryResult.value.vector };
     }
-    const embedding = primaryResult.value.vector;
+    const embedding = primaryEmbeddings[readCluster.modelId] ?? null;
     this.logger.trackPoint("email_processed");
 
     const now = DateTime.utc().toISO()!;
@@ -1510,6 +1548,7 @@ export class IncomingEmailProcessor {
 
     // Tier 3: Similarity search
     const similarityPromise = (async (): Promise<Thread | null> => {
+      if (!embedding) return null;
       this.logger.trackPoint("thread_matcher_similarity_search");
       const matchResult = await this.threadMatcher.findMatch(accountId, recipientAddress, embedding, classificationOutput.senderOrganizationName);
       if (matchResult.isErr()) {
@@ -1620,7 +1659,7 @@ export class IncomingEmailProcessor {
       compositeMailMessageId: msg.compositeMailMessageId,
       providerMessageId: msg.providerMessageId,
       envelopeSender: msg.envelopeSender,
-      verifiedDkimDomains: sanitizedParsed.verifiedDkimDomains,
+      verifiedDkimDomains: ingested.verifiedDkimDomains,
       recipientAddress,
       parsed,
       classification: classificationOutput,
@@ -1690,7 +1729,7 @@ export class IncomingEmailProcessor {
       }
     }
 
-    const buildArgs = { accountId, compositeMailMessageId: msg.compositeMailMessageId, providerMessageId: msg.providerMessageId, envelopeSender: msg.envelopeSender, verifiedDkimDomains: sanitizedParsed.verifiedDkimDomains, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: effectiveRetentionForTtl, labels: senderTrustLabels, ...(gsi3pk !== undefined ? { gsi3pk } : {}), ...(opts?.forceSignalId !== undefined ? { forceSignalId: opts.forceSignalId } : {}) };
+    const buildArgs = { accountId, compositeMailMessageId: msg.compositeMailMessageId, providerMessageId: msg.providerMessageId, envelopeSender: msg.envelopeSender, verifiedDkimDomains: ingested.verifiedDkimDomains, recipientAddress, parsed, classification: classificationOutput, s3Key, receivedAt: timestamp, now, retentionDuration: effectiveRetentionForTtl, labels: senderTrustLabels, ...(gsi3pk !== undefined ? { gsi3pk } : {}), ...(opts?.forceSignalId !== undefined ? { forceSignalId: opts.forceSignalId } : {}) };
 
     // Blocked/quarantined mail is never subject to the account's (possibly infinite) retention —
     // the user did not choose to keep it, so it is held only long enough for review/appeal. Spread
@@ -1709,7 +1748,8 @@ export class IncomingEmailProcessor {
     if (outcome.quarantine && !outcome.approveSender && !outcome.approveSignal) {
       const quarantineStatus = outcome.quarantineHidden ? "quarantine_hidden" : "quarantine_visible";
       const quarantineBase = buildSignal({ status: quarantineStatus, ...buildArgs, ...spamRetentionArgs }, this.logger);
-      const quarantinedSignal: Signal<InboundEmailSignalData> = { ...quarantineBase, data: { ...quarantineBase.data, matchedRules } };
+      // The vectors are kept so approving the email can place it on a thread without embedding it again.
+      const quarantinedSignal: Signal<InboundEmailSignalData> = { ...quarantineBase, data: { ...quarantineBase.data, matchedRules, embeddings: primaryEmbeddings } };
       const saveResult = await this.threadDb.saveSignal(quarantinedSignal);
       if (saveResult.isErr()) return err(saveResult.error);
       this.logger.info("Quarantined email — rule or sender filter matched.", { code: "processor.quarantine", accountId, threadId: thread.id, signalId: quarantinedSignal.id, status: quarantineStatus, matchedRules: matchedRules.map(r => r.ruleId) });
@@ -1763,21 +1803,23 @@ export class IncomingEmailProcessor {
 
     // 12. Pong — handled entirely in side-effect SQS handler (processSideEffect)
 
-    // Phase 2: Secondary embeddings (warn-only) — best-effort population of write-ahead indexes
-    const secondaryResults = await this.embeddingGenerator.generateForSecondaryClusters(embedText);
-    for (const result of secondaryResults) {
-      if (result.isErr()) {
-        this.logger.warn("Secondary embedding generation failed. We will run the full re-index anyway before switching over — revalidate all WARNINGS to check for failures in generating Aurora embeddings.", { code: "embedding.secondary_failed", signal, thread, modelId: result.error.modelId, error: result.error, msg, receiveCount, opts });
+    // Phase 2: Secondary embeddings (warn-only) — best-effort population of write-ahead indexes.
+    // A resumed email keeps only the vectors its arrival saved; the Aurora upsert skips any cluster
+    // whose model has none.
+    const embeddings: Record<string, number[]> = { ...primaryEmbeddings };
+    if (!resumedSignal) {
+      const secondaryResults = await this.embeddingGenerator.generateForSecondaryClusters(embedText);
+      for (const result of secondaryResults) {
+        if (result.isErr()) {
+          this.logger.warn("Secondary embedding generation failed. We will run the full re-index anyway before switching over — revalidate all WARNINGS to check for failures in generating Aurora embeddings.", { code: "embedding.secondary_failed", signal, thread, modelId: result.error.modelId, error: result.error, msg, receiveCount, opts });
+        }
+      }
+      for (const result of secondaryResults) {
+        if (result.isOk()) embeddings[result.value.modelId] = result.value.vector;
       }
     }
-
-    // Compose the embeddings map from primary + successful secondary results.
-    // This is set on the signal BEFORE save so the DynamoDB cache is populated
-    // regardless of whether subsequent Aurora writes succeed or fail.
-    const embeddings: Record<string, number[]> = { [primaryResult.value.modelId]: primaryResult.value.vector };
-    for (const result of secondaryResults) {
-      if (result.isOk()) embeddings[result.value.modelId] = result.value.vector;
-    }
+    // Set on the signal BEFORE save so the DynamoDB cache is populated regardless of whether
+    // subsequent Aurora writes succeed or fail.
     signal.data.embeddings = embeddings;
 
     // Save thread (leaf node) before signal (dependent node) — guarantees thread exists whenever signal exists
@@ -1817,7 +1859,7 @@ export class IncomingEmailProcessor {
     const saveSignalResult = await this.threadDb.saveSignal(signal);
     if (saveSignalResult.isErr()) return err(saveSignalResult.error);
     this.logger.trackPoint("signal_saved", { signalId: signal.id, threadId: thread.id });
-    return ok({ signal, thread, resourceAssets: sanitizerAssets, calendarExtraction });
+    return ok({ signal, thread, resourceAssets: ingested.assets, calendarExtraction });
   }
 
   /**
@@ -2184,8 +2226,12 @@ export class IncomingEmailProcessor {
   // Reprocess — thin wrapper that calls processMessage with force flags
   // ---------------------------------------------------------------------------
 
-  /** Runs an email we received through the inbound pipeline again, as its original signal. */
-  async reprocessSignal(existing: Signal<InboundEmailSignalData>, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | ThreadIdCollisionError>> {
+  /**
+   * Runs an email we received through the inbound pipeline again, as its original signal. With
+   * resumeFromIngestedSignal it reuses the email's saved content, classification and vectors
+   * (quarantine approval); without it, every step runs again.
+   */
+  async reprocessSignal(existing: Signal<InboundEmailSignalData>, opts?: ReprocessSignalOptions): Promise<Result<Signal, ProcessorError | ThreadIdCollisionError>> {
     const accountId = existing.accountId;
     const inboundData = existing.data;
 
@@ -2244,7 +2290,8 @@ export class IncomingEmailProcessor {
       envelopeSender: inboundData.envelopeSender,
     };
 
-    const result = await this.processInbound(msg, 1, { force: true, unsafeSkipDmarc: true, forceSignalId: existing.id, ...(opts?.skipNotify ? { skipNotify: true } : {}), ...(opts?.skipAllMatchedRuleStatusActions ? { skipAllMatchedRuleStatusActions: true } : {}) });
+    const rerun = opts?.resumeFromIngestedSignal ? { resumeFromIngestedSignal: existing } : { force: true };
+    const result = await this.processInbound(msg, 1, { ...rerun, unsafeSkipDmarc: true, forceSignalId: existing.id, ...(opts?.skipNotify ? { skipNotify: true } : {}), ...(opts?.skipAllMatchedRuleStatusActions ? { skipAllMatchedRuleStatusActions: true } : {}) });
     if (result.isErr()) {
       // Best-effort recency repair even on failure — a previous 504 may have saved the thread
       // with updated lastSignalAt while the signal save never completed.
@@ -2421,6 +2468,57 @@ function truncateHtml(html: string, maxBytes: number): { html: string; truncated
   }
 
   return { html: html.slice(0, lastSafeCut), truncated: true };
+}
+
+/** What the content sanitizer produced for an email, and what a resumed email carries of it. */
+interface SanitizedContent {
+  parsed: ParsedMime;
+  verifiedDkimDomains: string[];
+  /** Assets the sanitizer extracted (QR codes, passes); not kept on a saved email. */
+  assets: ExtractedAsset[];
+  /** Links the sanitizer extracted, only used to classify. */
+  links: NonNullable<ContentSanitizeResponse["parsed"]["links"]>;
+}
+
+/** The email has been received before: the duplicate lookup and the bounce were decided then. */
+function isRerun(opts: ProcessInboundOptions | undefined): boolean {
+  return opts?.force === true || opts?.resumeFromIngestedSignal !== undefined;
+}
+
+function sanitizedContentOf(signal: Signal<InboundEmailSignalData>): SanitizedContent {
+  const { data } = signal;
+  const headerFields: EmailHeaderFields = {
+    messageId: data.messageId, inReplyTo: data.inReplyTo, references: data.references, returnPath: data.returnPath, autoSubmitted: data.autoSubmitted,
+    listUnsubscribe: data.listUnsubscribe, listUnsubscribePost: data.listUnsubscribePost, forwardedTo: data.forwardedTo, contentLanguage: data.contentLanguage, hopCount: data.hopCount,
+  };
+  const parsed: ParsedMime = {
+    from: data.from,
+    to: data.to,
+    cc: data.cc,
+    subject: data.subject,
+    attachments: data.attachments,
+    headers: data.headers,
+    headerFields,
+    ...(data.replyTo ? { replyTo: data.replyTo } : {}),
+    ...(data.htmlBody !== undefined ? { htmlBody: data.htmlBody } : {}),
+    ...(data.htmlBodyHeights !== undefined ? { htmlBodyHeights: data.htmlBodyHeights } : {}),
+    ...(data.sentAt !== undefined ? { sentAt: data.sentAt } : {}),
+    ...(data.inlineImages ? { inlineImages: data.inlineImages } : {}),
+  };
+  return { parsed, verifiedDkimDomains: data.verifiedDkimDomains, assets: [], links: [] };
+}
+
+function classificationOf(signal: Signal<InboundEmailSignalData>): ClassificationOutput {
+  const { data } = signal;
+  return {
+    workflow: data.workflow,
+    workflowData: data.workflowData,
+    tags: data.tags,
+    summary: data.summary,
+    labels: [],
+    actions: data.actions,
+    ...(data.senderOrganizationName !== undefined ? { senderOrganizationName: data.senderOrganizationName } : {}),
+  };
 }
 
 function buildSignal(opts: {

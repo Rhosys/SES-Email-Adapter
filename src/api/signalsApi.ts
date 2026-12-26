@@ -19,7 +19,7 @@ import type * as Api from "./schemas.js";
 import type { AppEnv, RouteHelpers } from "./route-helpers.js";
 
 export interface SignalReprocessor {
-  reprocessSignal(signal: Signal<InboundEmailSignalData>, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean }): Promise<Result<Signal, ProcessorError | ThreadIdCollisionError>>;
+  reprocessSignal(signal: Signal<InboundEmailSignalData>, opts?: { skipNotify?: boolean; skipAllMatchedRuleStatusActions?: boolean; resumeFromIngestedSignal?: boolean }): Promise<Result<Signal, ProcessorError | ThreadIdCollisionError>>;
 }
 
 function page<K extends string, T>(key: K, items: T[], nextCursor?: string): Record<K, T[]> & { pagination: Pagination } {
@@ -248,7 +248,8 @@ export class SignalsApi {
       //    re-quarantine it — the explicit approval is the instruction to surface this one. This guarantees
       //    a threaded, embedded active signal, so the threadId check below is a true invariant, not a symptom.
       //    skipNotify: the user is live in-app and does not want a notification for their own action.
-      const primaryResult = await signalReprocessor.reprocessSignal({ ...signal, data: signal.data }, { skipNotify: true, skipAllMatchedRuleStatusActions: true });
+      // resumeFromIngestedSignal: its arrival already sanitized, classified and embedded it.
+      const primaryResult = await signalReprocessor.reprocessSignal({ ...signal, data: signal.data }, { skipNotify: true, skipAllMatchedRuleStatusActions: true, resumeFromIngestedSignal: true });
       if (primaryResult.isErr() && primaryResult.error.kind === "thread_id_collision") { logger.error("Thread-id collision while activating quarantined signal.", { code: "api.quarantine_response.thread_id_collision", accountId, signalId, error: primaryResult.error }); return err(c, 409, "The thread for this signal conflicts with an existing conversation", "THREAD_ID_COLLISION"); }
       if (primaryResult.isErr()) { logger.error("Failed to reprocess primary signal on quarantine approval.", { code: "api.quarantine_response.reprocess_primary_failed", accountId, signalId, error: primaryResult.error }); return err(c, 500, "Internal Server Error"); }
       const activatedSignal = primaryResult.value;
@@ -260,7 +261,7 @@ export class SignalsApi {
       //    Aurora upsert must be visible to the next iteration's similarity search. Best-effort per sibling.
       if (senderApproved) {
         for (const sibling of await collectSiblings()) {
-          const siblingResult = await signalReprocessor.reprocessSignal(sibling, { skipNotify: true });
+          const siblingResult = await signalReprocessor.reprocessSignal(sibling, { skipNotify: true, resumeFromIngestedSignal: true });
           if (siblingResult.isErr()) logger.warn("Failed to reprocess sibling quarantined signal on approval — skipping.", { code: "api.quarantine_response.reprocess_sibling_failed", accountId, siblingSignalId: sibling.id, error: siblingResult.error });
         }
       }

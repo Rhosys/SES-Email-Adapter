@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NO_EMAIL_HEADER_FIELDS } from "../../src/types/index.js";
 import { ok, err } from "neverthrow";
+import { dbError } from "../../src/errors.js";
 import type { Thread, Signal, Alias, InboundEmailSignalData } from "../../src/types/index.js";
 import { createApp } from "../../src/api/app.js";
 import { makeAppDeps } from "../helpers/app-deps.js";
@@ -606,10 +607,10 @@ describe("Quarantine response — handler + real processor", () => {
 
     it("approve → 500 when the primary replay fails, and siblings are not touched", async () => {
       wireStore([makeQuarantinedSignal({ id: "SES#msg-primary" }), makeQuarantinedSignal({ id: "SES#msg-sib-a" })]);
-      contentSanitizer.invoke.mockResolvedValue(err({ kind: "invalid_response", message: "sanitizer down" }) as never);
+      vi.mocked(threadDb.createThread).mockResolvedValue(err(dbError(new Error("dynamo down"))) as never);
       const res = await post("active");
       expect(res.status).toBe(500);
-      expect(contentSanitizer.invoke).toHaveBeenCalledTimes(1);
+      expect(threadDb.createThread).toHaveBeenCalledTimes(1);
       expect(threadDb.listPreThreadSignals).not.toHaveBeenCalled();
       expect(codes(apiLogger, "error")).toContain("api.quarantine_response.reprocess_primary_failed");
     });
@@ -686,7 +687,7 @@ describe("Quarantine response — handler + real processor", () => {
       wireStore([makeQuarantinedSignal({ id: "SES#msg-primary" })]);
       vi.mocked(threadDb.listPreThreadSignals).mockResolvedValue(ok({ items: [makeQuarantinedSignal({ id: "SES#msg-primary" })] }));
       await post("active");
-      expect(contentSanitizer.invoke).toHaveBeenCalledTimes(1);
+      expect(threadDb.createThread).toHaveBeenCalledTimes(1);
     });
 
     it("approve → forces only the primary; siblings replay unforced so a content rule can still hold them", async () => {
@@ -705,17 +706,16 @@ describe("Quarantine response — handler + real processor", () => {
       const res = await req(stubApp, "POST", `${A}/signals/SES%23msg-primary/quarantineResponse`, { status: "active" });
 
       expect(res.status).toBe(200);
-      expect(reprocessSignal).toHaveBeenNthCalledWith(1, expect.objectContaining({ signalLookupId: "SES#msg-primary" }), { skipNotify: true, skipAllMatchedRuleStatusActions: true });
-      expect(reprocessSignal).toHaveBeenNthCalledWith(2, expect.objectContaining({ signalLookupId: "SES#msg-sib-a" }), { skipNotify: true });
+      expect(reprocessSignal).toHaveBeenNthCalledWith(1, expect.objectContaining({ signalLookupId: "SES#msg-primary" }), { skipNotify: true, skipAllMatchedRuleStatusActions: true, resumeFromIngestedSignal: true });
+      expect(reprocessSignal).toHaveBeenNthCalledWith(2, expect.objectContaining({ signalLookupId: "SES#msg-sib-a" }), { skipNotify: true, resumeFromIngestedSignal: true });
     });
 
     it("approve → a sibling held by a content rule (SR-03 onboarding) stays quarantined while the primary lands", async () => {
       const primary = makeQuarantinedSignal({ id: "SES#msg-primary" });
-      const onboarding = makeQuarantinedSignal({ id: "SES#msg-onboarding" });
+      // Its arrival classified it as onboarding; approval reuses that classification.
+      const onboardingClassification = { workflow: "onboarding", workflowData: { workflow: "onboarding", onboardingType: "welcome", service: "acme" }, summary: "" } as unknown as Partial<InboundEmailSignalData>;
+      const onboarding = makeQuarantinedSignal({ id: "SES#msg-onboarding", data: onboardingClassification });
       const { store } = wireStore([primary, onboarding]);
-      classifier.classify.mockImplementation((input: { signalId: string }) => Promise.resolve(ok(input.signalId === "SES#msg-onboarding"
-        ? { workflow: "onboarding", workflowData: { workflow: "onboarding", onboardingType: "welcome", service: "acme" }, tags: [], summary: "", labels: [], actions: [] }
-        : { ...CLASSIFICATION })));
 
       const res = await post("active");
 
