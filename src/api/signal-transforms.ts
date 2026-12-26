@@ -156,12 +156,24 @@ function toApiEmailSignalData(data: EmailSignalData, source: DbSignal["source"],
   return inbound;
 }
 
+const isHtml = (fmttype: unknown) => typeof fmttype === "string" && fmttype.toLowerCase() === "text/html";
+
+/** The organizer's own HTML description: a non-derived STYLED-DESCRIPTION (RFC 9073), else Outlook's X-ALT-DESC. */
+function descriptionHtmlOf(original: import("../types/calendar.js").OriginalCalendar | undefined): string | undefined {
+  const styled = (original?.vevent.styledDescription ?? []).map(line => line.value)
+    .find(description => isHtml(description.parameters["fmttype"]) && String(description.parameters["derived"] ?? "").toUpperCase() !== "TRUE");
+  if (styled) return styled.value;
+  return original?.vevent.xProperties?.find(property => property.name === "x-alt-desc" && isHtml(property.parameters?.["fmttype"]))?.value;
+}
+
 function toApiCalendarData(type: string, data: unknown): unknown {
   if (type === "calendar_event") {
     const d = data as import("../types/calendar.js").CalendarMeetingData;
+    const descriptionHtml = descriptionHtmlOf(d.original);
     return {
       title: d.title,
       ...(d.description ? { description: d.description } : {}),
+      ...(descriptionHtml ? { descriptionHtml } : {}),
       startTime: d.startTime,
       ...(d.endTime ? { endTime: d.endTime } : {}),
       ...(d.location ? { location: d.location } : {}),

@@ -117,6 +117,8 @@ export interface OriginalVevent {
   xMicrosoftCdoImportance?: IcalLine<string>;
   xMicrosoftMsncalendarAlldayevent?: IcalLine<string>;
   xMicrosoftDisallowCounter?: IcalLine<string>;
+  /** RFC 9073 rich-text descriptions (e.g. FMTTYPE=text/html); may repeat, one not DERIVED. */
+  styledDescription?: IcalLine<StyledDescription>[];
   xAppleStructuredLocation?: IcalLine<AppleStructuredLocation>;
   xAppleTravelAdvisoryBehavior?: IcalLine<string>;
   xAppleTravelDuration?: IcalLine<string>;
@@ -130,6 +132,13 @@ export interface OriginalVevent {
 }
 
 /** X-APPLE-STRUCTURED-LOCATION: a `geo:` URI with the place's address and title as parameters. */
+/** A STYLED-DESCRIPTION value with its value type and its parameters (FMTTYPE, DERIVED, …), kept as sent. */
+export interface StyledDescription {
+  value: string;
+  type: string;
+  parameters: Record<string, IcalParameterValue>;
+}
+
 export interface AppleStructuredLocation {
   value: string;
   xAddress?: string;

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { IcsParser, parseIcs, parseIcsEvents, sanitizeUrl } from "../../../src/processor/calendar/ics-parser.js";
+import { buildForwardIcs } from "../../../src/processor/calendar/ics-builder.js";
 import { createMockLogger } from "../../helpers/mock-logger.js";
 import type { Attachment } from "../../../src/types/index.js";
 import type { ParsedCalendarEvent } from "../../../src/types/calendar.js";
@@ -867,5 +868,23 @@ describe("parseIcs — DESCRIPTION text is RFC 5545 unescaped once and otherwise
 
   it("keeps markdown, a markdown-escaped pipe and HTML entities exactly as the organizer wrote them", () => {
     expect(descriptionOf("* **18:00 – 18:30** \\| Welcome &amp; Coffee")).toBe("* **18:00 – 18:30** \\| Welcome &amp; Coffee");
+  });
+});
+
+describe("parseIcs then buildForwardIcs — an organizer's formatted description", () => {
+  const forwardedIcsOf = (extraVeventLines: string) => {
+    const result = parseIcs(toBytes(buildIcs({ veventBody: `UID:test-uid-123\r\nDTSTART:20250315T100000Z\r\nSUMMARY:Test Event\r\nORGANIZER;CN=Alice:mailto:alice@example.com\r\nDESCRIPTION:Plain text\r\n${extraVeventLines}` })));
+    if (result.isErr()) throw new Error(result.error.message);
+    return { parsed: result.value, ics: buildForwardIcs({ calendarData: result.value.calendarData as never, proxyUid: "proxy-uid", proxyOrganizer: "mailto:proxy@example.com", organizerCn: "Alice", aliasAddress: "me@example.com", attendeeAddress: "me@gmail.com" }) };
+  };
+
+  it("Outlook's X-ALT-DESC HTML description is kept and forwarded", () => {
+    const { ics } = forwardedIcsOf('X-ALT-DESC;FMTTYPE=text/html:<p><b>Agenda</b></p>');
+    expect(ics).toMatch(/X-ALT-DESC;FMTTYPE=text\/html:<p><b>Agenda<\/b><\/p>/);
+  });
+
+  it("RFC 9073 STYLED-DESCRIPTION is kept and forwarded", () => {
+    const { ics, parsed } = forwardedIcsOf('STYLED-DESCRIPTION;FMTTYPE=text/html:<p><b>Agenda</b></p>');
+    expect({ forwarded: /STYLED-DESCRIPTION/.test(ics), untracked: parsed.untrackedProperties.map(u => u.property) }).toEqual({ forwarded: true, untracked: [] });
   });
 });

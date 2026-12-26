@@ -419,6 +419,9 @@ export const CalendarPreviousValues = z.object({
 export const CalendarEventData = z.object({
   title: z.string(),
   description: z.string().optional(),
+  // The organizer's HTML description (STYLED-DESCRIPTION or X-ALT-DESC), when they sent one.
+  // Untrusted organizer HTML: render it only in a sandboxed frame.
+  descriptionHtml: z.string().optional(),
   startTime: z.string(),
   endTime: z.string().optional(),
   location: z.string().optional(),

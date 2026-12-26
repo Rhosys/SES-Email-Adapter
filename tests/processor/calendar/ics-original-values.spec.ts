@@ -43,7 +43,9 @@ const withVtimezone = (replace: (line: string) => string) =>
 describe("ACCOUNTED_ICAL_PROPERTIES", () => {
   it("accounts for exactly the properties ical.js knows, so a library upgrade that adds one fails here", () => {
     const icalJsProperties = Object.keys(ICAL.design.icalendar.property).sort();
-    const accountedStandardProperties = [...ACCOUNTED_ICAL_PROPERTIES].filter(name => !name.startsWith("x-")).sort();
+    // RFC 9073 properties we track that ical.js does not know yet.
+    const beyondIcalJs = ["styled-description"];
+    const accountedStandardProperties = [...ACCOUNTED_ICAL_PROPERTIES].filter(name => !name.startsWith("x-") && !beyondIcalJs.includes(name)).sort();
     expect(accountedStandardProperties).toEqual(icalJsProperties);
   });
 });

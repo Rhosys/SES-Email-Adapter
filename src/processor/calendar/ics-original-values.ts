@@ -1,7 +1,7 @@
 import ICAL from "ical.js";
 import type {
   AppleStructuredLocation, CalendarMeetingData, IcalLine, IcalParameterValue, IcalTime, OriginalCalendar,
-  OriginalVcalendar, OriginalVevent, OriginalVtimezone, OriginalVtimezoneRule, OriginalXProperty,
+  OriginalVcalendar, OriginalVevent, OriginalVtimezone, OriginalVtimezoneRule, OriginalXProperty, StyledDescription,
 } from "../../types/calendar.js";
 
 type IcalComponent = InstanceType<typeof ICAL.Component>;
@@ -131,6 +131,17 @@ const APPLE_STRUCTURED_LOCATION: ValueCodec<AppleStructuredLocation> = {
   ownParameters: Object.values(APPLE_LOCATION_PARAMETERS),
 };
 
+// STYLED-DESCRIPTION has no default value type, so the line's own type and every non-X parameter
+// (FMTTYPE, DERIVED, ALTREP, LANGUAGE) are kept to write it back exactly as sent.
+const STYLED_DESCRIPTION: ValueCodec<StyledDescription> = {
+  decode: property => ({
+    value: String(jCalValues(property)[0]),
+    type: property.type,
+    parameters: Object.fromEntries(Object.entries(jCalParameters(property)).filter(([name]) => !name.startsWith("x-"))),
+  }),
+  encode: description => ({ parameters: description.parameters, type: description.type, values: [description.value] }),
+};
+
 // ---------------------------------------------------------------------------
 // Fields: which iCalendar property each typed field holds, and whether it may repeat.
 // ---------------------------------------------------------------------------
@@ -162,6 +173,7 @@ const VEVENT_FIELDS: FieldsFor<Omit<OriginalVevent, "xProperties" | "otherXParam
   contact: many("contact", TEXT),
   comment: many("comment", TEXT),
   geo: one("geo", GEO),
+  styledDescription: many("styled-description", STYLED_DESCRIPTION),
   xGoogleConference: one("x-google-conference", UNKNOWN),
   xMicrosoftCdoBusystatus: one("x-microsoft-cdo-busystatus", UNKNOWN),
   xMicrosoftCdoIntendedstatus: one("x-microsoft-cdo-intendedstatus", UNKNOWN),

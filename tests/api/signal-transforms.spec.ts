@@ -326,3 +326,38 @@ describe("toApiSignal — calendar event signal rsvpResponse", () => {
     expect(api.data).not.toHaveProperty("rsvpResponse");
   });
 });
+
+// An organizer's formatted description (RFC 9073 STYLED-DESCRIPTION, or Outlook's X-ALT-DESC) is
+// offered alongside the plain DESCRIPTION, so the client can show the formatting the organizer wrote.
+describe("toApiSignal — calendar event descriptionHtml", () => {
+  function calendarSignal(vevent: Record<string, unknown>): AnySignal {
+    return {
+      id: "sgn-cal-1", signalLookupId: "sgn-meeting", threadId: "thr-1", accountId: "acct-1",
+      source: "signal", type: "calendar_event", status: "active", labels: [], createdAt: "2025-03-16T09:00:00Z",
+      data: {
+        title: "Standup", description: "Plain text", startTime: "2025-03-20T10:00:00Z", organizer: "alice@example.com", attendees: [],
+        veventUid: "uid-1", originalVeventUid: "uid-1", method: "REQUEST", sequence: 1, linkedSignalId: "sgn-email-2",
+        original: { vevent, vcalendar: {}, vtimezones: [] },
+      },
+    } as AnySignal;
+  }
+  const dataOf = (vevent: Record<string, unknown>) => toApiSignal(calendarSignal(vevent), "https://cdn").data as Record<string, unknown>;
+  const styled = (value: string, parameters: Record<string, string>) => ({ value: { value, type: "unknown", parameters } });
+  const altDesc = (value: string, fmttype: string) => ({ name: "x-alt-desc", value, parameters: { fmttype } });
+
+  it("prefers the HTML STYLED-DESCRIPTION the organizer wrote, not a derived one", () => {
+    expect(dataOf({ styledDescription: [styled("<p>derived</p>", { fmttype: "text/html", derived: "TRUE" }), styled("<p>Agenda</p>", { fmttype: "text/html" })] })).toMatchObject({ description: "Plain text", descriptionHtml: "<p>Agenda</p>" });
+  });
+
+  it("falls back to Outlook's X-ALT-DESC HTML", () => {
+    expect(dataOf({ xProperties: [altDesc("<p>Agenda</p>", "text/html")] })).toMatchObject({ descriptionHtml: "<p>Agenda</p>" });
+  });
+
+  it.each([
+    { label: "no formatted description", vevent: {} },
+    { label: "a STYLED-DESCRIPTION that is not HTML", vevent: { styledDescription: [styled("{\\rtf1}", { fmttype: "application/rtf" })] } },
+    { label: "an X-ALT-DESC that is not HTML", vevent: { xProperties: [altDesc("plain", "text/plain")] } },
+  ])("has no descriptionHtml with $label", ({ vevent }) => {
+    expect(dataOf(vevent)).not.toHaveProperty("descriptionHtml");
+  });
+});
