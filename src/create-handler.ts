@@ -296,7 +296,7 @@ export function createHandler(root: HandlerDependencies) {
         return ok(undefined);
       }
       const emxResult = await emxInboundWorker.process(payload, sqsMessageId, receiveCount);
-      await auroraTransactionScopeExperiment.runAndReport({ sqsMessageId, receiveCount, inbound: payload });
+      await auroraTransactionScopeExperiment.runAndReport();
       return emxResult;
     }
 
@@ -432,7 +432,7 @@ export function createHandler(root: HandlerDependencies) {
     }
 
     const result = await processor.processInbound(message, receiveCount);
-    await auroraTransactionScopeExperiment.runAndReport({ sqsMessageId, receiveCount, inbound: message });
+    await auroraTransactionScopeExperiment.runAndReport();
     if (result.isErr() && result.error.kind === "no_account_for_recipient") return ok(undefined);
     if (result.isErr()) return err(processorError(result.error));
     return ok(undefined);

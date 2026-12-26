@@ -165,6 +165,12 @@ vi.mock("../src/database/thread-matcher.js", () => ({
   createSearchDatabase: () => ({ upsertEmbedding: vi.fn().mockResolvedValue({ isOk: () => true, value: undefined }) }),
 }));
 
+const mockEmxProcess = vi.fn().mockResolvedValue({ isOk: () => true, isErr: () => false, value: undefined });
+vi.mock("../src/external-exchanges/emx-inbound-worker.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/external-exchanges/emx-inbound-worker.js")>(),
+  EmxInboundWorker: vi.fn().mockImplementation(() => ({ process: mockEmxProcess })),
+}));
+
 const mockRunExperiment = vi.fn().mockResolvedValue(undefined);
 vi.mock("../src/database/aurora-transaction-scope-experiment.js", () => ({
   AuroraTransactionScopeExperiment: vi.fn().mockImplementation(() => ({ runAndReport: mockRunExperiment })),
@@ -301,8 +307,19 @@ describe("Handler: SQS/SNS envelope routing", () => {
     await handler(event, dummyContext);
 
     expect(mockRunExperiment).toHaveBeenCalledTimes(1);
-    expect(mockRunExperiment).toHaveBeenCalledWith({ sqsMessageId: "msg-1", receiveCount: 1, inbound: expect.objectContaining({ compositeMailMessageId: "ses-ses-msg-exp" }) });
+    expect(mockRunExperiment).toHaveBeenCalledWith();
     expect(mockRunExperiment.mock.invocationCallOrder[0]).toBeGreaterThan(mockProcessRecord.mock.invocationCallOrder[0]!);
+  });
+
+  it("every email from an EMX mailbox runs the experiment once, after the EMX inbound worker processed it", async () => {
+    const payload = { source: "gmail", providerMessageId: "m-1", emxId: "emx-1", accountId: "acct-1" };
+    const event = { Records: [{ ...makeSqsEvent({}).Records[0]!, body: JSON.stringify(payload), messageAttributes: { messageType: { stringValue: "emx_inbound", dataType: "String" } } }] };
+
+    await handler(event, dummyContext);
+
+    expect(mockEmxProcess).toHaveBeenCalledWith(payload, "msg-1", 1);
+    expect(mockRunExperiment).toHaveBeenCalledTimes(1);
+    expect(mockRunExperiment.mock.invocationCallOrder[0]).toBeGreaterThan(mockEmxProcess.mock.invocationCallOrder[0]!);
   });
 
   it("an SES feedback notification does not run the experiment", async () => {

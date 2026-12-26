@@ -5,7 +5,7 @@ import { getDbForCluster, toAuroraQueryError } from "./thread-matcher.js";
 import type { Logger } from "../logger.js";
 
 /**
- * A one-week probe against the production Aurora cluster, run on every inbound email, because
+ * A one-week probe against the production Aurora cluster, run after every inbound email, because
  * there is no other cluster to try it on. Before production transactions switch from
  * `SET LOCAL app.current_account_id = '…'` to a parameterized `set_config` with a `lock_timeout`,
  * it confirms that Aurora through the Data API:
@@ -13,31 +13,28 @@ import type { Logger } from "../logger.js";
  *   2. fails a statement waiting behind another transaction's lock under `lock_timeout`, with an
  *      error our classifier reads as `table_locked`.
  * It touches no table: the lock is a transaction-scoped advisory lock on a random key, released
- * when its transaction ends. Remove it, and its call in create-handler, once the week is over.
+ * when its transaction ends. Remove it, and its calls in create-handler, once the week is over.
  */
 export const EXPERIMENT_ENDS_AT = new Date("2027-01-02T00:00:00Z").toISOString();
 
 /** Contains a quote, so a value that survives unchanged proves it was bound, not interpolated. */
 export const PROBE_ACCOUNT_ID = "acct-scope-probe'quote";
 const PROBE_LOCK_TIMEOUT = "2s";
+const WAITER_LOCK_TIMEOUT = "100ms";
+
+/** The error, without anything that differs per call (request ids, stack traces). */
+type ErrorResult = { errorName: string | undefined; errorMessage: string; classifiedAs: string };
 
 type ScopeCheck =
   | { outcome: "confirmed" | "mismatched"; expectedAccountId: string; observedAccountId: unknown; expectedLockTimeout: string; observedLockTimeout: unknown }
-  | { outcome: "failed"; errorName: string | undefined; errorMessage: string; classifiedAs: string; error: unknown };
+  | ({ outcome: "failed" } & ErrorResult);
 
 type LockCheck =
-  | { outcome: "confirmed" | "failed_differently"; classifiedAs: string; errorName: string | undefined; errorMessage: string; waitedMs: number; error: unknown }
+  | ({ outcome: "confirmed" | "failed_differently"; waitedMs: number } & ErrorResult)
   | { outcome: "lock_acquired"; waitedMs: number }
-  | { outcome: "failed"; errorName: string | undefined; errorMessage: string; classifiedAs: string; error: unknown };
+  | ({ outcome: "failed" } & ErrorResult);
 
-interface ExperimentContext {
-  sqsMessageId: string;
-  receiveCount: number;
-  /** The SES inbound message or the EMX inbound payload whose arrival ran the probe. */
-  inbound: unknown;
-}
-
-function describeError(e: unknown, operation: string) {
+function describeError(e: unknown, operation: string): ErrorResult {
   const classified = toAuroraQueryError(e, operation);
   // Drizzle wraps the Data API's error; the SDK error's name (e.g. BadRequestException) is on its cause.
   const sdkError = e instanceof Error && e.cause instanceof Error ? e.cause : e;
@@ -45,20 +42,45 @@ function describeError(e: unknown, operation: string) {
     errorName: sdkError instanceof Error ? sdkError.name : undefined,
     errorMessage: classified.message,
     classifiedAs: classified.kind === "aurora_error" ? classified.type : classified.kind,
-    error: e,
   };
+}
+
+function describeScopeCheck(check: ScopeCheck): string {
+  const subject = "Check 1, a bound-parameter set_config(…, true) inside a Data API transaction:";
+  switch (check.outcome) {
+    case "confirmed":
+      return `${subject} CONFIRMED. Aurora kept the bound account ID (which contains a quote) and lock_timeout = ${check.expectedLockTimeout} for the rest of the transaction, so scopeTransaction can set the account with a bound parameter instead of interpolating it into SET LOCAL.`;
+    case "mismatched":
+      return `${subject} MISMATCHED. Aurora read back app.current_account_id = ${JSON.stringify(check.observedAccountId)} and lock_timeout = ${JSON.stringify(check.observedLockTimeout)} instead of the bound values, so scopeTransaction must keep SET LOCAL: switching would scope queries to the wrong account, or to none.`;
+    case "failed":
+      return `${subject} COULD NOT RUN (${check.classifiedAs}: ${check.errorMessage}). It proves nothing either way.`;
+  }
+}
+
+function describeLockCheck(check: LockCheck): string {
+  const subject = `Check 2, a statement waiting under lock_timeout = ${WAITER_LOCK_TIMEOUT} on an advisory lock another transaction holds:`;
+  switch (check.outcome) {
+    case "confirmed":
+      return `${subject} CONFIRMED. It failed after ${check.waitedMs}ms with an error our classifier reads as table_locked, so with lock_timeout set, a migration's lock makes Aurora statements fail fast and retry instead of queueing traffic behind it.`;
+    case "failed_differently":
+      return `${subject} FAILED DIFFERENTLY. It failed after ${check.waitedMs}ms as ${check.classifiedAs} (${check.errorName}: ${check.errorMessage}), not table_locked, so a lock would not be retried as a lock; the classifier or the lock_timeout design must change before the switch.`;
+    case "lock_acquired":
+      return `${subject} LOCK ACQUIRED after ${check.waitedMs}ms. The waiter got a lock another transaction held, so the two Data API transactions did not exclude each other as expected and lock_timeout's effect is unproven.`;
+    case "failed":
+      return `${subject} COULD NOT RUN (${check.classifiedAs}: ${check.errorMessage}). It proves nothing either way.`;
+  }
 }
 
 export class AuroraTransactionScopeExperiment {
   constructor(private readonly logger: Logger) {}
 
   /** Never throws and never fails the email: every outcome, including a failing cluster, is reported. */
-  async runAndReport(context: ExperimentContext): Promise<void> {
+  async runAndReport(): Promise<void> {
     if (Date.now() >= new Date(EXPERIMENT_ENDS_AT).getTime()) return;
     const cluster = getPrimaryThreadMatcherRegistry();
     const scopeCheck = await this.checkParameterizedScope(cluster);
     const lockCheck = await this.checkLockTimeout(cluster);
-    this.report({ ...context, registryId: cluster.registryId, experimentEndsAt: EXPERIMENT_ENDS_AT, scopeCheck, lockCheck });
+    this.report({ registryId: cluster.registryId, experimentEndsAt: EXPERIMENT_ENDS_AT, scopeCheck, lockCheck });
   }
 
   private async checkParameterizedScope(cluster: ReturnType<typeof getPrimaryThreadMatcherRegistry>): Promise<ScopeCheck> {
@@ -87,7 +109,7 @@ export class AuroraTransactionScopeExperiment {
         try {
           await db.transaction(async (waiter) => {
             // statement_timeout bounds the wait if lock_timeout turns out not to apply.
-            await waiter.execute(sql`SELECT set_config('lock_timeout', '100ms', true), set_config('statement_timeout', '1s', true)`);
+            await waiter.execute(sql`SELECT set_config('lock_timeout', ${sql.raw(`'${WAITER_LOCK_TIMEOUT}'`)}, true), set_config('statement_timeout', '1s', true)`);
             await waiter.execute(sql`SELECT pg_advisory_xact_lock(${key}::bigint)`);
           });
           return { outcome: "lock_acquired" as const, waitedMs: Date.now() - startedAt };
@@ -101,18 +123,18 @@ export class AuroraTransactionScopeExperiment {
     }
   }
 
-  private report(result: ExperimentContext & { registryId: string; experimentEndsAt: string; scopeCheck: ScopeCheck; lockCheck: LockCheck }): void {
-    const { scopeCheck, lockCheck } = result;
-    const lockSummary = lockCheck.outcome === "confirmed" ? `confirmed (${lockCheck.classifiedAs})`
-      : lockCheck.outcome === "failed_differently" ? `failed differently (${lockCheck.classifiedAs})`
-      : lockCheck.outcome === "failed" ? `could not run (${lockCheck.classifiedAs})`
-      : "did not time out (the waiter got the lock)";
-    const scopeSummary = scopeCheck.outcome === "failed" ? `could not run (${scopeCheck.classifiedAs})` : scopeCheck.outcome;
+  /** Only the experiment's results go in: nothing about the email whose arrival ran it. */
+  private report(result: { registryId: string; experimentEndsAt: string; scopeCheck: ScopeCheck; lockCheck: LockCheck }): void {
+    const supportsSwitch = result.scopeCheck.outcome === "confirmed" && result.lockCheck.outcome === "confirmed";
+    const verdict = supportsSwitch
+      ? "This report supports switching scopeTransaction to set_config with lock_timeout."
+      : "This report blocks switching scopeTransaction: keep SET LOCAL.";
     this.logger.reportToDevTeam(
-      `Aurora transaction-scope experiment on ${result.registryId}: parameterized set_config ${scopeSummary}; lock_timeout ${lockSummary}.`
-      + " Why reported: production Aurora transactions still scope the account with SET LOCAL and set no lock_timeout. We want to replace that with one parameterized set_config that also sets lock_timeout, so a migration's lock makes a statement fail fast as table_locked instead of queueing traffic; there is no other cluster to prove it on, so every inbound email probes it here until " + result.experimentEndsAt + "."
-      + " Research: across the week's reports, whether the set_config check is always confirmed (the bound value, which contains a quote, reads back unchanged) and the lock check is always confirmed (the waiter failed as table_locked after about 100ms). Any mismatched, failed-differently or lock-acquired report means the switch is not safe as designed; its errorMessage shows what Aurora actually did."
-      + " Action: once a week of reports are all confirmed, switch scopeTransaction in thread-matcher.ts to the set_config form and delete this experiment and its call in create-handler; if any report is not confirmed, adjust the design to what the reports show first."
+      `Aurora transaction-scope experiment on ${result.registryId}. ${describeScopeCheck(result.scopeCheck)} ${describeLockCheck(result.lockCheck)} ${verdict}`
+      + ` The experiment is NOT over: it runs after every inbound email until ${result.experimentEndsAt}. After then, delete src/database/aurora-transaction-scope-experiment.ts and its two calls in create-handler, and switch scopeTransaction only if every report of the week supported it.`
+      + " Why reported: production Aurora transactions scope the account with SET LOCAL and set no lock_timeout, so a migration's lock queues traffic instead of failing fast; the parameterized set_config replacement can only be proven on the production cluster, because there is no other."
+      + " Research: whether every report of the week has both checks CONFIRMED; any other outcome names what Aurora actually did."
+      + " Action: none until the experiment is over; then switch or not as above, and remove the experiment."
       + " Assumptions: statements sharing a Data API transactionId run on one connection; a transaction-scoped advisory lock on a random key touches no table and is released when its transaction ends; lock_timeout applies to advisory-lock waits."
       + " Why this TRACK exists: there is no dev cluster, so production traffic is the only place to verify the Data API's behaviour before production transactions depend on it.",
       { code: "aurora.transaction_scope_experiment", ...result },
