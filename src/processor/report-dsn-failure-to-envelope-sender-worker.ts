@@ -44,7 +44,7 @@ export class ReportDSNFailureToEnvelopeSenderWorker {
 
     const result = await adapterResult.value.reportDSNFailureToEnvelopeSender({ providerMessageId: payload.providerMessageId, recipient: payload.recipient, bounceSender, status: payload.status });
     if (result.isOk()) {
-      this.logger.reportToDevTeam("DSN failure report sent to the authenticated envelope sender.", { code: "report_dsn_failure_to_envelope_sender.sent", ...logContext, sesDeliveryConfirmationMessageId: result.value.sesDeliveryConfirmationMessageId });
+      this.logger.info("DSN failure report sent to the authenticated envelope sender.", { code: "report_dsn_failure_to_envelope_sender.sent", ...logContext, sesDeliveryConfirmationMessageId: result.value.sesDeliveryConfirmationMessageId });
       return ok(undefined);
     }
 
