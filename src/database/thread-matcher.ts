@@ -166,13 +166,15 @@ function errorReason(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+const LOCK_TIMEOUT = "2s";
+
 /**
- * Starts every Aurora transaction by scoping it to the account for row-level security.
- * SET LOCAL does not accept bind parameters; accountId is an internal value from DDB (not user
- * input), so it is interpolated with its quotes escaped.
+ * Starts every Aurora transaction: scopes it to the account for row-level security, and bounds how
+ * long a statement waits for a lock. A migration holding the table makes the statement fail as
+ * table_locked after LOCK_TIMEOUT (and be retried) instead of queueing every later query behind it.
  */
-async function scopeTransaction(tx: { execute: (query: ReturnType<typeof sql.raw>) => Promise<unknown> }, accountId: string): Promise<void> {
-  await tx.execute(sql.raw(`SET LOCAL app.current_account_id = '${accountId.replace(/'/g, "''")}'`));
+async function scopeTransaction(tx: { execute: (query: ReturnType<typeof sql>) => Promise<unknown> }, accountId: string): Promise<void> {
+  await tx.execute(sql`SELECT set_config('app.current_account_id', ${accountId}, true), set_config('lock_timeout', ${sql.raw(`'${LOCK_TIMEOUT}'`)}, true)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -233,7 +235,7 @@ function sleep(ms: number): Promise<void> {
 
 const dbCache = new Map<string, AwsDataApiPgDatabase>();
 
-export function getDbForCluster(cluster: ClusterRegistryEntry): AwsDataApiPgDatabase {
+function getDbForCluster(cluster: ClusterRegistryEntry): AwsDataApiPgDatabase {
   let db = dbCache.get(cluster.registryId);
   if (!db) {
     const client = new RDSDataClient({});

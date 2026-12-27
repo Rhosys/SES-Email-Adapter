@@ -80,7 +80,7 @@ type HttpAuthorizerResponse = {
 // ---------------------------------------------------------------------------
 
 export function createHandler(root: HandlerDependencies) {
-  const { logger, processor, rsvpProcessor, mailDomain, onboardingHandler, domainHealthJob, healthcheckJob, reindexWorker, draftSendWorker, followupHandler, calendarReminderHandler, digestDispatcher, digestWorker, sesFeedbackProcessor, authService, deviceStore, emxInboundWorker, emxDispatchWorker, emxIdleWorker, reportDSNFailureToEnvelopeSenderWorker, auroraTransactionScopeExperiment, wsDeliverer, app } = root;
+  const { logger, processor, rsvpProcessor, mailDomain, onboardingHandler, domainHealthJob, healthcheckJob, reindexWorker, draftSendWorker, followupHandler, calendarReminderHandler, digestDispatcher, digestWorker, sesFeedbackProcessor, authService, deviceStore, emxInboundWorker, emxDispatchWorker, emxIdleWorker, reportDSNFailureToEnvelopeSenderWorker, wsDeliverer, app } = root;
 
   // ---------------------------------------------------------------------------
   // Lambda entry point
@@ -295,9 +295,7 @@ export function createHandler(root: HandlerDependencies) {
         logger.error("Malformed emx_inbound payload — missing required fields. Dropping.", { code: "handler.sqs.malformed_emx_inbound", sqsMessageId });
         return ok(undefined);
       }
-      const emxResult = await emxInboundWorker.process(payload, sqsMessageId, receiveCount);
-      await auroraTransactionScopeExperiment.runAndReport();
-      return emxResult;
+      return emxInboundWorker.process(payload, sqsMessageId, receiveCount);
     }
 
     if (messageType === MSG_TYPE_EMX_DISPATCH) {
@@ -432,7 +430,6 @@ export function createHandler(root: HandlerDependencies) {
     }
 
     const result = await processor.processInbound(message, receiveCount);
-    await auroraTransactionScopeExperiment.runAndReport();
     if (result.isErr() && result.error.kind === "no_account_for_recipient") return ok(undefined);
     if (result.isErr()) return err(processorError(result.error));
     return ok(undefined);

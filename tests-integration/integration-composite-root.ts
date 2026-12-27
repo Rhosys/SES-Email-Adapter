@@ -98,8 +98,6 @@ export class IntegrationCompositeRoot implements HandlerDependencies {
   public readonly emxDispatchWorker = notWired<HandlerDependencies['emxDispatchWorker']>('emxDispatchWorker');
   public readonly emxIdleWorker = notWired<HandlerDependencies['emxIdleWorker']>('emxIdleWorker');
   public readonly reportDSNFailureToEnvelopeSenderWorker = notWired<HandlerDependencies['reportDSNFailureToEnvelopeSenderWorker']>('reportDSNFailureToEnvelopeSenderWorker');
-  /** MiniStack has no Aurora to probe; every inbound email still calls it. */
-  public readonly auroraTransactionScopeExperiment = { runAndReport: async () => undefined } as unknown as HandlerDependencies['auroraTransactionScopeExperiment'];
   public readonly wsDeliverer = notWired<HandlerDependencies['wsDeliverer']>('wsDeliverer');
 
   constructor() {

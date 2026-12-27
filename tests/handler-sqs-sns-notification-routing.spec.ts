@@ -171,11 +171,6 @@ vi.mock("../src/external-exchanges/emx-inbound-worker.js", async (importOriginal
   EmxInboundWorker: vi.fn().mockImplementation(() => ({ process: mockEmxProcess })),
 }));
 
-const mockRunExperiment = vi.fn().mockResolvedValue(undefined);
-vi.mock("../src/database/aurora-transaction-scope-experiment.js", () => ({
-  AuroraTransactionScopeExperiment: vi.fn().mockImplementation(() => ({ runAndReport: mockRunExperiment })),
-}));
-
 vi.mock("../src/jobs/reindex/reindex-worker.js", () => ({
   ReindexWorker: vi.fn().mockImplementation(() => ({})),
 }));
@@ -295,36 +290,6 @@ describe("Handler: SQS/SNS envelope routing", () => {
     expect(mockProcessRecord).toHaveBeenCalledTimes(1);
     expect(mockProcessNotification).not.toHaveBeenCalled();
     expect(result).toEqual({ batchItemFailures: [] });
-  });
-
-  it("every inbound email runs the Aurora transaction-scope experiment once, after it is processed", async () => {
-    const event = makeSqsEvent({
-      notificationType: "Received",
-      mail: { messageId: "ses-msg-exp", timestamp: "2026-07-11T00:00:00Z", destination: ["dest@example.com"] },
-      receipt: { recipients: ["dest@example.com"], dkimVerdict: { status: "PASS" }, dmarcVerdict: { status: "PASS" }, action: { objectKey: "inbound/ses-msg-exp" } },
-    });
-
-    await handler(event, dummyContext);
-
-    expect(mockRunExperiment).toHaveBeenCalledTimes(1);
-    expect(mockRunExperiment).toHaveBeenCalledWith();
-    expect(mockRunExperiment.mock.invocationCallOrder[0]).toBeGreaterThan(mockProcessRecord.mock.invocationCallOrder[0]!);
-  });
-
-  it("every email from an EMX mailbox runs the experiment once, after the EMX inbound worker processed it", async () => {
-    const payload = { source: "gmail", providerMessageId: "m-1", emxId: "emx-1", accountId: "acct-1" };
-    const event = { Records: [{ ...makeSqsEvent({}).Records[0]!, body: JSON.stringify(payload), messageAttributes: { messageType: { stringValue: "emx_inbound", dataType: "String" } } }] };
-
-    await handler(event, dummyContext);
-
-    expect(mockEmxProcess).toHaveBeenCalledWith(payload, "msg-1", 1);
-    expect(mockRunExperiment).toHaveBeenCalledTimes(1);
-    expect(mockRunExperiment.mock.invocationCallOrder[0]).toBeGreaterThan(mockEmxProcess.mock.invocationCallOrder[0]!);
-  });
-
-  it("an SES feedback notification does not run the experiment", async () => {
-    await handler(makeSqsEvent(sesDeliveryEvent()), dummyContext);
-    expect(mockRunExperiment).not.toHaveBeenCalled();
   });
 
   it("routes on receipt.recipients (envelope) not mail.destination (headers) — picks the matched address even when headers list a different To", async () => {
