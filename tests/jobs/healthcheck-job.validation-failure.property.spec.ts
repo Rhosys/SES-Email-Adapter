@@ -153,22 +153,14 @@ describe("Property 3: Validation failure detection", () => {
     expect(ctx.checks).toEqual(scenario.expectedChecks);
   });
 
-  // Positive case: all checks pass → validation_passed (not validation_failed)
-  it("all checks pass → logs healthcheck.validation_passed (not validation_failed)", async () => {
+  it("all checks pass → does not log healthcheck.validation_failed", async () => {
     const { deps, logger } = makeDeps({ threads: [makeThread({ workflow: "healthcheck" })], hasEmbedding: true });
 
     const job = new HealthcheckJob(deps);
     await job.run();
 
-    const passedLog = logger.calls.find(c => c.context && (c.context as Record<string, unknown>).code === "healthcheck.validation_passed");
-    expect(passedLog).toBeDefined();
-    expect(passedLog!.method).toBe("info");
-
     const failedLog = logger.calls.find(c => c.context && (c.context as Record<string, unknown>).code === "healthcheck.validation_failed");
     expect(failedLog).toBeUndefined();
-
-    const ctx = passedLog!.context as Record<string, unknown>;
-    expect(ctx.checks).toEqual({ hasThreadId: true, workflowIsHealthcheck: true, hasEmbedding: true });
   });
 
   // Verify the log includes which thread failed

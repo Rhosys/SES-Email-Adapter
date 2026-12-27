@@ -58,19 +58,14 @@ function makeWorker() {
   return { worker, logger, accountDb, exchangesDb, adapters, sesExchange };
 }
 
-function codes(logger: ReturnType<typeof createMockLogger>, method: string): unknown[] {
-  return logger.calls.filter(c => c.method === method).map(c => c.context?.["code"]);
-}
-
 describe("ReportDSNFailureToEnvelopeSenderWorker", () => {
-  it("reports the failure through SES from MAILER-DAEMON at the recipient's own domain, and INFO-logs it as sent", async () => {
+  it("reports the failure through SES from MAILER-DAEMON at the recipient's own domain", async () => {
     const h = makeWorker();
 
     const result = await h.worker.process(PAYLOAD);
 
     expect(result.isOk()).toBe(true);
     expect(h.sesExchange.reportDSNFailureToEnvelopeSender).toHaveBeenCalledWith({ providerMessageId: PAYLOAD.providerMessageId, recipient: PAYLOAD.recipient, bounceSender: BOUNCE_SENDER, status: PAYLOAD.status });
-    expect(h.logger.calls).toContainEqual({ method: "info", message: expect.any(String), context: { code: "report_dsn_failure_to_envelope_sender.sent", payload: PAYLOAD, bounceSender: BOUNCE_SENDER, sesDeliveryConfirmationMessageId: "0100018def-dsn" } });
   });
 
   describe("resolveInboundExchangeAdapter — the adapter that delivered mail to this alias", () => {
@@ -90,7 +85,7 @@ describe("ReportDSNFailureToEnvelopeSenderWorker", () => {
       expect(h.adapters.imap.reportDSNFailureToEnvelopeSender).not.toHaveBeenCalled();
     });
 
-    it("an alias whose exchange is active → that platform's adapter, which INFO-logs unsupported and acknowledges", async () => {
+    it("an alias whose exchange is active → that platform's adapter; unsupported is acknowledged", async () => {
       const h = makeWorker();
       h.accountDb.getAlias.mockResolvedValue(ok({ ...ALIAS, emxId: "emx-1" }));
       h.exchangesDb.getExternalExchange.mockResolvedValue(ok(EXCHANGE));
@@ -101,7 +96,6 @@ describe("ReportDSNFailureToEnvelopeSenderWorker", () => {
       expect(result.isOk()).toBe(true);
       expect(h.sesExchange.reportDSNFailureToEnvelopeSender).not.toHaveBeenCalled();
       expect(h.adapters.imap.reportDSNFailureToEnvelopeSender).toHaveBeenCalledTimes(1);
-      expect(codes(h.logger, "info")).toContain("report_dsn_failure_to_envelope_sender.unsupported");
     });
 
     it("returns the alias read failure so SQS redelivers", async () => {

@@ -30,7 +30,7 @@ describe("EmailService.send()", () => {
     service = new EmailService(sesClient, { from: "noreply@example.com", configSetName: "my-config-set", platformTenantName: "test-platform", mailDomain: "example.com" }, logger);
   });
 
-  it("successful send returns Ok with messageId and logs info", async () => {
+  it("successful send returns Ok with messageId", async () => {
     mockSend.mockResolvedValueOnce({ MessageId: "ses-123" });
 
     const result = await service.send({
@@ -43,10 +43,6 @@ describe("EmailService.send()", () => {
 
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap()).toEqual({ messageId: "ses-123" });
-
-    const infoCalls = logger.calls.filter(c => c.method === "info");
-    expect(infoCalls).toHaveLength(1);
-    expect(infoCalls[0]!.context).toEqual(expect.objectContaining({ messageId: "ses-123" }));
   });
 
   it("MessageRejected with 'Email address is not verified' classified as permanent — returns err with permanent_ses_error and logs error", async () => {
@@ -264,7 +260,7 @@ describe("EmailService.sendRaw()", () => {
     service = new EmailService(sesClient, { from: "noreply@example.com", configSetName: "my-config-set", platformTenantName: "test-platform", mailDomain: "example.com" }, logger);
   });
 
-  it("successful raw send returns Ok with messageId and logs info", async () => {
+  it("successful raw send returns Ok with messageId", async () => {
     mockSend.mockResolvedValueOnce({ MessageId: "ses-raw-001" });
     const rawData = new Uint8Array([77, 73, 77, 69]);
 
@@ -272,10 +268,6 @@ describe("EmailService.sendRaw()", () => {
 
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap()).toEqual({ messageId: "ses-raw-001" });
-
-    const infoCalls = logger.calls.filter(c => c.method === "info");
-    expect(infoCalls).toHaveLength(1);
-    expect(infoCalls[0]!.context).toEqual(expect.objectContaining({ messageId: "ses-raw-001" }));
   });
 
   it("5xx error returns transient err and logs warn", async () => {

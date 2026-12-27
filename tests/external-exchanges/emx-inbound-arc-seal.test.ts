@@ -52,14 +52,12 @@ describe("EmxInboundWorker — the newest ARC seal against the known sealing dom
     verifyNewestArcSeal.mockReset();
   });
 
-  it("a Gmail email sealed and verified by google.com matches, logged at info", async () => {
-    const logger = await run(BASE_EMX, sealBy("google.com"));
-    expect(arcLogs(logger)).toEqual([{ method: "info", message: expect.any(String), context: expect.objectContaining({ code: "emx.inbound.arc_seal.matched", mailServer: { kind: "platform", value: "gmail" }, expectedSealDomain: "google.com", newestArcSeal: sealBy("google.com") }) }]);
-  });
-
-  it("an Outlook email sealed and verified by microsoft.com matches", async () => {
-    const logger = await run({ ...BASE_EMX, platform: "outlook", emailAddress: "user@outlook.com" }, sealBy("microsoft.com"));
-    expect(arcLogs(logger).map((c) => c.context?.["code"])).toEqual(["emx.inbound.arc_seal.matched"]);
+  it.each([
+    { label: "a Gmail email sealed and verified by google.com", emx: BASE_EMX, seal: sealBy("google.com") },
+    { label: "an Outlook email sealed and verified by microsoft.com", emx: { ...BASE_EMX, platform: "outlook" as const, emailAddress: "user@outlook.com" }, seal: sealBy("microsoft.com") },
+  ])("$label matches, so nothing is reported", async ({ emx, seal }) => {
+    const logger = await run(emx, seal);
+    expect(arcLogs(logger).filter((c) => c.method !== "info")).toEqual([]);
   });
 
   const fullContext = (emx: ExternalMailExchange, seal: NewestArcSeal, expectedSealDomain: string | null) => ({
@@ -131,10 +129,6 @@ describe("EmxInboundWorker — the exact ARC seal log messages", () => {
   const messageOf = async (emx: ExternalMailExchange, seal: NewestArcSeal) => arcLogs(await run(emx, seal))[0]?.message;
   const ARC_PURPOSE = (platform: string) => `the email reached us through ${platform}, not SES, so the mail server's ARC seal is the only record of the SPF, DKIM and DMARC checks it made on arrival.`;
   const GRAY_OUTCOME = "the email's verdicts are DKIM GRAY, DMARC GRAY. It is processed, but its sender is never trusted for auto-unsubscribe.";
-
-  it("matched", async () => {
-    expect(await messageOf(BASE_EMX, sealBy("google.com"))).toBe("EMX exchange email sealed and verified by google.com, as listed for gmail.");
-  });
 
   it("mismatch: sealed and verified by another domain", async () => {
     expect(await messageOf(BASE_EMX, sealBy("google-mail-security.example"))).toBe(

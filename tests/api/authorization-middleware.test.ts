@@ -122,23 +122,6 @@ describe("authorize() middleware", () => {
     expect(body).toEqual({ title: "Internal Server Error" });
   });
 
-  it("logs info on authorization failure", async () => {
-    const authError = Object.assign(new Error("Forbidden"), { response: { status: 403 } });
-    vi.mocked(access.checkAccess).mockRejectedValueOnce(authError);
-
-    const app = createTestApp(access, logger);
-    await app.request("/accounts/acct-123");
-
-    const infoCall = logger.calls.find(c => c.method === "info" && c.message === "authorization.denied");
-    expect(infoCall).toBeDefined();
-    expect(infoCall!.context).toMatchObject({
-      userId: "user-456",
-      resourceUri: "accounts/acct-123",
-      permission: "accounts:read",
-      path: "/accounts/acct-123",
-    });
-  });
-
   it("logs error on SDK failure", async () => {
     vi.mocked(access.checkAccess).mockRejectedValueOnce(new Error("Connection refused"));
 

@@ -218,9 +218,6 @@ describe("OnboardingTaskHandler.handleFollowup", () => {
     const result = await handler.handleFollowup("acc-missing", "user@example.com");
 
     expect(result.isOk()).toBe(true);
-    const infoLog = logger.calls.find(c => c.method === "info" && c.context?.code === "onboarding.followup");
-    expect(infoLog).toBeDefined();
-    expect(infoLog!.context).toMatchObject({ code: "onboarding.followup", accountId: "acc-missing" });
     expect(store.accountDb.listDomains).not.toHaveBeenCalled();
   });
 

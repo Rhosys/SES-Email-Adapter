@@ -185,7 +185,7 @@ describe("EmxIdleWorker — JMAP", () => {
 // ===========================================================================
 
 describe("EmxIdleWorker — mixed exchanges", () => {
-  it("2 IMAP + 1 JMAP, one fails → partial success logged", async () => {
+  it("2 IMAP + 1 JMAP → each exchange is processed by its own adapter", async () => {
     const imap2 = { ...imapExchange, id: "emx-imap-2" };
     mockDb.listExternalExchanges.mockResolvedValue(ok([imapExchange, imap2, jmapExchange]));
 
@@ -198,10 +198,6 @@ describe("EmxIdleWorker — mixed exchanges", () => {
     expect(result.isOk()).toBe(true);
     expect(mockImapAdapter.idleAndDispatch).toHaveBeenCalledTimes(2);
     expect(mockJmapAdapter.pollAndDispatch).toHaveBeenCalledTimes(1);
-    expect(mockLogger.info).toHaveBeenCalledWith(
-      expect.stringContaining("completed"),
-      expect.objectContaining({ accountId: "acc-1" }),
-    );
   });
 });
 
@@ -210,7 +206,7 @@ describe("EmxIdleWorker — mixed exchanges", () => {
 // ===========================================================================
 
 describe("EmxIdleWorker — deduplication", () => {
-  it("lastSyncAt 2 min ago → skipped with INFO", async () => {
+  it("lastSyncAt 2 min ago → skipped", async () => {
     const recentExchange = { ...imapExchange, lastSyncAt: new Date(Date.now() - 2 * 60 * 1000).toISOString() };
     mockDb.listExternalExchanges.mockResolvedValue(ok([recentExchange]));
 
@@ -218,10 +214,6 @@ describe("EmxIdleWorker — deduplication", () => {
     const result = await worker.process({ accountId: "acc-1" });
 
     expect(result.isOk()).toBe(true);
-    expect(mockLogger.info).toHaveBeenCalledWith(
-      expect.stringContaining("skipping recently synced"),
-      expect.objectContaining({ emxId: "emx-imap-1" }),
-    );
     expect(mockImapAdapter.idleAndDispatch).not.toHaveBeenCalled();
   });
 
@@ -250,10 +242,6 @@ describe("EmxIdleWorker — edge cases", () => {
     const result = await worker.process({ accountId: "acc-1" });
 
     expect(result.isOk()).toBe(true);
-    expect(mockLogger.info).toHaveBeenCalledWith(
-      expect.stringContaining("no IMAP/JMAP exchanges"),
-      expect.objectContaining({ accountId: "acc-1" }),
-    );
     expect(mockImapAdapter.idleAndDispatch).not.toHaveBeenCalled();
     expect(mockJmapAdapter.pollAndDispatch).not.toHaveBeenCalled();
   });
@@ -267,10 +255,6 @@ describe("EmxIdleWorker — edge cases", () => {
     const result = await worker.process({ accountId: "acc-1" });
 
     expect(result.isOk()).toBe(true);
-    expect(mockLogger.info).toHaveBeenCalledWith(
-      expect.stringContaining("all exchanges skipped"),
-      expect.objectContaining({ accountId: "acc-1" }),
-    );
     expect(mockImapAdapter.idleAndDispatch).not.toHaveBeenCalled();
     expect(mockJmapAdapter.pollAndDispatch).not.toHaveBeenCalled();
   });

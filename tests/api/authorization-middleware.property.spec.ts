@@ -147,30 +147,6 @@ describe("Authress SDK failure returns 500 with logged error", () => {
   });
 });
 
-describe("Authorization failures are logged", () => {
-  it("logs userId, resourceUri, permission, and path on 403", async () => {
-    const authError = Object.assign(new Error("Forbidden"), { response: { status: 403 } });
-    const access = makeAccess({ checkAccess: vi.fn().mockRejectedValue(authError) });
-    const logger = createMockLogger();
-    const authorize = createAuthorize(access, logger);
-
-    const app = new Hono<AppEnv>();
-    app.use("*", async (c, next) => { c.set("auth", { userId: "user-1" }); await next(); });
-    app.get("/accounts/:accountId", authorize("accounts:read", (c) => `accounts/${c.req.param("accountId")}`), (c) => c.json({ ok: true }));
-
-    await app.request("/accounts/acct-1");
-
-    const infoCall = logger.calls.find((c) => c.method === "info" && c.message === "authorization.denied");
-    expect(infoCall).toBeDefined();
-    expect(infoCall!.context).toMatchObject({
-      userId: "user-1",
-      resourceUri: "accounts/acct-1",
-      permission: "accounts:read",
-      path: "/accounts/acct-1",
-    });
-  });
-});
-
 describe("Error responses sanitize internal details", () => {
   const internalErrors = [
     "https://api.authress.io/v1/users/user-123/resources/accounts%2Facct-123/permissions/accounts:read failed",

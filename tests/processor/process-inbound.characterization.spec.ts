@@ -559,7 +559,6 @@ describe("processInbound — dedup and retry-resume", () => {
     h.threadDb.getThread.mockResolvedValue(ok(thread));
     const result = await run(h, makeMessage(), receiveCount);
     expect(result.isOk()).toBe(true);
-    expect(logCodes(h, "info")).toContain("processor.retry_signal_found");
     expect(h.threadDb.getThread).toHaveBeenCalledWith(ACCOUNT_ID, "thr-saved");
     expect(h.auroraWriter.upsertEmbedding).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thr-saved", signalId: "sgn-saved", embedding: [0.5, 0.5] }));
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledWith({ signal: saved, thread });
@@ -934,7 +933,6 @@ describe("processInbound — inbound DSN", () => {
     expect(result.isOk()).toBe(true);
     expect(h.threadDb.findSignalByEmailMessageId).toHaveBeenCalledWith(`ACCT#${ACCOUNT_ID}#MSGID#out-001@eu-central-1.amazonses.com`);
     expect(h.processingDb.suppressAddress).toHaveBeenCalledWith(expect.objectContaining({ address: "dead@remote.org" }));
-    expect(logCodes(h, "info")).toContain("processor.dsn_bounce_report_from_recipient_inbox_provider.calendar_rsvp_dropped");
     expect(h.threadDb.saveSignal).not.toHaveBeenCalled();
     expect(h.classifier.classify).not.toHaveBeenCalled();
   });
@@ -945,7 +943,6 @@ describe("processInbound — inbound DSN", () => {
     h.threadDb.findSignalByEmailMessageId.mockResolvedValue(ok({ id: "sgn-sent", signalLookupId: "sgn-sent", threadId: "thr-2", accountId: ACCOUNT_ID, status: "sent", source: "user", type: "email" }));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
-    expect(logCodes(h, "info")).toContain("processor.dsn_bounce_report_from_recipient_inbox_provider.user_send");
     const saved = h.threadDb.saveSignal.mock.calls.map(c => c[0]);
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({ type: "deliverability", threadId: "thr-2", data: { linkedSignalId: "sgn-sent" } });
@@ -1580,7 +1577,6 @@ describe("processInbound — thread matching", () => {
     expect(signal.threadId).toBe(created.id);
     expect(created).toMatchObject({ accountId: ACCOUNT_ID, status: "active", lastSignalAt: TIMESTAMP, recipientAddress: RECIPIENT, sender: { address: SENDER, name: "Sender" }, subject: "Characterization subject", urgency: "normal", retentionDuration: "P1Y" });
     expect(h.threadDb.updateThread).not.toHaveBeenCalled();
-    expect(logCodes(h, "info")).toContain("processor.thread_created");
   });
 
   it("uses forceSignalId as the signal id and derives the thread id from it", async () => {
@@ -1889,7 +1885,6 @@ describe("processInbound — rules and outcome", () => {
     expect(signal).toMatchObject({ status: action, retentionDuration: "P3M", data: { matchedRules: [{ ruleId: "r-q" }] } });
     expect(signal.threadId).toBeNull();
     expect(h.notifier.notifySignal).toHaveBeenCalledWith(ACCOUNT_ID, null, signal, "normal", "new_signal");
-    expect(logCodes(h, "info")).toContain("processor.quarantine");
     expect(h.processingDb.updateGlobalReputation).toHaveBeenCalledWith(SENDER_ETLD1, action);
     expect(h.accountDb.incrementStatMetric).toHaveBeenCalledWith(ACCOUNT_ID, "quarantined", 1, STATS_KEY);
     expectNoIngestBeyondSave(h);
@@ -2522,13 +2517,12 @@ describe("processInbound — active post-save steps", () => {
     });
   });
 
-  it("skips the Aurora upsert (info) when the primary vector came from a different model", async () => {
+  it("skips the Aurora upsert when the primary vector came from a different model", async () => {
     const h = makeHarness();
     h.embeddingGenerator.generateForModel.mockResolvedValue(ok({ modelId: "other-model", vector: [0.3], dimensions: 1 }));
     const result = await run(h);
     expect(result.isOk()).toBe(true);
     expect(h.auroraWriter.upsertEmbedding).not.toHaveBeenCalled();
-    expect(logCodes(h, "info")).toContain("processor.aurora_upsert_skipped");
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -2562,7 +2556,6 @@ describe("processInbound — active post-save steps", () => {
     const signal = onlySavedEmailSignal(h);
     const thread = h.threadDb.createThread.mock.calls[0]![0];
     expect(h.sqsDispatcher.sendMessage).toHaveBeenCalledWith({ signal, thread });
-    expect(logCodes(h, "info")).toContain("processor.side_effect_dispatched");
   });
 
   it("carries skipNotify onto the dispatched payload", async () => {

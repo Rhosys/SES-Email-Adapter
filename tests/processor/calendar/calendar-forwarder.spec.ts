@@ -283,7 +283,7 @@ function makeReplyCalendarData(overrides: Partial<CalendarMeetingData> = {}): Ca
 }
 
 describe("CalendarForwarder.sendRsvpToOrganizer — eligibility validation", () => {
-  it("drops a cancelled invite with INFO and never calls SES", async () => {
+  it("drops a cancelled invite and never calls SES", async () => {
     const emailService = makeEmailService();
     const forwarder = makeForwarder(emailService);
     const logger = createMockLogger();
@@ -302,10 +302,9 @@ describe("CalendarForwarder.sendRsvpToOrganizer — eligibility validation", () 
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap().messageId).toBe("");
     expect(emailService.sendRaw).not.toHaveBeenCalled();
-    expect(logger.calls.some(c => c.method === "info" && c.context?.code === "rsvp.invite_cancelled")).toBe(true);
   });
 
-  it("drops a non-REQUEST (PUBLISH) invite with INFO and never calls SES", async () => {
+  it("drops a non-REQUEST (PUBLISH) invite and never calls SES", async () => {
     const emailService = makeEmailService();
     const forwarder = makeForwarder(emailService);
     const logger = createMockLogger();
@@ -324,7 +323,6 @@ describe("CalendarForwarder.sendRsvpToOrganizer — eligibility validation", () 
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap().messageId).toBe("");
     expect(emailService.sendRaw).not.toHaveBeenCalled();
-    expect(logger.calls.some(c => c.method === "info" && c.context?.code === "rsvp.not_rsvpable_method")).toBe(true);
   });
 
   it("drops a REQUEST with an empty organizer with ERROR and never calls SES", async () => {

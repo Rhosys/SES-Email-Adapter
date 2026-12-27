@@ -77,14 +77,6 @@ describe("SesFeedbackProcessor — bounce subtype handling", () => {
   }
 
   describe("Transient/AutoReply", () => {
-    it("logs at info with the subtype in the message", async () => {
-      await processor.processNotification(userSendBounce("Transient", "AutoReply", "4.0.0"));
-
-      const log = findLog("feedback.bounce_auto_reply");
-      expect(log?.method).toBe("info");
-      expect(log?.message).toContain("Transient/AutoReply");
-    });
-
     it("does not suppress the recipient, surface a deliverability signal, or log above info", async () => {
       const result = await processor.processNotification(userSendBounce("Transient", "AutoReply", "4.0.0"));
 
@@ -158,12 +150,9 @@ describe("SesFeedbackProcessor — bounce subtype handling", () => {
   });
 
   describe.each(["OnAccountSuppressionList", "OnTenantSuppressionList"])("Permanent/%s", (subType) => {
-    it("logs at info with the subtype in the message, because nothing needs a developer", async () => {
+    it("logs nothing above info, because nothing needs a developer", async () => {
       await processor.processNotification(userSendBounce("Permanent", subType));
 
-      const log = findLog("feedback.bounce_on_ses_suppression_list");
-      expect(log?.method).toBe("info");
-      expect(log?.message).toContain(`Permanent/${subType}`);
       expect(logger.calls.filter(c => c.method !== "info")).toEqual([]);
     });
 

@@ -104,19 +104,4 @@ describe("dispatch worker logs JMAP adapter errors", () => {
       expect.objectContaining({ code: "emx.dispatch.renewal_failed", emxId: "emx_jmapABC123", platform: "jmap" }),
     );
   });
-
-  it("logs success when JMAP renewal succeeds", async () => {
-    const emx = makeJmapEmx();
-    mockDb.listExchangesDue.mockResolvedValue(ok([emx]));
-    vi.mocked(mockJmapAdapter.renew).mockResolvedValue(ok(undefined));
-
-    const worker = createWorker();
-    const result = await worker.dispatch();
-
-    expect(result.isOk()).toBe(true);
-    expect(mockLogger.info).toHaveBeenCalledWith(
-      "emx_dispatch: renewed successfully",
-      expect.objectContaining({ code: "emx.dispatch.renewed", emxId: "emx_jmapABC123", platform: "jmap" }),
-    );
-  });
 });

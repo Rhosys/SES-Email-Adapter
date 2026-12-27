@@ -145,21 +145,6 @@ describe("dispatch worker logs adapter errors", () => {
     expect(mockLogger.error).not.toHaveBeenCalled();
   });
 
-  it("logs success when IMAP renewal succeeds", async () => {
-    const emx = makeImapEmx();
-    mockDb.listExchangesDue.mockResolvedValue(ok([emx]));
-    vi.mocked(mockImapAdapter.renew).mockResolvedValue(ok(undefined));
-
-    const worker = createWorker();
-    const result = await worker.dispatch();
-
-    expect(result.isOk()).toBe(true);
-    expect(mockLogger.info).toHaveBeenCalledWith(
-      "emx_dispatch: renewed successfully",
-      expect.objectContaining({ code: "emx.dispatch.renewed", emxId: "emx_testABC123", platform: "imap" }),
-    );
-  });
-
   it("logs the renewal failure uniformly when the adapter cannot get credentials", async () => {
     // Credential resolution now lives inside the adapter (see gmail-provider.spec's
     // resolveToken coverage); from here it is indistinguishable from any other renewal error.

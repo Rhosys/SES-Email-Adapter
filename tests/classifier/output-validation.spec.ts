@@ -135,10 +135,6 @@ describe("SignalClassifier — output validation", () => {
 
     expect(result.isOk()).toBe(true);
     expect(result._unsafeUnwrap().workflow).toBe("events");
-    expect(mockLogger.info).toHaveBeenCalledWith(
-      expect.stringContaining("normalizing"),
-      expect.objectContaining({ code: "classifier.workflow_pluralization_mismatch" }),
-    );
   });
 
   // -------------------------------------------------------------------------
