@@ -25,21 +25,13 @@ import { SignalClassifier } from "../src/classifier/classifier.js";
 import type { ClassificationInput } from "../src/classifier/classifier.js";
 import { WORKFLOWS } from "../src/types/index.js";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
+import { createDiagnosticLogger, expectOk } from "./diagnostics.js";
 
-const logger = {
-  startInvocation() {},
-  getInvocationId() { return "llm-test"; },
-  trackPoint() {},
-  info() {},
-  reportToDevTeam() {},
-  warn() {},
-  error() {},
-  critical() {},
-};
+const logger = createDiagnosticLogger();
 
 const classifier = new SignalClassifier(
   new BedrockRuntimeClient({ region: "eu-central-1" }),
-  logger as never,
+  logger,
 );
 
 const ALLOWED_LABELS = ["billing", "urgent", "travel", "personal", "work", "receipts", "newsletters", "security", "medical", "shopping"];
@@ -84,7 +76,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         body: "Zürich weekends and hiking invites you to a new event\n\nZürich weekends and hiking scheduled a new event\n\nMystery Hike\nSunday, January 10, 2027 9:00 AM - 11:00 AM\n\nRSVP now\n\nDetails: Hi everyone, Next event coming soon...\n\nHosted by: Laura\n\nLife is happening on Meetup. Discover events.\nYou received this message because you are a registered member of Meetup.",
         headers: meetupHeaders,
       }));
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.senderOrganizationName?.toLowerCase()).toContain("weekends and hiking");
       expect(output.senderOrganizationName?.toLowerCase()).not.toContain("meetup");
       expect(output.senderOrganizationName?.toLowerCase()).not.toContain("laura");
@@ -98,7 +90,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         body: "TOMORROW\n✨DC4131 - Beer on Tuesday (BoT) Zurich🍻\nDEFCON Switzerland [DC4131]\nTuesday, December 8, 2026 6:30 PM Europe/Zurich\nSchiffbau Bar, Schiffbaustrasse 4, 8005 Zürich\nI'm going\nCome and experience the infamous DC4131 hacker meetup vibe!\nYou received this message because you are a registered member of Meetup.",
         headers: meetupHeaders,
       }));
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.senderOrganizationName?.toLowerCase()).toContain("defcon");
       assertCommonOutput(output);
     });
@@ -109,7 +101,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         subject: "Dinner Saturday?",
         body: "Hey! Are you free for dinner on Saturday? Let me know. — Anna",
       }));
-      expect(result._unsafeUnwrap().senderOrganizationName).toBeUndefined();
+      expect(expectOk(result).senderOrganizationName).toBeUndefined();
     });
   });
 
@@ -122,8 +114,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("auth");
       expect(output.workflowData).toHaveProperty("authType");
       expect(output.workflowData).toHaveProperty("service");
@@ -138,8 +129,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("auth");
       expect((output.workflowData as { authType: string }).authType).toBe("verification");
       expect((output.workflowData as { code?: string }).code).toBe("JJ4-TY8");
@@ -155,8 +145,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("conversation");
       expect(output.workflowData).toHaveProperty("sentiment");
       expect(output.workflowData).toHaveProperty("requiresReply");
@@ -171,8 +160,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("crm");
       assertCommonOutput(output);
     });
@@ -185,8 +173,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("package");
       expect(output.workflowData).toHaveProperty("packageType");
       expect(output.workflowData).toHaveProperty("retailer");
@@ -201,8 +188,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("travel");
       expect(output.workflowData).toHaveProperty("travelType");
       expect(output.workflowData).toHaveProperty("provider");
@@ -217,8 +203,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("payments");
       expect(output.workflowData).toHaveProperty("paymentType");
       expect(output.workflowData).toHaveProperty("vendor");
@@ -233,8 +218,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("notice");
       expect(output.workflowData).toHaveProperty("noticeType");
       expect(output.workflowData).toHaveProperty("provider");
@@ -250,8 +234,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("notice");
       const data = output.workflowData as Record<string, unknown>;
       expect(data.requiresAction).toBe(true);
@@ -270,8 +253,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("notice");
       expect((output.workflowData as Record<string, unknown>).requiresAction).not.toBe(true);
       assertCommonOutput(output);
@@ -285,8 +267,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass", "list-unsubscribe": "<https://tldr.tech/unsubscribe>" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("content");
       expect(output.workflowData).toHaveProperty("contentType");
       expect(output.workflowData).toHaveProperty("publisher");
@@ -301,8 +282,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("onboarding");
       expect(output.workflowData).toHaveProperty("onboardingType");
       expect(output.workflowData).toHaveProperty("service");
@@ -317,8 +297,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(["status", "notice"]).toContain(output.workflow);
       // status → statusType/provider; notice → noticeType/provider
       expect(output.workflowData).toHaveProperty("provider");
@@ -333,8 +312,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("healthcare");
       expect(output.workflowData).toHaveProperty("eventType");
       expect(output.workflowData).toHaveProperty("requiresAction");
@@ -355,8 +333,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         { ...logger, reportToDevTeam(message: string) { reports.push(message); } } as never,
       );
       const result = await reportingClassifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("job");
       const data = output.workflowData as Record<string, unknown>;
       expect(data.jobType).toBe("job_posting");
@@ -373,8 +350,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("job");
       expect(output.workflowData).toHaveProperty("jobType");
       assertCommonOutput(output);
@@ -388,8 +364,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("support");
       expect(output.workflowData).toHaveProperty("eventType");
       expect(output.workflowData).toHaveProperty("service");
@@ -404,8 +379,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("events");
       expect(output.workflowData).toHaveProperty("eventType");
       expect(output.workflowData).toHaveProperty("eventName");
@@ -424,8 +398,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass", "list-unsubscribe": "<https://click.explore.redhat.com/unsub>" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("events");
       const data = output.workflowData as { eventName?: string; eventStartDatetime?: string; eventDate?: string };
       expect(data.eventName).toBeTruthy();
@@ -447,8 +420,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(["test", "onboarding", "unspecified"]).toContain(output.workflow);
       assertCommonOutput(output);
     });
@@ -463,8 +435,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=fail dkim=none" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(WORKFLOWS).toContain(output.workflow);
       assertCommonOutput(output);
     });
@@ -477,8 +448,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("package");
       expect(output.workflowData).toHaveProperty("packageType");
       expect(output.workflowData).toHaveProperty("retailer");
@@ -493,8 +463,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       // Acceptable: either onboarding (trial_started) or payments (subscription_renewal)
       expect(["onboarding", "payments"]).toContain(output.workflow);
       assertCommonOutput(output);
@@ -510,8 +479,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.actions).toBeDefined();
       expect(Array.isArray(output.actions)).toBe(true);
       // Should extract at least one actionable URL
@@ -534,8 +502,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass dmarc=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.actions).toBeDefined();
       expect(Array.isArray(output.actions)).toBe(true);
       // Tracking URL should be extracted as an action
@@ -552,8 +519,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         headers: { "authentication-results": "spf=pass dkim=pass" },
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.actions).toBeDefined();
       expect(Array.isArray(output.actions)).toBe(true);
       expect(output.actions).toHaveLength(0);
@@ -571,8 +537,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         extractedLinks: [{ url: verifyUrl, text: "Verify your email" }],
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("auth");
       expect((output.workflowData as { actionUrl?: string }).actionUrl).toBe(verifyUrl);
       assertCommonOutput(output);
@@ -588,8 +553,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         extractedLinks: [{ url: resetUrl, text: "Reset your password" }],
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("auth");
       expect((output.workflowData as { authType: string }).authType).toBe("password_reset");
       expect((output.workflowData as { actionUrl?: string }).actionUrl).toBe(resetUrl);
@@ -610,8 +574,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         ],
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("auth");
       expect((output.workflowData as { actionUrl?: string }).actionUrl).toBe(verifyUrl);
       assertCommonOutput(output);
@@ -627,8 +590,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         extractedLinks: [{ url: loginUrl, text: "click here to verify" }],
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("auth");
       expect((output.workflowData as { code?: string }).code).toBe("847291");
       expect((output.workflowData as { actionUrl?: string }).actionUrl).toBe(loginUrl);
@@ -644,8 +606,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         extractedLinks: [],
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("auth");
       expect((output.workflowData as { code?: string }).code).toBe("392847");
       // No link provided → actionUrl must be absent or null
@@ -670,8 +631,7 @@ describe("Signal Classifier — LLM integration tests", () => {
         ],
       });
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
       expect(output.workflow).toBe("auth");
       expect((output.workflowData as { actionUrl?: string }).actionUrl).toBe(opaqueUrl);
       assertCommonOutput(output);

@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { promisify } from "node:util";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -24,9 +25,11 @@ async function resolveEnv(): Promise<NodeJS.ProcessEnv> {
   };
 }
 
-const result = await execFileAsync("npx", ["vitest", "run", "--config", "llm-tests/vitest.config.ts"], {
+// Inherit stdio so vitest's report (and its ::error annotations) reach the log untouched, and pass
+// its exit code through — a failed test is not a crash of this script.
+const child = spawn("npx", ["vitest", "run", "--config", "llm-tests/vitest.config.ts"], {
   env: await resolveEnv(),
-  maxBuffer: 10 * 1024 * 1024,
+  stdio: "inherit",
 });
-if (result.stdout) process.stdout.write(result.stdout);
-if (result.stderr) process.stderr.write(result.stderr);
+const [exitCode] = await once(child, "exit");
+process.exitCode = exitCode ?? 1;

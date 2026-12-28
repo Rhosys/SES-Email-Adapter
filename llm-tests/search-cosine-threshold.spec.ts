@@ -21,21 +21,12 @@ import { BedrockEmbeddingGenerator } from "../src/embedding/embedding-generator.
 import { buildEmbedText } from "../src/embedding/embed-text.js";
 import { getETLD1 } from "../src/processor/filter.js";
 import { getPrimaryThreadMatcherRegistry } from "../src/embedding/cluster-registry.js";
-import type { Logger } from "../src/logger.js";
+import { createDiagnosticLogger, expectOk } from "./diagnostics.js";
 
-const logger: Logger = {
-  startInvocation() {},
-  getInvocationId() { return "llm-test"; },
-  trackPoint() {},
-  info() {},
-  reportToDevTeam() {},
-  warn() {},
-  error() {},
-  critical() {},
-} as never;
+const logger = createDiagnosticLogger();
 
 const bedrock = new BedrockRuntimeClient({ region: "eu-central-1" });
-const classifier = new SignalClassifier(bedrock, logger as never);
+const classifier = new SignalClassifier(bedrock, logger);
 const embeddingGenerator = new BedrockEmbeddingGenerator(bedrock, logger);
 
 function cosineDistance(a: number[], b: number[]): number {
@@ -91,9 +82,7 @@ describe("Search query cosine distance — single-word queries", () => {
     };
 
     const classResult = await classifier.classify(classificationInput);
-    if (classResult.isErr()) console.error("Classification failed:", classResult.error);
-    expect(classResult.isOk()).toBe(true);
-    const classification = classResult._unsafeUnwrap();
+    const classification = expectOk(classResult);
 
     console.log("Classification:", JSON.stringify(classification, null, 2));
 
@@ -110,13 +99,8 @@ describe("Search query cosine distance — single-word queries", () => {
       embeddingGenerator.generateForModel("chnug", primaryCluster.modelId),
     ]);
 
-    if (signalEmbedding.isErr()) console.error("Signal embedding error:", signalEmbedding.error);
-    if (queryEmbedding.isErr()) console.error("Query embedding error:", queryEmbedding.error);
-    expect(signalEmbedding.isOk()).toBe(true);
-    expect(queryEmbedding.isOk()).toBe(true);
-
-    const signalVector = signalEmbedding._unsafeUnwrap().vector;
-    const queryVector = queryEmbedding._unsafeUnwrap().vector;
+    const signalVector = expectOk(signalEmbedding).vector;
+    const queryVector = expectOk(queryEmbedding).vector;
 
     // Step 4: Compute cosine distance
     const distance = cosineDistance(signalVector, queryVector);

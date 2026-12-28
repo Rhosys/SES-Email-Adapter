@@ -12,7 +12,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { SignalClassifier } from "../src/classifier/classifier.js";
 import type { ClassificationInput } from "../src/classifier/classifier.js";
-import { createConsoleLogger } from "../tests/helpers/console-logger.js";
+import { createDiagnosticLogger, expectOk } from "./diagnostics.js";
 
 function makeInput(overrides: Partial<ClassificationInput>): ClassificationInput {
   return {
@@ -35,7 +35,7 @@ describe("Classifier multilingual integration", () => {
 
   beforeAll(() => {
     const client = new BedrockRuntimeClient({ region: "eu-central-1" });
-    classifier = new SignalClassifier(client, createConsoleLogger());
+    classifier = new SignalClassifier(client, createDiagnosticLogger());
   });
 
   it("German OTP email → workflow:auth, authType:verification", async () => {
@@ -44,8 +44,7 @@ describe("Classifier multilingual integration", () => {
       subject: "Ihr Bestätigungscode",
       body: "Ihr Einmalpasswort lautet: 847291. Dieser Code ist 10 Minuten gültig. Falls Sie diese Anfrage nicht gestellt haben, ignorieren Sie diese E-Mail.",
     }));
-    expect(result.isOk()).toBe(true);
-    const output = result._unsafeUnwrap();
+    const output = expectOk(result);
     expect(output.workflow).toBe("auth");
     expect(output.workflowData).toMatchObject({ authType: "verification", code: "847291" });
   }, 30_000);
@@ -56,8 +55,7 @@ describe("Classifier multilingual integration", () => {
       subject: "ご注文の発送のお知らせ",
       body: "ご注文番号 503-1234567-8901234 の商品が発送されました。お届け予定日: 2025年1月18日。配送状況はこちらでご確認ください: https://track.amazon.co.jp/tracking/503-1234567-8901234",
     }));
-    expect(result.isOk()).toBe(true);
-    const output = result._unsafeUnwrap();
+    const output = expectOk(result);
     expect(output.workflow).toBe("package");
     expect(output.workflowData).toMatchObject({ packageType: "shipping" });
   }, 30_000);
@@ -68,8 +66,7 @@ describe("Classifier multilingual integration", () => {
       subject: "Bienvenue sur Notion !",
       body: "Bonjour, votre compte Notion est prêt. Cliquez ici pour commencer: https://notion.so/getting-started. Découvrez comment organiser votre travail et collaborer avec votre équipe.",
     }));
-    expect(result.isOk()).toBe(true);
-    const output = result._unsafeUnwrap();
+    const output = expectOk(result);
     expect(output.workflow).toBe("onboarding");
     expect(output.workflowData).toMatchObject({ onboardingType: "welcome", service: "Notion" });
   }, 30_000);
@@ -80,8 +77,7 @@ describe("Classifier multilingual integration", () => {
       subject: "Recibo de pago - Pedido #ML-9876543",
       body: "Hola, tu pago de $45.990 CLP por el pedido #ML-9876543 ha sido confirmado. Puedes descargar tu recibo aquí: https://mercadolibre.cl/recibos/ML-9876543",
     }));
-    expect(result.isOk()).toBe(true);
-    const output = result._unsafeUnwrap();
+    const output = expectOk(result);
     expect(output.workflow).toBe("payments");
     expect(output.workflowData).toMatchObject({ paymentType: "receipt" });
   }, 30_000);
@@ -92,8 +88,7 @@ describe("Classifier multilingual integration", () => {
       subject: "비정상적인 로그인 시도가 감지되었습니다",
       body: "귀하의 계정에서 의심스러운 로그인 시도가 감지되었습니다. IP: 203.0.113.42, 위치: 부산. 본인이 아닌 경우 즉시 비밀번호를 변경하세요: https://naver.com/security/password-reset",
     }));
-    expect(result.isOk()).toBe(true);
-    const output = result._unsafeUnwrap();
+    const output = expectOk(result);
     expect(output.workflow).toBe("notice");
   }, 30_000);
 
@@ -103,8 +98,7 @@ describe("Classifier multilingual integration", () => {
       subject: "Bitte bestätigen Sie Ihre E-Mail-Adresse",
       body: "Willkommen bei GitHub! Bitte klicken Sie auf den folgenden Link, um Ihre E-Mail-Adresse zu bestätigen:\n\nhttps://github.com/users/confirm?token=abc123def456\n\nDieser Link ist 24 Stunden gültig.",
     }));
-    expect(result.isOk()).toBe(true);
-    const output = result._unsafeUnwrap();
+    const output = expectOk(result);
     // Email verification sits on auth/onboarding boundary — both are valid
     expect(["onboarding", "auth"]).toContain(output.workflow);
     if (output.actions.length > 0) {
@@ -119,8 +113,7 @@ describe("Classifier multilingual integration", () => {
       body: "Top stories: OpenAI launches new model, Stripe raises Series D, and more startup news.",
       allowedLabels: ["テクノロジー", "ニュース", "仕事"],
     }));
-    expect(result.isOk()).toBe(true);
-    const output = result._unsafeUnwrap();
+    const output = expectOk(result);
     for (const label of output.labels) {
       expect(["テクノロジー", "ニュース", "仕事"]).toContain(label);
     }
