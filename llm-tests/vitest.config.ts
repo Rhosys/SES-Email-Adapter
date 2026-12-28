@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { appendFile } from "node:fs/promises";
 import type { File, Task } from "vitest";
 import { defineConfig } from "vitest/config";
 import type { Reporter } from "vitest/reporters";
@@ -16,7 +16,7 @@ function fullName(task: Task): string {
 
 /** Prints what the classifier logged (including the raw model output) for each failed test, and writes the results to the GitHub step summary. */
 class ClassifierReporter implements Reporter {
-  onFinished(files: File[] = [], unhandledErrors: unknown[] = []): void {
+  async onFinished(files: File[] = [], unhandledErrors: unknown[] = []): Promise<void> {
     const tests = files.flatMap(testsIn);
     const failed = tests.filter((t) => t.result?.state === "fail");
     const brokenFiles = files.filter((f) => f.result?.errors?.length);
@@ -37,7 +37,7 @@ class ClassifierReporter implements Reporter {
       summary.push("### ❌ Unhandled error", `${FENCE}\n${error instanceof Error ? error.stack : (error as { message?: string }).message ?? String(error)}\n${FENCE}`);
     }
 
-    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary.join("\n\n")}\n`);
+    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `${summary.join("\n\n")}\n`);
   }
 }
 
