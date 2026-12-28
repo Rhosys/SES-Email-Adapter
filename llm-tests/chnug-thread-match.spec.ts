@@ -25,23 +25,14 @@ import { BedrockEmbeddingGenerator } from "../src/embedding/embedding-generator.
 import { buildEmbedText } from "../src/embedding/embed-text.js";
 import { getETLD1 } from "../src/processor/filter.js";
 import { getPrimaryThreadMatcherRegistry } from "../src/embedding/cluster-registry.js";
-import type { Logger } from "../src/logger.js";
+import { createDiagnosticLogger, expectOk } from "./diagnostics.js";
 
 const SIMILARITY_THRESHOLD = 0.5;
 
-const logger: Logger = {
-  startInvocation() {},
-  getInvocationId() { return "llm-test"; },
-  trackPoint() {},
-  info() {},
-  reportToDevTeam() {},
-  warn() {},
-  error() {},
-  critical() {},
-} as never;
+const logger = createDiagnosticLogger();
 
 const bedrock = new BedrockRuntimeClient({ region: "eu-central-1" });
-const classifier = new SignalClassifier(bedrock, logger as never);
+const classifier = new SignalClassifier(bedrock, logger);
 const embeddingGenerator = new BedrockEmbeddingGenerator(bedrock, logger);
 
 // ---------------------------------------------------------------------------
@@ -114,9 +105,7 @@ describe("CHNUG #4 — Thread matching investigation", () => {
       });
 
       const result = await classifier.classify(input);
-      if (result.isErr()) console.error("Classifier error:", result.error);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
 
       expect(output.workflow).toBe("events");
       expect((output.workflowData as { eventName?: string }).eventName).toBe("CHNUG #4");
@@ -150,8 +139,7 @@ describe("CHNUG #4 — Thread matching investigation", () => {
       });
 
       const result = await classifier.classify(input);
-      expect(result.isOk()).toBe(true);
-      const output = result._unsafeUnwrap();
+      const output = expectOk(result);
 
       expect(output.workflow).toBe("events");
       expect((output.workflowData as { eventName?: string }).eventName).toBe("CHNUG #4");
@@ -183,11 +171,8 @@ describe("CHNUG #4 — Thread matching investigation", () => {
         classifier.classify(updateInput),
       ]);
 
-      expect(ticketResult.isOk()).toBe(true);
-      expect(updateResult.isOk()).toBe(true);
-
-      const ticketOutput = ticketResult._unsafeUnwrap();
-      const updateOutput = updateResult._unsafeUnwrap();
+      const ticketOutput = expectOk(ticketResult);
+      const updateOutput = expectOk(updateResult);
 
       const senderETLD1 = getETLD1("events@chnug.ch");
 
@@ -207,13 +192,8 @@ describe("CHNUG #4 — Thread matching investigation", () => {
         embeddingGenerator.generateForModel(updateEmbedText, primaryCluster.modelId),
       ]);
 
-      if (ticketEmbedding.isErr()) console.error("Ticket embedding error:", ticketEmbedding.error);
-      if (updateEmbedding.isErr()) console.error("Update embedding error:", updateEmbedding.error);
-      expect(ticketEmbedding.isOk()).toBe(true);
-      expect(updateEmbedding.isOk()).toBe(true);
-
-      const ticketVector = ticketEmbedding._unsafeUnwrap().vector;
-      const updateVector = updateEmbedding._unsafeUnwrap().vector;
+      const ticketVector = expectOk(ticketEmbedding).vector;
+      const updateVector = expectOk(updateEmbedding).vector;
 
       const distance = cosineDistance(ticketVector, updateVector);
       console.log("\nCosine distance:", distance);
