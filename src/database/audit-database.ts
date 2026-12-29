@@ -1,6 +1,6 @@
 import { PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { DateTime } from "luxon";
-import { dynamo, AUDIT_TABLE, encodeCursor, decodeCursor } from "./shared.js";
+import { dynamo, AUDIT_TABLE, decodeCursor, takeGsi1Page } from "./shared.js";
 import { ok, err, dbError } from "../errors.js";
 import { generateId } from "../utils/id.js";
 import type { DbError, Result } from "../errors.js";
@@ -72,10 +72,8 @@ export class AuditDatabase {
         Limit: limit + 1,
         ...(params.cursor ? { ExclusiveStartKey: decodeCursor(params.cursor) } : {}),
       }));
-      const items = (res.Items ?? []) as AuditEvent[];
-      const page = items.slice(0, limit);
-      const nextKey = items.length > limit && res.LastEvaluatedKey ? encodeCursor(res.LastEvaluatedKey) : null;
-      return ok({ items: page, ...(nextKey ? { nextCursor: nextKey } : {}) } as Page<AuditEvent>);
+      const { rows, nextCursor } = takeGsi1Page(res.Items ?? [], limit, res.LastEvaluatedKey);
+      return ok({ items: rows as unknown as AuditEvent[], ...(nextCursor ? { nextCursor } : {}) });
     } catch (e) {
       return err(dbError(e));
     }

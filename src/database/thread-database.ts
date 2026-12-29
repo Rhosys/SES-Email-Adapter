@@ -1,6 +1,6 @@
 import { BatchGetCommand, DeleteCommand, GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { DateTime } from "luxon";
-import { dynamo, SIGNALS_TABLE, encodeCursor, decodeCursor } from "./shared.js";
+import { dynamo, SIGNALS_TABLE, encodeCursor, decodeCursor, gsi1Key, takeGsi1Page } from "./shared.js";
 import { ok, err, dbError, threadIdCollisionError } from "../errors.js";
 import type { DbError, Result, ThreadIdCollisionError } from "../errors.js";
 import type { Logger } from "../logger.js";
@@ -135,6 +135,10 @@ function signalItem(signal: AnySignal): Record<string, unknown> {
     ttl, // authoritative — undefined omits the attribute (DynamoDB drops undefined values)
   };
 }
+
+const LISTED_THREAD_STATUSES = ["active", "archived", "deleted"] as const;
+type EveryStatusCursor = Partial<Record<ThreadStatus, Record<string, unknown>>>;
+const threadListPrefix = (status: ThreadStatus) => `LASTACT#${status}#`;
 
 const MIN_LAST_SIGNAL_AT = "2000-01-01T00:00:00.000Z";
 function hasRecentSignal(thread: Thread): boolean {
@@ -398,10 +402,8 @@ export class ThreadDatabase {
         Limit: limit + 1,
         ...(params.cursor ? { ExclusiveStartKey: decodeCursor(params.cursor) } : {}),
       }));
-      const items = (res.Items ?? []).map(i => hydrateSignal(i as AnySignal));
-      const page = items.slice(0, limit);
-      const nextKey = items.length > limit && res.LastEvaluatedKey ? encodeCursor(res.LastEvaluatedKey) : null;
-      return ok({ items: page, ...(nextKey ? { nextCursor: nextKey } : {}) });
+      const { rows, nextCursor } = takeGsi1Page(res.Items ?? [], limit, res.LastEvaluatedKey);
+      return ok({ items: rows.map(i => hydrateSignal(i as unknown as AnySignal)), ...(nextCursor ? { nextCursor } : {}) });
     } catch (e) {
       return err(dbError(e));
     }
@@ -420,10 +422,8 @@ export class ThreadDatabase {
         Limit: limit + 1,
         ...(params.cursor ? { ExclusiveStartKey: decodeCursor(params.cursor) } : {}),
       }));
-      const items = (res.Items ?? []).map(i => hydrateSignal(i as Signal));
-      const page = items.slice(0, limit);
-      const nextKey = items.length > limit && res.LastEvaluatedKey ? encodeCursor(res.LastEvaluatedKey) : null;
-      return ok({ items: page, ...(nextKey ? { nextCursor: nextKey } : {}) } as Page<Signal>);
+      const { rows, nextCursor } = takeGsi1Page(res.Items ?? [], limit, res.LastEvaluatedKey);
+      return ok({ items: rows.map(i => hydrateSignal(i as unknown as Signal)), ...(nextCursor ? { nextCursor } : {}) } as Page<Signal>);
     } catch (e) {
       return err(dbError(e));
     }
@@ -798,51 +798,58 @@ export class ThreadDatabase {
 
   async listThreads(accountId: string, params: ListThreadsParams): Promise<Result<Page<Thread>, DbError>> {
     const limit = Math.min(params.limit ?? 20, 100);
-    const gsi1pk = `ACCT#${accountId}`;
+    const start = params.cursor ? decodeCursor(params.cursor) : undefined;
 
     try {
-      let items: Thread[];
-      let lastKey: Record<string, unknown> | undefined;
+      const { rows, nextCursor } = params.status
+        ? await this.readThreadPage(accountId, params.status, limit, start)
+        : await this.readThreadPageOfEveryStatus(accountId, limit, start as EveryStatusCursor | undefined);
 
-      if (params.status) {
-        const res = await dynamo.send(new QueryCommand({
-          TableName: SIGNALS_TABLE,
-          IndexName: "gsi1",
-          KeyConditionExpression: "gsi1pk = :pk AND begins_with(gsi1sk, :prefix)",
-          ExpressionAttributeValues: { ":pk": gsi1pk, ":prefix": `LASTACT#${params.status}#` },
-          ScanIndexForward: false,
-          Limit: limit + 1,
-          ...(params.cursor ? { ExclusiveStartKey: decodeCursor(params.cursor) } : {}),
-        }));
-        items = (res.Items ?? []) as Thread[];
-        lastKey = res.LastEvaluatedKey;
-      } else {
-        const statuses: Array<"active" | "archived" | "deleted"> = ["active", "archived", "deleted"];
-        const results = await Promise.all(statuses.map(s =>
-          dynamo.send(new QueryCommand({
-            TableName: SIGNALS_TABLE,
-            IndexName: "gsi1",
-            KeyConditionExpression: "gsi1pk = :pk AND begins_with(gsi1sk, :prefix)",
-            ExpressionAttributeValues: { ":pk": gsi1pk, ":prefix": `LASTACT#${s}#` },
-            ScanIndexForward: false,
-            Limit: limit + 1,
-          }))
-        ));
-        items = results.flatMap(r => (r.Items ?? []) as Thread[]);
-        items.sort((a, b) => b.lastSignalAt.localeCompare(a.lastSignalAt));
-        lastKey = undefined;
-      }
-
+      // Filtered after paging: a page can hold fewer threads than `limit` and still have a next one.
+      let items = rows.map(r => hydrateThreadObject(r as unknown as Thread));
       if (params.workflow) items = items.filter((a) => a.workflow === params.workflow);
       if (params.label) items = items.filter((a) => a.labels.includes(params.label!));
-      items = items.filter(hasRecentSignal);
-
-      const page = items.slice(0, limit).map(hydrateThreadObject);
-      const nextKey = items.length > limit && lastKey ? encodeCursor(lastKey) : null;
-      return ok({ items: page, ...(nextKey ? { nextCursor: nextKey } : {}) } as Page<Thread>);
+      return ok({ items, ...(nextCursor ? { nextCursor } : {}) });
     } catch (e) {
       return err(dbError(e));
     }
+  }
+
+  private async readThreadPage(accountId: string, status: ThreadStatus, limit: number, start: Record<string, unknown> | undefined) {
+    const res = await dynamo.send(new QueryCommand({
+      TableName: SIGNALS_TABLE,
+      IndexName: "gsi1",
+      KeyConditionExpression: "gsi1pk = :pk AND begins_with(gsi1sk, :prefix)",
+      ExpressionAttributeValues: { ":pk": `ACCT#${accountId}`, ":prefix": threadListPrefix(status) },
+      ScanIndexForward: false,
+      Limit: limit + 1,
+      ...(start ? { ExclusiveStartKey: start } : {}),
+    }));
+    const read = res.Items ?? [];
+    const recent = read.filter(r => hasRecentSignal(r as Thread));
+    // Newest first, so a placeholder date means everything after it is one too: the list ends there.
+    return takeGsi1Page(recent, limit, recent.length < read.length ? undefined : res.LastEvaluatedKey);
+  }
+
+  /**
+   * gsi1 orders threads within one status, so a page across statuses merges one query per status.
+   * The cursor keeps a position for each: the last thread of that status returned so far.
+   */
+  private async readThreadPageOfEveryStatus(accountId: string, limit: number, cursor: EveryStatusCursor = {}) {
+    const lists = await Promise.all(LISTED_THREAD_STATUSES.map(async status => (
+      { status, ...await this.readThreadPage(accountId, status, limit, cursor[status]) }
+    )));
+    // The part of gsi1sk after the status, so each status's rows keep the order they were read in.
+    const position = (row: Record<string, unknown>, status: ThreadStatus) => (row["gsi1sk"] as string).slice(threadListPrefix(status).length);
+    const merged = lists
+      .flatMap(({ status, rows }) => rows.map(row => ({ status, row, position: position(row, status) })))
+      .sort((a, b) => (a.position < b.position ? 1 : a.position > b.position ? -1 : 0));
+
+    const page = merged.slice(0, limit);
+    const next = { ...cursor };
+    for (const { status, row } of page) next[status] = gsi1Key(row);
+    const hasMore = merged.length > limit || lists.some(l => l.nextCursor);
+    return { rows: page.map(m => m.row), ...(hasMore ? { nextCursor: encodeCursor(next) } : {}) };
   }
 
   async listActiveThreadsBefore(accountId: string, beforeDate: string): Promise<Result<Thread[], DbError>> {

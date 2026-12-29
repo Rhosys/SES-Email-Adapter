@@ -44,6 +44,27 @@ export function attachDynamoValidationErrorLogging(logger: Logger, client: { mid
 }
 
 
+type Gsi1Key = { pk: string; sk: string; gsi1pk: string; gsi1sk: string };
+
+/** The position of a row in gsi1, as an ExclusiveStartKey: a query given it starts at the row after. */
+export function gsi1Key(row: Record<string, unknown>): Gsi1Key {
+  const { pk, sk, gsi1pk, gsi1sk } = row as Gsi1Key;
+  return { pk, sk, gsi1pk, gsi1sk };
+}
+
+/**
+ * Cuts one page out of the rows of a gsi1 query that asked for `limit + 1`. The extra row only shows
+ * that there is a next page. DynamoDB starts AFTER the key it is given, so the cursor is the last row
+ * returned here; LastEvaluatedKey is the extra row, and starting after that would skip it. DynamoDB
+ * can also stop early (1 MB read), in which case only LastEvaluatedKey says there is more.
+ */
+export function takeGsi1Page(rows: Array<Record<string, unknown>>, limit: number, lastEvaluatedKey: Record<string, unknown> | undefined): { rows: Array<Record<string, unknown>>; nextCursor?: string } {
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  const hasMore = rows.length > limit || !!lastEvaluatedKey;
+  return { rows: page, ...(last && hasMore ? { nextCursor: encodeCursor(gsi1Key(last)) } : {}) };
+}
+
 export function encodeCursor(key: Record<string, unknown>): string {
   return Buffer.from(JSON.stringify(key)).toString("base64url");
 }
