@@ -1,6 +1,6 @@
 import { UpdateCommand, GetCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { DateTime } from "luxon";
-import { dynamo, RESOURCES_TABLE, encodeCursor, decodeCursor } from "../database/shared.js";
+import { dynamo, RESOURCES_TABLE, decodeCursor, takeGsi1Page } from "../database/shared.js";
 import { ok, err, dbError } from "../errors.js";
 import type { DbError, Result } from "../errors.js";
 import type { Resource, ResourceAsset, ResourceStatus, Workflow, Page, PageParams } from "../types/index.js";
@@ -216,10 +216,8 @@ export class ResourceDatabase {
         Limit: limit + 1,
         ...(params.cursor ? { ExclusiveStartKey: decodeCursor(params.cursor) } : {}),
       }));
-      const items = (res.Items ?? []) as Resource[];
-      const page = items.slice(0, limit);
-      const nextKey = items.length > limit && res.LastEvaluatedKey ? encodeCursor(res.LastEvaluatedKey) : null;
-      return ok({ items: page, ...(nextKey ? { nextCursor: nextKey } : {}) } as Page<Resource>);
+      const { rows, nextCursor } = takeGsi1Page(res.Items ?? [], limit, res.LastEvaluatedKey);
+      return ok({ items: rows as unknown as Resource[], ...(nextCursor ? { nextCursor } : {}) });
     } catch (e) {
       return err(dbError(e));
     }
