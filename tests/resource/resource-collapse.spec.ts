@@ -114,4 +114,15 @@ describe("collapseResources", () => {
     expect(result).toHaveLength(1);
     expect(result[0]!.resource.assets).toEqual([]);
   });
+
+  it.each(["active", "complete"] as const)("keeps a %s status when a newer suggestion merges in, in either order", (status) => {
+    const tracked = makeResource({ resourceKey: "a", title: "Concert", status });
+    const suggestion = makeResource({ resourceKey: "b", title: "Concert Tour", status: "suggested", updatedAt: "2024-06-16T10:00:00Z" });
+
+    for (const group of [[tracked, suggestion], [suggestion, tracked]]) {
+      const result = collapseResources(group);
+      expect(result).toHaveLength(1);
+      expect(result[0]!.resource).toMatchObject({ status, title: "Concert Tour" });
+    }
+  });
 });

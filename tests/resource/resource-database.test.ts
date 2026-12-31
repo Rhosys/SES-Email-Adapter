@@ -24,6 +24,7 @@ describe("ResourceDatabase.saveResource", () => {
     ddbMock.on(UpdateCommand).resolves({ Attributes: {} });
 
     await db.saveResource({
+      initialStatus: "active",
       accountId: "acct-1", threadId: "thr-001", workflow: "package",
       resourceKey: "123-456", expectedResolutionDate: "2024-07-01T00:00:00Z",
     });
@@ -36,10 +37,11 @@ describe("ResourceDatabase.saveResource", () => {
     expect(input.Key).toEqual({ pk: "ACCT#acct-1#THREAD#thr-001", sk: "package#123-456" });
   });
 
-  it("status/gsi1pk are if_not_exists-guarded — only apply on first creation, defaulting to active", async () => {
+  it("status/gsi1pk are if_not_exists-guarded — only apply on first creation", async () => {
     ddbMock.on(UpdateCommand).resolves({ Attributes: {} });
 
     await db.saveResource({
+      initialStatus: "active",
       accountId: "acct-1", threadId: "thr-001", workflow: "package",
       resourceKey: "123-456", expectedResolutionDate: "2024-07-01T00:00:00Z",
     });
@@ -51,10 +53,24 @@ describe("ResourceDatabase.saveResource", () => {
     expect(input.ExpressionAttributeValues![":defaultGsi1pk"]).toBe("ACCT#acct-1#STATUS#active");
   });
 
+  it("creates the resource with the given initialStatus", async () => {
+    ddbMock.on(UpdateCommand).resolves({ Attributes: {} });
+
+    await db.saveResource({
+      accountId: "acct-1", threadId: "thr-001", workflow: "events", initialStatus: "suggested",
+      resourceKey: "Concert", expectedResolutionDate: "2024-07-01T00:00:00Z",
+    });
+
+    const input = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
+    expect(input.ExpressionAttributeValues![":defaultStatus"]).toBe("suggested");
+    expect(input.ExpressionAttributeValues![":defaultGsi1pk"]).toBe("ACCT#acct-1#STATUS#suggested");
+  });
+
   it("never touches resolvedAt — that's owned entirely by setResourceStatus", async () => {
     ddbMock.on(UpdateCommand).resolves({ Attributes: {} });
 
     await db.saveResource({
+      initialStatus: "active",
       accountId: "acct-1", threadId: "thr-001", workflow: "package",
       resourceKey: "123-456", expectedResolutionDate: "2024-07-01T00:00:00Z",
     });
@@ -67,6 +83,7 @@ describe("ResourceDatabase.saveResource", () => {
     ddbMock.on(UpdateCommand).resolves({ Attributes: {} });
 
     await db.saveResource({
+      initialStatus: "active",
       accountId: "acct-1", threadId: "thr-001", workflow: "events",
       resourceKey: "TIX-1", expectedResolutionDate: "2024-08-01T20:00:00Z",
     });
@@ -80,6 +97,7 @@ describe("ResourceDatabase.saveResource", () => {
     ddbMock.on(UpdateCommand).resolves({ Attributes: {} });
 
     await db.saveResource({
+      initialStatus: "active",
       accountId: "acct-1", threadId: "thr-001", workflow: "package",
       resourceKey: "123-456", expectedResolutionDate: "2024-07-01T00:00:00Z", ttl: 1735689600,
     });
@@ -89,6 +107,7 @@ describe("ResourceDatabase.saveResource", () => {
 
     ddbMock.resetHistory();
     await db.saveResource({
+      initialStatus: "active",
       accountId: "acct-1", threadId: "thr-001", workflow: "package",
       resourceKey: "123-456", expectedResolutionDate: "2024-07-01T00:00:00Z",
     });
@@ -106,6 +125,7 @@ describe("ResourceDatabase.saveResource", () => {
     }];
 
     await db.saveResource({
+      initialStatus: "active",
       accountId: "acct-1", threadId: "thr-001", workflow: "events",
       resourceKey: "TIX-1", expectedResolutionDate: "2024-08-01T20:00:00Z", assets,
     });
@@ -120,6 +140,7 @@ describe("ResourceDatabase.saveResource", () => {
     ddbMock.on(UpdateCommand).resolves({ Attributes: {} });
 
     await db.saveResource({
+      initialStatus: "active",
       accountId: "acct-1", threadId: "thr-001", workflow: "package",
       resourceKey: "123-456", expectedResolutionDate: "2024-07-01T00:00:00Z",
     });
@@ -133,6 +154,7 @@ describe("ResourceDatabase.saveResource", () => {
     ddbMock.on(UpdateCommand).resolves({ Attributes: {} });
 
     await db.saveResource({
+      initialStatus: "active",
       accountId: "acct-1", threadId: "thr-001", workflow: "package",
       resourceKey: "123-456", expectedResolutionDate: "2024-07-01T00:00:00Z", assets: [],
     });
@@ -152,6 +174,7 @@ describe("ResourceDatabase.saveResource", () => {
     }];
 
     await db.saveResource({
+      initialStatus: "active",
       accountId: "acct-1", threadId: "thr-001", workflow: "travel",
       resourceKey: "UA123", expectedResolutionDate: "2024-08-01T00:00:00Z", assets,
     });

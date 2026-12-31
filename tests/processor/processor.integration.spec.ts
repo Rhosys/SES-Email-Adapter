@@ -261,7 +261,7 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
   let replySender: ReplySender;
   let mockLogger: MockLogger;
   let processor: IncomingEmailProcessor;
-  let resourceDb: { saveResource: ReturnType<typeof vi.fn> };
+  let resourceDb: { saveResource: ReturnType<typeof vi.fn>; listResourcesByThread: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -279,7 +279,7 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
     notifier = makeNotifier();
     forwardingService = makeForwarder();
     replySender = makeReplySender();
-    resourceDb = { saveResource: vi.fn().mockResolvedValue(ok({ status: "active" })) };
+    resourceDb = { saveResource: vi.fn().mockResolvedValue(ok({ status: "active" })), listResourcesByThread: vi.fn().mockResolvedValue(ok([])) };
     processor = new IncomingEmailProcessor({ resourceDb: resourceDb as never, ...makeSharedNewDeps(),
       threadDb, accountDb, processingDb,
       contentSanitizer, emailContentStore: { createReadUrl: vi.fn().mockResolvedValue("https://signed-url"), getContent: vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3])), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://signed-url") } as never, contentStore: { createReadUrl: vi.fn().mockResolvedValue("https://signed-url"), getContent: vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3])), saveRawEmail: vi.fn().mockResolvedValue(undefined), createContentUploadTicket: vi.fn().mockResolvedValue({ url: "https://post-url", fields: {} }), getRawEmailUrl: vi.fn().mockResolvedValue("https://signed-url") } as never,
@@ -571,6 +571,7 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
       expect(call).toMatchObject({
         workflow: "package",
         resourceKey: "123-456-789",
+        initialStatus: "active",
         expectedResolutionDate: "2024-01-20T00:00:00.000Z",
       });
       expect(call).not.toHaveProperty("terminal");
@@ -605,6 +606,31 @@ describe("IncomingEmailProcessor integration: end-to-end retry flow", () => {
         resourceKey: "123-456-789",
         expectedResolutionDate: "2024-01-20T00:00:00.000Z",
       });
+    });
+
+    const trackedEvent = { workflow: "events", status: "active", title: "Monthly Meet", displayDate: "2027-01-04T18:00:00" };
+    it.each([
+      ["nothing is tracked on the thread", ok([]), "suggested"],
+      ["the same event is only suggested", ok([{ ...trackedEvent, status: "suggested" }]), "suggested"],
+      ["the same event is complete", ok([{ ...trackedEvent, status: "complete" }]), "suggested"],
+      ["a different day's event is tracked", ok([{ ...trackedEvent, displayDate: "2027-02-04T18:00:00" }]), "suggested"],
+      ["the lookup fails", err(dbError("down")), "suggested"],
+      ["the same event is tracked under another name", ok([trackedEvent]), "active"],
+    ])("saves an event ticket email when %s", async (_name, existing, initialStatus) => {
+      resourceDb.listResourcesByThread.mockResolvedValue(existing);
+      vi.mocked(classifier.classify).mockResolvedValue(ok({
+        workflow: "events",
+        workflowData: {
+          workflow: "events", eventType: "ticket_confirmation", eventName: "Rhacklette Monthly Meet", ticketReference: "TIX-1",
+          eventStartDatetime: "2027-01-04T18:00:00", eventStartDatetimeInstant: "2027-01-04T17:00:00.000Z",
+        },
+        tags: [], summary: "Your ticket.", labels: [], actions: [],
+      }));
+
+      await processor.processInbound(makeMessage({}), 1);
+
+      expect(resourceDb.saveResource).toHaveBeenCalledOnce();
+      expect(resourceDb.saveResource.mock.calls[0]![0]).toMatchObject({ workflow: "events", resourceKey: "TIX-1", initialStatus });
     });
 
     it("does not save a resource for a workflow with no forward-looking date (conversation)", async () => {

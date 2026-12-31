@@ -12,7 +12,7 @@ export const Workflow = z.enum([
 ]);
 
 export const ThreadStatus = z.enum(["active", "archived", "deleted", "report_violation"]);
-export const ResourceStatus = z.enum(["active", "complete"]);
+export const ResourceStatus = z.enum(["active", "complete", "suggested"]);
 export const ThreadUrgency = z.enum(["critical", "high", "normal", "low", "silent"]);
 
 export const SignalStatus = z.enum([
