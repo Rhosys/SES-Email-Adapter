@@ -2,7 +2,7 @@ import { z } from "@hono/zod-openapi";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import { zParse } from "../api/validate.js";
 import { UpdateResourceRequest } from "../api/requests.js";
-import { RESOURCE_WORKFLOWS, RESOURCE_STATUSES } from "../types/index.js";
+import { RESOURCE_WORKFLOWS } from "../types/index.js";
 import type { Resource as DbResource, ResourceWorkflow, ResourceStatus } from "../types/index.js";
 import type { ListResourcesParams, ResourceDatabase } from "./resource-database.js";
 import type { Logger } from "../logger.js";
@@ -68,6 +68,9 @@ function toApiResource(resource: DbResource, contentCdnBaseUrl: string, memberCo
     updatedAt: resource.updatedAt,
   };
 }
+
+// Suggested resources are left out of account-wide listings: only their own thread returns them.
+const LISTED_STATUSES = ["active", "complete"] as const satisfies readonly ResourceStatus[];
 
 function skOf(resource: DbResource): string {
   return `${resource.workflow}#${resource.resourceKey}`;
@@ -148,7 +151,7 @@ export class ResourcesApi {
       const workflow = query["workflow"];
       if (workflow !== undefined && !RESOURCE_WORKFLOWS.includes(workflow as ResourceWorkflow)) return err(c, 400, "Invalid workflow");
       const statusRaw = query["status"];
-      if (statusRaw !== undefined && statusRaw !== "all" && !RESOURCE_STATUSES.includes(statusRaw as ResourceStatus)) return err(c, 400, "Invalid status");
+      if (statusRaw !== undefined && statusRaw !== "all" && !(LISTED_STATUSES as readonly string[]).includes(statusRaw)) return err(c, 400, "Invalid status");
       const params: ListResourcesParams = {
         ...(query["dateFrom"] ? { dateFrom: query["dateFrom"] } : {}),
         ...(query["dateTo"] ? { dateTo: query["dateTo"] } : {}),
@@ -159,7 +162,7 @@ export class ResourcesApi {
       // When no status is specified (or explicitly "all"), query both partitions in parallel
       // and merge by expectedResolutionDate. Pagination is not supported for the merged case.
       const statuses: ResourceStatus[] = (!statusRaw || statusRaw === "all")
-        ? [...RESOURCE_STATUSES]
+        ? [...LISTED_STATUSES]
         : [statusRaw as ResourceStatus];
 
       const results = await Promise.all(statuses.map(s => resourceDb.listResources(accountId, s, params)));

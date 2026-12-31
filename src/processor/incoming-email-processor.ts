@@ -14,7 +14,7 @@ import type { ProviderSendError } from "../external-exchanges/provider-adapter.j
 import type { Signal, SignalStatus, Thread, Rule, Workflow, WorkflowData, Alias, AliasSender, ThreadUrgency, MatchedRuleResult, InvalidRuleFunctionData, UnsubscribeInfo, InboundEmailSignalData, HealthcheckData } from "../types/index.js";
 import { deriveGroupingKey } from "../grouping-key.js";
 import { DEFAULT_UNKNOWN_SENDER_POLICY, NO_EMAIL_HEADER_FIELDS, resolveUnknownSenderPolicy, isEmailSignal, isInboundEmailSignalData, THREAD_URGENCIES } from "../types/index.js";
-import type { Account, EmailHeaderFields, SuppressionReason } from "../types/index.js";
+import type { Account, EmailHeaderFields, ResourceStatus, SuppressionReason } from "../types/index.js";
 import type { ParsedMime } from "./mime.js";
 import type { ContentSanitizerClient, ContentSanitizeResponse, BounceInfo, ExtractedAsset } from "./content-sanitizer-client.js";
 import type { UserCodeExecutorClient, TemplateParameterResult } from "./user-code-client.js";
@@ -27,7 +27,9 @@ import type { ThreadDatabase, UpdateThreadFields, ThreadedSignalRef } from "../d
 import type { AccountDatabase } from "../database/account-database.js";
 import type { ProcessingDatabase } from "../database/processing-database.js";
 import type { ResourceDatabase } from "../resource/resource-database.js";
+import { isSameResource } from "../resource/resource-collapse.js";
 import { deriveResourceInfo } from "../resource/resource-info.js";
+import type { ResourceInfo } from "../resource/resource-info.js";
 import { resolveRetention, retentionToS3Tag } from "./retention.js";
 import type { RetentionDuration } from "./retention.js";
 import { buildActiveThread } from "./thread-factory.js";
@@ -2000,6 +2002,7 @@ export class IncomingEmailProcessor {
         threadId: thread.id,
         workflow: signal.data.workflow,
         resourceKey: resourceInfo.resourceKey,
+        initialStatus: await this.initialResourceStatus(signal, thread, resourceInfo),
         expectedResolutionDate: resourceInfo.expectedResolutionDate,
         displayDate: resourceInfo.displayDate,
         ...(resourceInfo.displayDateEnd !== undefined ? { displayDateEnd: resourceInfo.displayDateEnd } : {}),
@@ -2013,6 +2016,22 @@ export class IncomingEmailProcessor {
       }
       this.logger.trackPoint("resource_saved", { threadId: thread.id, workflow: signal.data.workflow, status: resourceResult.isOk() ? resourceResult.value.status : null });
     }
+  }
+
+  /**
+   * Events are only suggested until the user chooses to track them, because most event emails announce
+   * something the user never signed up for. When the user already tracks the same event under another
+   * resourceKey (the name drifted, or a ticket reference arrived), the new resource is tracked too, so
+   * its updates and ticket assets reach the account-wide list.
+   */
+  private async initialResourceStatus(signal: Signal<InboundEmailSignalData>, thread: Thread, resourceInfo: ResourceInfo): Promise<ResourceStatus> {
+    if (signal.data.workflow !== "events") return "active";
+    const existing = await this.resourceDb.listResourcesByThread(signal.accountId, thread.id);
+    if (existing.isErr()) {
+      this.logger.warn(`Failed to check whether the event is already tracked: ${existing.error.message}. A new event resource is saved as a suggestion, which the user can still track from the thread.`, { code: "processor.resource_tracked_lookup_failed", signal, threadId: thread.id, error: existing.error });
+      return "suggested";
+    }
+    return existing.value.some(r => r.workflow === "events" && r.status === "active" && isSameResource(r, resourceInfo)) ? "active" : "suggested";
   }
 
   /**

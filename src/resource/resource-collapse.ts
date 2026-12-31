@@ -33,17 +33,31 @@ function titlesMatch(a?: string, b?: string): boolean {
   return isSubstringMatch(a, b);
 }
 
+/** Whether two resources of the same thread and workflow describe the same real-world thing. */
+export function isSameResource(a: Pick<Resource, "title" | "displayDate">, b: Pick<Resource, "title" | "displayDate">): boolean {
+  return titlesMatch(a.title, b.title) && sameDay(a.displayDate, b.displayDate);
+}
+
 // Merges `other` into `target` in place: assets are unioned (dedup by type+rawValue), and
-// whichever side was updated most recently wins on the display/status fields.
+// whichever side was updated most recently wins on the display/status fields — except that a
+// suggestion never overrides the status of a resource the user already tracks.
 function mergeInto(target: Resource, other: Resource): void {
   for (const asset of other.assets ?? []) {
     if (!target.assets.some(a => a.type === asset.type && a.rawValue === asset.rawValue)) {
       target.assets.push(asset);
     }
   }
-  if (other.updatedAt > target.updatedAt) {
-    target.resourceKey = other.resourceKey;
+  const otherIsNewer = other.updatedAt > target.updatedAt;
+  const takeOtherStatus = (target.status === "suggested") === (other.status === "suggested")
+    ? otherIsNewer
+    : target.status === "suggested";
+  if (takeOtherStatus) {
     target.status = other.status;
+    const resolvedAt = other.resolvedAt ?? target.resolvedAt;
+    if (resolvedAt !== undefined) target.resolvedAt = resolvedAt;
+  }
+  if (otherIsNewer) {
+    target.resourceKey = other.resourceKey;
     target.expectedResolutionDate = other.expectedResolutionDate;
     const displayDate = other.displayDate ?? target.displayDate;
     if (displayDate !== undefined) target.displayDate = displayDate;
@@ -51,8 +65,6 @@ function mergeInto(target: Resource, other: Resource): void {
     if (title !== undefined) target.title = title;
     const description = other.description ?? target.description;
     if (description !== undefined) target.description = description;
-    const resolvedAt = other.resolvedAt ?? target.resolvedAt;
-    if (resolvedAt !== undefined) target.resolvedAt = resolvedAt;
     target.updatedAt = other.updatedAt;
   }
   if (other.createdAt < target.createdAt) target.createdAt = other.createdAt;
@@ -79,7 +91,7 @@ export function collapseResources(resources: readonly Resource[]): CollapsedReso
   for (const group of groups.values()) {
     const merged: CollapsedResource[] = [];
     for (const resource of group) {
-      const match = merged.find(m => titlesMatch(m.resource.title, resource.title) && sameDay(m.resource.displayDate, resource.displayDate));
+      const match = merged.find(m => isSameResource(m.resource, resource));
       if (match) {
         mergeInto(match.resource, resource);
         match.memberResourceKeys.push(resource.resourceKey);

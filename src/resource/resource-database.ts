@@ -22,6 +22,8 @@ export interface SaveResourceParams {
   threadId: string;
   workflow: Workflow;
   resourceKey: string;
+  /** Status given to the resource if this call creates it; an existing resource keeps its own. */
+  initialStatus: ResourceStatus;
   expectedResolutionDate: string;
   displayDate?: string;
   displayDateEnd?: string;
@@ -45,7 +47,7 @@ export class ResourceDatabase {
   // change a resource's status once it exists. Only setResourceStatus (an explicit user
   // action) changes status after creation.
   async saveResource(params: SaveResourceParams): Promise<Result<Resource, DbError>> {
-    const { accountId, threadId, workflow, resourceKey, expectedResolutionDate, displayDate, displayDateEnd, title, description, ttl, assets } = params;
+    const { accountId, threadId, workflow, resourceKey, initialStatus, expectedResolutionDate, displayDate, displayDateEnd, title, description, ttl, assets } = params;
     const now = DateTime.utc().toISO()!;
     const sk = `${workflow}#${resourceKey}`;
 
@@ -68,9 +70,9 @@ export class ResourceDatabase {
       ":threadId": threadId,
       ":workflow": workflow,
       ":resourceKey": resourceKey,
-      ":defaultStatus": "active" satisfies ResourceStatus,
+      ":defaultStatus": initialStatus,
       ":erd": expectedResolutionDate,
-      ":defaultGsi1pk": buildGsi1pk(accountId, "active"),
+      ":defaultGsi1pk": buildGsi1pk(accountId, initialStatus),
     };
 
     if (displayDate !== undefined) {

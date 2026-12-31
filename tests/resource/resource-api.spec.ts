@@ -81,7 +81,7 @@ describe("Resources API", () => {
   });
 
   describe("GET /accounts/:accountId/resources", () => {
-    it("defaults to querying all statuses when no status param is provided", async () => {
+    it("queries the active and complete statuses, never suggested, when no status param is provided", async () => {
       resourceDb.listResources.mockResolvedValue(ok({ items: [makeResource()] }));
 
       const res = await req(app, "GET", `${A}/resources`);
@@ -90,6 +90,7 @@ describe("Resources API", () => {
       expect(resourceDb.listResources).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "active", {});
       expect(resourceDb.listResources).toHaveBeenCalledWith(TEST_ACCOUNT_ID, "complete", {});
       const body = await res.json() as { resources: unknown[] };
+      expect(resourceDb.listResources).toHaveBeenCalledTimes(2);
       // Called for both statuses — each returns 1 item, merged = 2
       expect(body.resources).toHaveLength(2);
     });
@@ -172,6 +173,12 @@ describe("Resources API", () => {
       expect(resourceDb.listResources).not.toHaveBeenCalled();
     });
 
+    it("400s on status=suggested — suggestions are only listed for their own thread", async () => {
+      const res = await req(app, "GET", `${A}/resources?status=suggested`);
+      expect(res.status).toBe(400);
+      expect(resourceDb.listResources).not.toHaveBeenCalled();
+    });
+
     it("authorizes the list route against the account-level URI (no resourceId to scope to)", async () => {
       resourceDb.listResources.mockResolvedValue(ok({ items: [] }));
       await req(app, "GET", `${A}/resources?workflow=package`);
@@ -192,6 +199,15 @@ describe("Resources API", () => {
       expect(res.status).toBe(200);
       const body = await res.json() as { resources: Array<{ title?: string; workflow: string }> };
       expect(body.resources.map(r => r.title ?? r.workflow).sort()).toEqual(["Future meetup", "payments"]);
+    });
+
+    it("returns suggested events", async () => {
+      resourceDb.listResourcesByThread.mockResolvedValue(ok([
+        makeResource({ workflow: "events", resourceKey: "Meetup", title: "Meetup", status: "suggested", expectedResolutionDate: DateTime.utc().plus({ days: 4 }).toISO() }),
+      ]));
+
+      const body = await (await req(app, "GET", `${A}/threads/thr-001/resources`)).json() as { resources: Array<{ status: string }> };
+      expect(body.resources.map(r => r.status)).toEqual(["suggested"]);
     });
 
     it("omits past events regardless of status", async () => {

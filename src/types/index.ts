@@ -754,7 +754,9 @@ export interface Thread {
 // forward-looking date field)
 // ---------------------------------------------------------------------------
 
-export const RESOURCE_STATUSES = ["active", "complete"] as const;
+// "suggested" — derived from an email but not tracked: only its own thread shows it, and it becomes
+// "active" when the user chooses to track it. New events start here; every other workflow starts "active".
+export const RESOURCE_STATUSES = ["active", "complete", "suggested"] as const;
 export type ResourceStatus = (typeof RESOURCE_STATUSES)[number];
 
 // The only workflows whose WorkflowData carries a forward-looking date field.
